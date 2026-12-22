@@ -300,6 +300,10 @@ async def test_prepare_loads_the_context_length_once():
     await collect(target, [Message("user", "a")])
     assert target.context_length is None
     await target.prepare()
+    assert target.context_length is None
+    assert sum(r.method == "GET" for r in server.seen) == 1  # hemen ardından yeniden sorulmaz
+    target._prepare_after = 0
+    await target.prepare()
     assert target.context_length == 1000
     count = len(server.seen)
     await target.prepare()

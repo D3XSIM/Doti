@@ -5,6 +5,7 @@ import httpx2
 import pytest
 
 from neurox.core.messages import Image, Message, ProviderState, ToolCall, Usage
+from neurox.providers import cloud
 from neurox.providers.base import (
     Completed,
     ErrorKind,
@@ -338,10 +339,27 @@ async def test_prepare_loads_the_context_length_once():
     await collect(target, [Message("user", "a")])
     assert target.context_length is None
     await target.prepare()
+    assert target.context_length is None
+    assert sum(r.method == "GET" for r in server.seen) == 1  # hemen ardından yeniden sorulmaz
+    target._prepare_after = 0
+    await target.prepare()
     assert target.context_length == 256000
     count = len(server.seen)
     await target.prepare()
     assert len(server.seen) == count
+
+
+async def test_slow_model_info_does_not_hold_the_answer(monkeypatch):
+    async def hang(self):
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(cloud, "_PREPARE_TIMEOUT", 0.05)
+    monkeypatch.setattr(ResponsesProvider, "_load_info", hang)
+    target = provider(Server(DONE), "grok")
+    with pytest.raises(ProviderError) as error:
+        await target.prepare()
+    assert error.value.kind is ErrorKind.NETWORK
+    await target.prepare()  # ikinci kez beklenmez
 
 
 async def test_openai_does_not_report_a_context_length():
@@ -441,6 +459,41 @@ async def test_http_errors(reply, kind, part):
     error = await failure(provider(Server(reply)))
     assert error.kind is kind
     assert part in error.message
+
+
+def grok_error(status, text):
+    """xAI'nin Responses API hataları: ``error`` bir nesne değil, düz metin."""
+    body = {"code": "Client specified an invalid argument", "error": text}
+    return httpx2.Response(status, json=body, headers={"x-should-retry": "false"})
+
+
+@pytest.mark.parametrize(
+    ("reply", "kind"),
+    [
+        (grok_error(400, "Incorrect API key provided: xa***Z."), ErrorKind.AUTH),
+        (
+            grok_error(
+                400, "This model's maximum prompt length is 131072 but the request contains 200000 tokens."
+            ),
+            ErrorKind.CONTEXT_OVERFLOW,
+        ),
+        (grok_error(403, "Content violates usage guidelines."), ErrorKind.REFUSAL),
+        (grok_error(429, "Your team has used all available credits."), ErrorKind.QUOTA),
+    ],
+)
+async def test_grok_errors_keep_their_text(reply, kind):
+    assert (await failure(provider(Server(reply), "grok"))).kind is kind
+
+
+async def test_grok_model_without_reasoning_effort_is_asked_again():
+    server = Server(grok_error(400, "Model m does not support parameter reasoningEffort."), DONE)
+    await collect(provider(server, "grok"), [Message("user", "a")], options=GenOptions(thinking=False))
+    assert "reasoning" in server.bodies[0] and "reasoning" not in server.bodies[1]
+
+
+async def test_proxy_page_is_not_shown_as_the_reason():
+    reply = httpx2.Response(502, text="<html>Bad gateway</html>", headers={"x-should-retry": "false"})
+    assert "<html>" not in (await failure(provider(Server(reply)))).message
 
 
 def failed_event(code):

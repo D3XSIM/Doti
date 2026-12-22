@@ -1,6 +1,7 @@
 import asyncio
 import io
 import signal
+import threading
 
 import pytest
 from fakes import FakeApprover, FakeProvider, FakeTool, calls, says
@@ -161,6 +162,28 @@ async def test_unexpected_errors_do_not_close_the_chat(tmp_path, terminal):
     await asyncio.wait_for(chat.run(), 10)
     text = out.getvalue()
     assert "patladı" in text and "dosya kilitli" in text and "buradayım" in text
+
+
+async def test_stopping_an_undo_tells_what_really_happened(tmp_path, terminal):
+    chat, out = make(tmp_path, [])
+    started, release = threading.Event(), threading.Event()
+
+    def slow(_session):
+        started.set()
+        release.wait(5)
+        return "Eski içerik geri geldi: a.txt"
+
+    chat.agent.context.undo.undo_last = slow
+    terminal.send_text("/geri-al\r")
+    running = asyncio.create_task(chat.run())
+    await until(started.is_set)
+    chat._job.cancel()
+    await asyncio.sleep(0.05)
+    release.set()
+    await until(lambda: "geri geldi" in out.getvalue())
+    terminal.send_text("/çık\r")
+    await asyncio.wait_for(running, 10)
+    assert "Vazgeçildi" not in out.getvalue()
 
 
 class FakeBackend:

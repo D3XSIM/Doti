@@ -12,6 +12,7 @@ import base64
 import ipaddress
 import json
 import re
+import time
 import warnings
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Mapping, Sequence
 from contextlib import aclosing
@@ -42,6 +43,8 @@ _RETRY_STATUSES = frozenset({429, 502, 503, 504})
 _MAX_ATTEMPTS = 3
 _MAX_RETRY_WAIT = 20.0
 _DETAIL_LIMIT = 300
+_PREPARE_TIMEOUT = 10.0  # saniye; kullanıcı bu sırada cevabı bekliyor
+_PREPARE_PAUSE = 60.0  # cevapsız kalan pencere sorusundan sonra
 _STOP_REASONS: dict[str, StopReason] = {
     "stop": "end",
     "tool_calls": "tool_calls",
@@ -94,6 +97,7 @@ class ChatCompletionsProvider(Provider):
         self._api_key = api_key.strip()
         self._context_length = context_length
         self._looked_up = server is not None or context_length is not None
+        self._ask_after = 0.0
         self._retry_delay = retry_delay
         self._tokens_per_second: float | None = None
         self._client = httpx.AsyncClient(
@@ -121,10 +125,23 @@ class ChatCompletionsProvider(Provider):
         )
 
     async def prepare(self) -> None:
-        if self._looked_up:
+        """Pencere boyunu öğrenir. Ajan her adımda çağırır, bu yüzden cevapsız kalan soru ara verir."""
+        if self._looked_up or time.monotonic() < self._ask_after:
             return
-        self._looked_up = True  # bildirmeyen sunucuya her adımda yeniden sorulmaz
-        for info in await self.list_models():
+        try:
+            async with asyncio.timeout(_PREPARE_TIMEOUT):
+                models = await self.list_models()
+        except TimeoutError:
+            self._ask_after = time.monotonic() + _PREPARE_PAUSE
+            raise ProviderError(ErrorKind.NETWORK, "Sunucu model listesini zamanında vermedi.") from None
+        except ProviderError as error:
+            if error.kind in (ErrorKind.SERVER, ErrorKind.RATE_LIMIT):
+                self._ask_after = time.monotonic() + _PREPARE_PAUSE
+            elif error.kind is not ErrorKind.NETWORK:  # bağlantı yoksa sunucu henüz açılmamıştır
+                self._looked_up = True
+            raise
+        self._looked_up = True
+        for info in models:
             if info.id == self.model:
                 self._context_length = info.context_length
 
@@ -305,6 +322,10 @@ class ChatCompletionsProvider(Provider):
         if status == 200 and (match := re.search(r"\b[45]\d\d\b", code)):
             status = int(match[0])  # akış başladıktan sonraki hatanın gerçek kodu gövdededir
         kind, message = _classify(status, code, detail)
+        if kind is ErrorKind.CONTEXT_OVERFLOW and self._server is None and self._context_length is None:
+            named = _NAMED_WINDOW.search(detail)
+            size = int(re.sub(r"\D", "", named[1])) if named else 0
+            self._context_length = size if size >= 1024 else None
         shown = self._scrub(detail)
         return ProviderError(kind, f"{message} ({shown})" if shown else message)
 
@@ -390,7 +411,14 @@ _OVERFLOW = re.compile(
     r"|prompt is too long|too many (?:input )?tokens",
     re.IGNORECASE,
 )
+# "maximum context length is 4096 tokens", "available context size (4096 tokens)"
+_NAMED_WINDOW = re.compile(
+    r"(?:maximum context length is|context length of(?: only)?|context size \(?)\s*(\d[\d.,]*)", re.IGNORECASE
+)
 _QUOTA = re.compile(r"insufficient_quota|quota|billing|credit|balance", re.IGNORECASE)
+_REFUSED = re.compile(
+    r"content_filter|content_policy|requires moderation|was flagged|request blocked", re.IGNORECASE
+)
 
 
 def _error_fields(body: Any) -> tuple[str, str]:
@@ -409,8 +437,12 @@ def _classify(status: int, code: str, detail: str) -> tuple[ErrorKind, str]:
         if _QUOTA.search(text):
             return ErrorKind.QUOTA, "Sunucudaki kullanım hakkın ya da bakiyen bitmiş."
         return ErrorKind.RATE_LIMIT, "Sunucu çok fazla istek aldığını söylüyor, biraz bekleyip yeniden dene."
-    if status in (401, 403):
+    if status in (400, 403) and _REFUSED.search(text):
+        return ErrorKind.REFUSAL, "Sunucu bu isteği içeriği yüzünden geri çevirdi."
+    if status == 401:
         return ErrorKind.AUTH, "Sunucu API anahtarını kabul etmedi."
+    if status == 403:
+        return ErrorKind.AUTH, "Sunucu bu isteğe izin vermedi; anahtarının yetkisi yetmiyor olabilir."
     if status == 402:
         return ErrorKind.QUOTA, "Sunucudaki bakiyen yetersiz."
     if _OVERFLOW.search(text):
@@ -606,6 +638,8 @@ class _ReplyBuilder:
     tokens_per_second: float | None = None
     _open_calls: dict[int, _PartialCall] = field(default_factory=dict)
     _leaks: _LeakFilter = field(init=False)
+    _stray: _StrayThinkEnd = field(default_factory=lambda: _StrayThinkEnd())
+    _answer_start: int = 0  # cevap ``text``in bu parçasından başlar
 
     def __post_init__(self) -> None:
         self._leaks = _LeakFilter(self.tools)
@@ -619,9 +653,11 @@ class _ReplyBuilder:
             delta = choice.get("delta") or {}
             thinking = delta.get("reasoning_content") or delta.get("reasoning")
             if thinking and isinstance(thinking, str):
-                self.thinking.append(thinking)
-                yield ThinkingDelta(thinking)
-            if content := delta.get("content"):
+                yield self._think(thinking)
+            content = delta.get("content")
+            if isinstance(content, list):
+                yield from self._feed_parts(content)
+            elif content and isinstance(content, str):
                 yield from self._emit(self._leaks.feed(content))
             for fragment in delta.get("tool_calls") or ():
                 yield from self._feed_call(fragment)
@@ -629,8 +665,25 @@ class _ReplyBuilder:
                 self.finish_reason = reason
                 self.finished = True
 
+    def _think(self, text: str) -> ThinkingDelta:
+        self.thinking.append(text)
+        return ThinkingDelta(text)
+
+    def _feed_parts(self, parts: Sequence[Any]) -> Iterator[StreamEvent]:
+        """Mistral'in düşünen modelleri metin yerine ``text`` ve ``thinking`` parçaları yolluyor."""
+        for part in parts:
+            if not isinstance(part, dict):
+                continue
+            if thinking := part.get("thinking"):
+                inner = thinking if isinstance(thinking, list) else [{"text": thinking}]
+                if text := "".join(str(p.get("text") or "") for p in inner if isinstance(p, dict)):
+                    yield self._think(text)
+            elif isinstance(text := part.get("text"), str) and text:
+                yield from self._emit(self._leaks.feed(text))
+
     def flush(self) -> Iterator[StreamEvent]:
         yield from self._emit(self._leaks.flush())
+        yield from self._show(self._stray.feed("", last=True))
 
     def complete(self, provider: str, model: str) -> Completed:
         calls = [self._finish_call(call) for call in self.calls]
@@ -639,7 +692,8 @@ class _ReplyBuilder:
         state = None
         if self.thinking:
             state = ProviderState(provider, model, {"reasoning_content": "".join(self.thinking)})
-        message = Message("assistant", "".join(self.text), tool_calls=calls, provider_state=state)
+        answer = "".join(self.text[self._answer_start :]).strip() if self._answer_start else ""
+        message = Message("assistant", answer or "".join(self.text), tool_calls=calls, provider_state=state)
         return Completed(message, self._stop_reason(calls), self.usage)
 
     def _stop_reason(self, calls: Sequence[ToolCall]) -> StopReason:
@@ -653,6 +707,13 @@ class _ReplyBuilder:
             if isinstance(piece, ToolCall):
                 self.recovered.append(piece)
                 yield ToolCallStarted(piece.name)
+            else:
+                yield from self._show(self._stray.feed(piece))
+
+    def _show(self, pieces: Sequence[str | None]) -> Iterator[StreamEvent]:
+        for piece in pieces:
+            if piece is None:
+                self._answer_start = len(self.text)
             else:
                 self.text.append(piece)
                 yield TextDelta(piece)
@@ -700,7 +761,46 @@ class _ReplyBuilder:
             )
 
 
-# --- metne sızan araç çağrıları ------------------------------------------------------------
+# --- metne sızan etiketler ve araç çağrıları -----------------------------------------------
+
+_THINK_END = "</think>"
+
+
+class _StrayThinkEnd:
+    """Model cevaba başladıktan sonra tek başına ``</think>`` yazıp cevabı yineleyebiliyor.
+
+    Kendi satırında duran etiket gösterilmez, yerine ``None`` verilir: asıl cevap ondan sonrasıdır. Cümle
+    ya da kod örneği içinde geçene ve düşünmeyi metne yazan sunucunun ``<think>`` çiftine dokunulmaz.
+    """
+
+    def __init__(self) -> None:
+        self._held = ""
+        self._seen = ""
+
+    def feed(self, text: str, last: bool = False) -> list[str | None]:
+        self._held += text
+        pieces: list[str | None] = []
+        while (start := self._held.find(_THINK_END)) >= 0:
+            pieces.append(self._take(start))
+            rest_of_line, newline, _ = self._held[len(_THINK_END) :].partition("\n")
+            if not rest_of_line.strip() and not newline and not last:
+                return [p for p in pieces if p != ""]  # satırın devamı henüz gelmedi
+            alone = not rest_of_line.strip() and self._seen.endswith("\n")
+            if alone and self._seen.count("```") % 2 == 0 and "<think>" not in self._seen:
+                self._held = self._held[len(_THINK_END) :]
+                pieces.append(None)
+            else:
+                pieces.append(self._take(len(_THINK_END)))
+        pieces.append(
+            self._take(len(self._held) - (0 if last else _partial_tag_length(self._held, _THINK_END)))
+        )
+        return [p for p in pieces if p != ""]
+
+    def _take(self, length: int) -> str:
+        taken, self._held = self._held[:length], self._held[length:]
+        self._seen += taken
+        return taken
+
 
 _OPEN_TAG = "<tool_call>"
 _CLOSE_TAG = "</tool_call>"
@@ -755,7 +855,7 @@ class _LeakFilter:
 
         start = self._held.find(_OPEN_TAG)
         if start < 0:
-            visible, self._held = self._split(len(self._held) - _partial_tag_length(self._held))
+            visible, self._held = self._split(len(self._held) - _partial_tag_length(self._held, _OPEN_TAG))
             self._visible.append(visible)
             return visible or None
         visible, self._held = self._split(start)
@@ -801,10 +901,10 @@ class _LeakFilter:
         return ToolCall(name, arguments, raw_arguments=text, parse_error=error)
 
 
-def _partial_tag_length(text: str) -> int:
-    """Metnin sonunda ``<tool_call>`` etiketinin başı olabilecek kaç karakter var?"""
-    for length in range(min(len(_OPEN_TAG) - 1, len(text)), 0, -1):
-        if text.endswith(_OPEN_TAG[:length]):
+def _partial_tag_length(text: str, tag: str) -> int:
+    """Metnin sonunda etiketin başı olabilecek kaç karakter var?"""
+    for length in range(min(len(tag) - 1, len(text)), 0, -1):
+        if text.endswith(tag[:length]):
             return length
     return 0
 

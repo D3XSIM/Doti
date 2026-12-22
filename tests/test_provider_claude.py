@@ -304,7 +304,7 @@ async def test_stalled_connection_does_not_hang_forever(monkeypatch):
 
 async def test_prepare_loads_the_context_length_once():
     server = Server(DONE)
-    server.info_failures = 2
+    server.info_failures = 1
     target = provider(server)
     with pytest.raises(ProviderError) as error:
         await target.prepare()
@@ -312,6 +312,10 @@ async def test_prepare_loads_the_context_length_once():
     await collect(target, [Message("user", "a")])
     assert target.context_length is None
     assert not {"thinking", "output_config"} & set(server.bodies[0])
+    await target.prepare()
+    assert target.context_length is None
+    assert sum(r.method == "GET" for r in server.seen) == 1  # hemen ardından yeniden sorulmaz
+    target._prepare_after = 0
     await target.prepare()
     assert target.context_length == 1_000_000
     count = len(server.seen)

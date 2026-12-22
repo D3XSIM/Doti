@@ -117,8 +117,10 @@ class Backend:
         return create_cloud_provider(provider_id, model, key)
 
     async def _open_compatible(self, model: str) -> Provider:
-        url = self.settings.compat_base_url
-        model = model or self.settings.models.get("uyumlu", "")
+        # Adres başka bir pencerede değişmiş olabilir; ortak depodaki yeni anahtar eski adrese gitmesin.
+        saved = Settings.load()
+        url = saved.compat_base_url
+        model = model or saved.models.get("uyumlu", "")
         if not url or not model:
             raise BackendError("Önce adresi ve modeli ayarla: `neurox adres http://127.0.0.1:1234/v1 MODEL`")
         provider = ChatCompletionsProvider.for_url(url, model, keys.get_key("uyumlu") or "")

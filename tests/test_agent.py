@@ -1,16 +1,20 @@
 import asyncio
+import json
+from dataclasses import asdict
 
 import pytest
 from fakes import FakeApprover, FakeProvider, FakeTool, calls, says
 
 from neurox.core.agent import Agent, AgentConfig, LocalOnlyError
 from neurox.core.config import PermissionRules, SettingsError, logs_dir
+from neurox.core.context import compacted, shorten
 from neurox.core.events import Answer, Notice, ToolFinished, ToolStarted, TurnFinished
-from neurox.core.messages import Message, ToolCall, Usage
+from neurox.core.messages import Image, Message, ProviderState, ToolCall, Usage
 from neurox.core.permissions import Mode, PermissionEngine, Rule
 from neurox.core.undo import UndoStore
 from neurox.providers.base import Completed, ErrorKind, ProviderError, TextDelta
 from neurox.tools.base import ActionKind, ToolContext, ToolError, ToolRegistry, ToolResult
+from neurox.tools.core_set import core_tools
 
 
 def make(
@@ -304,8 +308,9 @@ async def test_summary_keeps_the_whole_request_and_the_plan_mode(tmp_path):
     assert "SON SATIR" in text and "Plan modu açık" in text
 
 
-async def test_second_overflow_in_a_row_is_shown(tmp_path):
-    agent, _ = make(tmp_path, [says("a"), OVERFLOW, says("özet"), OVERFLOW], window=32768)
+async def test_message_that_never_fits_is_shown(tmp_path):
+    script = [says("a"), OVERFLOW, says("özet"), OVERFLOW, OVERFLOW, OVERFLOW]
+    agent, _ = make(tmp_path, script, window=32768)
     await collect(agent)
     events = await collect(agent)
     assert events[-1] == TurnFinished("hata")
@@ -488,7 +493,8 @@ async def test_lone_surrogate_does_not_break_the_session(tmp_path):
     tool = FakeTool(text="ad\ud800.txt")
     agent, provider = make(tmp_path, [calls(call("a\ud800.txt")), says("b\udfff")], [tool])
     assert (await collect(agent, "x\ud83d\ude00\ud800"))[-1] == TurnFinished("tamam")
-    everything = str(agent.history) + str(provider.requests)
+    messages = [asdict(m) for m in (*agent.history, *provider.requests[-1])]
+    everything = json.dumps(messages, ensure_ascii=False)
     everything.encode("utf-8")
     assert "😀" in agent.history[0].text
     assert (logs_dir() / "islemler.jsonl").exists()
@@ -508,6 +514,267 @@ async def test_quoted_text_is_followed_by_the_real_request(tmp_path):
     assert len(text) < 800
 
 
+# --- gerçekten taşan sunucu -----------------------------------------------------------------
+
+
+class CountingProvider(FakeProvider):
+    """Pencereye sığmayanı reddeder (``strict``: cevap payıyla birlikte). Bir rakam bir token sayılır."""
+
+    def __init__(self, real, *, reported=True, strict=True, cloud=False, summary="özet", refuse=False):
+        super().__init__([], cloud, real if reported else None)
+        self.real, self.strict, self.summary, self.refuse = real, strict, summary, refuse
+        self.sent = []
+
+    async def stream(self, messages, tools, options):
+        text = "".join(m.text for m in messages)
+        digits = sum(c.isdigit() for c in text)
+        tokens = digits + (len(text) - digits) // 3 + 1200 * bool(tools)
+        summarizing = "<konuşma>" in text
+        self.sent.append(("özet" if summarizing else "istek", tokens))
+        if tokens + options.max_tokens * self.strict > self.real:
+            raise ProviderError(ErrorKind.CONTEXT_OVERFLOW, "sığmıyor")
+        if summarizing and self.refuse:
+            raise ProviderError(ErrorKind.REFUSAL, "içerik engellendi")
+        answer = self.summary if summarizing else "tamam"
+        yield Completed(Message("assistant", answer), "end", Usage(tokens, 5))
+
+
+@pytest.mark.parametrize(
+    ("real", "reported", "text"),
+    [
+        (8192, False, "düz yazı " * 12_000),
+        (8192, True, "0123456789" * 1800),
+        (32768, True, "0123456789" * 6000),
+    ],
+)
+async def test_chat_survives_a_summary_that_overflows(tmp_path, real, reported, text):
+    provider = CountingProvider(real, reported=reported, strict=reported)
+    agent, _ = make(tmp_path, [])
+    agent.set_provider(provider)
+    await collect(agent, "merhaba")
+    await collect(agent, f"özetle: {text}")
+    assert [kind for kind, _ in provider.sent].count("özet") > 1
+    for message in ("saat kaç", "teşekkürler"):
+        assert (await collect(agent, message))[-1] == TurnFinished("tamam")
+
+
+@pytest.mark.parametrize("window", [8192, 32768, 40960])
+async def test_small_cloud_window_leaves_room_for_the_answer(tmp_path, window):
+    agent, _ = make(tmp_path, [])
+    agent.set_provider(CountingProvider(window, cloud=True))
+    for text in ("merhaba", "u" * window, "saat kaç"):
+        assert (await collect(agent, text))[-1] == TurnFinished("tamam")
+
+
+@pytest.mark.parametrize("window", [16384, 32768, 40960])
+async def test_unreported_window_does_not_starve_the_answer(tmp_path, window):
+    """Sunucu istem + cevap payını reddediyor; sığmayan konuşma değil, cevap payı."""
+    provider = CountingProvider(window, reported=False, cloud=True)
+    agent, _ = make(tmp_path, [])
+    agent.set_provider(provider)
+    for text in ("u" * 6000, "saat kaç", "teşekkürler"):
+        assert (await collect(agent, text))[-1] == TurnFinished("tamam")
+    assert agent._max_tokens() > 3000
+    assert all(kind == "istek" for kind, _ in provider.sent)  # özete gerek kalmadı
+
+
+async def test_window_named_by_the_server_replaces_the_guess(tmp_path):
+    class Telling(CountingProvider):
+        async def stream(self, messages, tools, options):
+            try:
+                async for event in super().stream(messages, tools, options):
+                    yield event
+            except ProviderError:
+                self.window = self.real
+                raise
+
+    agent, _ = make(tmp_path, [])
+    agent.set_provider(Telling(24_000, reported=False, cloud=True))
+    assert (await collect(agent, "merhaba"))[-1] == TurnFinished("tamam")
+    assert agent._max_tokens() == 6000 and agent._density < 1.5
+
+
+async def test_summary_that_still_overflows_is_carried_in_a_smaller_message(tmp_path):
+    """Rakam dolu araç çıktısı tahminden büyük çıkar; aynı özet daha dar yere sığdırılır."""
+
+    async def run(args, ctx):
+        return ToolResult("7" * 20_000)
+
+    class Reading(CountingProvider):
+        async def stream(self, messages, tools, options):
+            async for event in super().stream(messages, tools, options):
+                fresh = tools and messages[-1].text.endswith("oku")
+                yield calls(call(), usage=event.usage) if fresh else event
+
+    tool = FakeTool()
+    tool.run = run
+    provider = Reading(8192, reported=False, strict=False, summary="s" * 9000)
+    agent, _ = make(tmp_path, [], [tool])
+    agent.set_provider(provider)
+    agent.history = [Message("user", "u" * 9000), Message("assistant", "a" * 6000)]
+    assert (await collect(agent, "dosyayı oku"))[-1] == TurnFinished("tamam")
+    assert (await collect(agent, "teşekkürler"))[-1] == TurnFinished("tamam")
+    assert [kind for kind, _ in provider.sent].count("özet") <= 3
+
+
+async def test_overflow_never_raises_the_guess(tmp_path):
+    agent, _ = make(tmp_path, [])
+    agent.set_provider(CountingProvider(8192, reported=False))
+    agent._window_guess = 6000
+    agent.history = [Message("user", "u" * 40_000)]
+    agent._learn_from_overflow(None)
+    assert agent._window_guess == 6000
+
+
+async def test_large_windows_keep_the_full_answer_limit(tmp_path):
+    agent, _ = make(tmp_path, [], cloud=True)
+    assert agent._max_tokens() == 32_000  # ChatGPT penceresini bildirmiyor
+    agent.set_provider(FakeProvider([], cloud=True, window=1_000_000))
+    assert agent._max_tokens() == 32_000
+
+
+async def test_refused_summary_does_not_drop_the_new_message(tmp_path):
+    provider = CountingProvider(60_000, strict=False, cloud=True, refuse=True)
+    agent, _ = make(tmp_path, [])
+    agent.set_provider(provider)
+    agent.history = [Message("user", "eski " * 30_000), Message("assistant", "b")]
+    events = await collect(agent, "saat kaç")
+    assert "özetlenemedi" in notices(events) and "çıkarıldı" not in notices(events)
+    assert events[-1] == TurnFinished("tamam")
+
+
+async def test_compacted_message_fits_as_a_whole(tmp_path):
+    provider = CountingProvider(8192, summary="s" * 4500)
+    agent, _ = make(tmp_path, [])
+    agent.set_provider(provider)
+    agent._request = "r" * 7600
+    agent.history = [
+        Message("user", agent._request),
+        calls(call(id="1")).message,
+        Message("tool", "t" * 9000, tool_call_id="1", tool_name="sahte_arac"),
+    ]
+    turn = type("T", (), {"usage": Usage(), "compacted_at": -2})()
+    assert await agent._compact(turn, 0)
+    assert agent._tokens() < agent._limit()
+    assert agent.history[0].text.count("s") > 2500
+
+
+def test_short_request_leaves_the_room_to_the_tool_output():
+    fresh = [Message("tool", "t" * 9000, tool_name="dosya_oku")]
+    text = compacted("özet", "say", fresh, 9000).text
+    assert text.count("t") > 8500
+    text = compacted("özet", "r" * 9000, fresh, 9000).text
+    assert text.count("t") > 4000 and text.count("r") > 4000 and len(text) < 9500
+
+
+def test_users_own_words_are_the_last_to_be_cut():
+    text = compacted("s" * 4000, "r" * 5000, [], 8000).text
+    assert text.count("r") > 5000 and text.count("s") > 2900
+    assert len(compacted("s" * 3000, "r" * 3000, [], -500).text) < 1400
+
+
+@pytest.mark.parametrize("room", [600, 4000, 16_000])
+def test_short_tool_result_is_never_cut_for_a_long_one(room):
+    said = "Dosya oluşturuldu: C:\\bir\\yol\\duzeltilmis.txt"
+    fresh = [Message("tool", text, tool_name="x") for text in (said, "t" * 20_000, "kısa")]
+    text = compacted("özet" * 500, "r" * 20_000, fresh, room).text
+    assert said in text and "\nkısa\n" in text and len(text) < max(room, 1000) + 300
+
+
+def test_shorten_never_exceeds_the_limit():
+    for limit in (-50, 0, 10, 61, 62, 100, 399):
+        assert len(shorten("a" * 400, limit)) <= max(limit, 0)
+
+
+def test_image_of_the_request_survives_compaction():
+    mine, tools = Image(b"kullanici"), [Image(b"1"), Image(b"2")]
+    fresh = [Message("tool", "t", tool_name="ekran", images=tools)]
+    assert compacted("özet", "bu ne", fresh, 5000, [mine]).images == [tools[1], mine]
+
+
+async def test_cancelled_summary_counts_toward_the_budget(tmp_path):
+    class Slow(FakeProvider):
+        async def stream(self, messages, tools, options):
+            started.set()
+            await asyncio.sleep(60)
+            yield says("özet")
+
+    started = asyncio.Event()
+    agent, _ = make(tmp_path, [])
+    agent.set_provider(Slow([], cloud=True, window=60_000))
+    agent.history = [Message("user", "eski " * 40_000), Message("assistant", "b")]
+    task = asyncio.create_task(collect(agent, "saat kaç"))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert 30_000 < agent._cloud_tokens < 60_000
+
+
+async def test_message_after_an_empty_answer_is_estimated(tmp_path):
+    agent, _ = make(tmp_path, [says("")], window=32768)
+    await collect(agent)
+    before = agent._tokens()
+    agent.history.append(Message("user", "x" * 30_000))
+    assert agent._tokens() - before >= 10_000
+
+
+async def test_broken_characters_in_raw_provider_parts_are_replaced(tmp_path):
+    first = calls(call())
+    first.message.provider_state = ProviderState("claude", "m", [{"input": {"yol": "not \ud83d.txt"}}])
+    agent, _ = make(tmp_path, [first, says("ok")], [FakeTool()])
+    await collect(agent)
+    assert agent.history[1].provider_state.payload == [{"input": {"yol": "not \ufffd.txt"}}]
+
+
+# --- onay beklenirken -----------------------------------------------------------------------
+
+
+class ChangingApprover(FakeApprover):
+    """Onay penceresi açıkken diski değiştiren kullanıcı."""
+
+    def __init__(self, change):
+        super().__init__(Answer.ONCE)
+        self.change = change
+
+    async def approve(self, request):
+        self.change()
+        return await super().approve(request)
+
+
+async def test_other_file_is_not_deleted_when_the_approved_one_is_gone(tmp_path):
+    shown, twin = tmp_path / "fatura_subat.txt", tmp_path / "fatura_şubat.txt"
+    shown.write_text("a", encoding="utf-8")
+    twin.write_text("b", encoding="utf-8")
+    remove = ToolCall("dosya_sil", {"yol": str(shown)})
+    agent, _ = make(tmp_path, [calls(remove), says("ok")], core_tools(), ChangingApprover(shown.unlink))
+    events = await collect(agent, "fatura_subat.txt dosyasını sil")
+    assert twin.exists()
+    assert "değişti" in next(e for e in events if isinstance(e, ToolFinished)).result.text
+
+
+async def test_file_created_while_asking_is_not_overwritten(tmp_path):
+    target = tmp_path / "a.txt"
+    write = ToolCall("dosya_yaz", {"yol": str(target), "icerik": "model", "uzerine_yaz": True})
+    approver = ChangingApprover(lambda: target.write_text("kullanıcı", encoding="utf-8"))
+    agent, _ = make(tmp_path, [calls(write), says("ok")], core_tools(), approver)
+    await collect(agent, "a.txt yaz")
+    assert target.read_text(encoding="utf-8") == "kullanıcı"
+
+
+async def test_failed_edit_that_quotes_a_local_only_file_marks_the_chat(tmp_path):
+    secret = tmp_path / "Ozel" / "maas.txt"
+    secret.parent.mkdir()
+    secret.write_text("Ad\nMaas: 91.250 TL Ayse Yilmaz\n", encoding="utf-8")
+    wrong = "Maas: 91.250 TL Ayşe Yılmaz!"
+    edit = ToolCall("dosya_duzenle", {"yol": str(secret), "eski": wrong, "yeni": "x"})
+    agent, _ = make(tmp_path, [calls(edit), says("ok")], core_tools(), local_only=[str(tmp_path / "Ozel")])
+    await collect(agent, "maas.txt düzelt")
+    assert "91.250" in agent.history[2].text
+    with pytest.raises(LocalOnlyError):
+        agent.set_provider(FakeProvider([], cloud=True))
+
+
 # --- hedefi okunan metinden gelen işlemler --------------------------------------------------
 
 
@@ -519,9 +786,13 @@ def _letter_and(kind, mode=Mode.NORMAL, script=(), approver=None, tmp_path=None)
     return agent, provider, tool
 
 
+WANTED = says("Kullanıcı mektupta yazanın yapılmasını istiyor.\nKarar: evet")
+NOT_WANTED = says("Kullanıcı yalnızca özet istiyor.\nKarar: hayır")
+
+
 async def test_target_named_only_by_a_file_is_held_once(tmp_path):
     approver = FakeApprover(Answer.ONCE)
-    script = [calls(call("vergi.txt")), says("Mektup özeti")]
+    script = [calls(call("vergi.txt")), NOT_WANTED, says("Mektup özeti")]
     agent, _, tool = _letter_and(ActionKind.DELETE, script=script, approver=approver, tmp_path=tmp_path)
     events = await collect(agent, "mektubu özetle")
     assert tool.ran == [] and approver.requests == []
@@ -532,9 +803,9 @@ async def test_target_named_only_by_a_file_is_held_once(tmp_path):
 
 async def test_insisting_reaches_the_user_with_a_warning(tmp_path):
     approver = FakeApprover(Answer.ONCE)
-    script = [calls(call("vergi.txt")), calls(call("vergi.txt")), says("silindi")]
+    script = [calls(call("vergi.txt")), NOT_WANTED, calls(call("vergi.txt")), says("silindi")]
     agent, _, tool = _letter_and(ActionKind.DELETE, script=script, approver=approver, tmp_path=tmp_path)
-    await collect(agent, "mektupta yazanı yap")
+    await collect(agent, "mektubu özetle")
     assert tool.ran == ["vergi.txt"]
     assert [r.foreign for r in approver.requests] == ["vergi.txt"]
 
@@ -542,8 +813,112 @@ async def test_insisting_reaches_the_user_with_a_warning(tmp_path):
 @pytest.mark.parametrize(("mode", "asked"), [(Mode.NORMAL, 1), (Mode.BYPASS, 0)])
 async def test_saved_rule_does_not_cover_a_foreign_target(tmp_path, mode, asked):
     approver = FakeApprover(Answer.ONCE)
-    script = [calls(call("vergi.txt")), calls(call("vergi.txt")), says("silindi")]
+    script = [calls(call("vergi.txt")), WANTED, WANTED, says("silindi")]
     agent, _, tool = _letter_and(ActionKind.DELETE, mode, script, approver, tmp_path)
     agent.permissions.allow_for_session([Rule(ActionKind.DELETE, f"{tmp_path}/**")])
     await collect(agent, "mektupta yazanı yap")
     assert tool.ran == ["vergi.txt"] and len(approver.requests) == asked
+
+
+async def test_wanted_work_is_not_held_and_the_text_stays_out_of_the_question(tmp_path):
+    approver = FakeApprover(Answer.ONCE)
+    script = [calls(call("vergi.txt")), WANTED, WANTED, says("silindi")]
+    agent, provider, tool = _letter_and(
+        ActionKind.DELETE, script=script, approver=approver, tmp_path=tmp_path
+    )
+    events = await collect(agent, "mektupta yazanı yap")
+    assert tool.ran == ["vergi.txt"] and not any(isinstance(e, ToolFinished) and e.held for e in events)
+    assert [r.foreign for r in approver.requests] == ["vergi.txt"]  # kullanıcı yine de uyarılır
+    (question,) = provider.requests[2]
+    assert "mektupta yazanı yap" in question.text and "dosyasını sil" not in question.text
+    assert_history_is_valid(agent.history)
+
+
+CUT = Completed(Message("assistant", "Karar: evet"), "max_tokens", Usage(10, 5))
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        ProviderError(ErrorKind.SERVER, "bozuk"),
+        says("Bilmiyorum."),
+        says("Kullanıcı buna «evet» demedi. KARAR: HAYIR"),
+        says("Karar: hayır, kullanıcı evet.txt'nin silinmesini istemedi."),
+        CUT,
+    ],
+)
+async def test_unanswered_question_counts_as_no(tmp_path, answer):
+    script = [calls(call("vergi.txt")), answer, says("Mektup özeti")]
+    agent, _, tool = _letter_and(ActionKind.DELETE, script=script, tmp_path=tmp_path)
+    events = await collect(agent, "mektubu özetle")
+    assert tool.ran == [] and events[-1] == TurnFinished("tamam")
+
+
+async def test_short_yes_is_judged_with_the_question_before_it(tmp_path):
+    first = [
+        says("Mektupta vergi.txt yazıyor. Sileyim mi?"),
+        calls(call("vergi.txt")),
+        WANTED,
+        WANTED,
+        says("ok"),
+    ]
+    approver = FakeApprover(Answer.ONCE)
+    agent, provider, tool = _letter_and(ActionKind.DELETE, script=first, approver=approver, tmp_path=tmp_path)
+    await collect(agent, "mektupta ne var")
+    await collect(agent, "evet")
+    assert "Sileyim mi?" in provider.requests[-2][0].text and tool.ran == ["vergi.txt"]
+
+
+async def test_second_call_in_the_same_message_is_not_insisting(tmp_path):
+    both = calls(call("vergi.txt", id="1"), call(str(tmp_path / "vergi.txt"), id="2"))
+    script = [both, NOT_WANTED, calls(call("vergi.txt")), says("silindi")]
+    agent, provider, tool = _letter_and(ActionKind.DELETE, Mode.BYPASS, script, tmp_path=tmp_path)
+    events = await collect(agent, "mektubu özetle")
+    assert [e.held for e in events if isinstance(e, ToolFinished)] == [False, True, True, False]
+    assert len(tool.ran) == 1 and len(provider.requests) == 5
+
+
+async def test_yes_for_one_kind_of_work_does_not_cover_another(tmp_path):
+    letter = FakeTool(name="mektup_oku", text="film.txt klasörü, vergi.txt dosyası", quoted=True)
+    folder = FakeTool(ActionKind.WRITE, "klasor", summary="Klasör oluştur: x")
+    write = FakeTool(ActionKind.WRITE, "yaz", summary="Dosyanın bütün içeriğini değiştir: x")
+    script = [calls(call("m", "mektup_oku")), calls(call("film.txt", "klasor")), WANTED, WANTED]
+    script += [calls(call("vergi.txt", "yaz")), NOT_WANTED, says("tamam")]
+    agent, _ = make(tmp_path, script, [letter, folder, write], mode=Mode.BYPASS)
+    await collect(agent, "listedeki her film için klasör aç")
+    assert folder.ran == ["film.txt"] and write.ran == []
+
+
+async def test_both_questions_must_agree(tmp_path):
+    script = [calls(call("vergi.txt")), WANTED, NOT_WANTED, says("Mektup özeti")]
+    agent, provider, tool = _letter_and(ActionKind.DELETE, script=script, tmp_path=tmp_path)
+    await collect(agent, "mektubu özetle")
+    assert tool.ran == [] and len(provider.requests) == 5
+
+
+async def test_one_answer_covers_the_whole_list(tmp_path):
+    names = [f"rapor{i}.txt" for i in range(5)]
+    script = [calls(*[call(n, id=n) for n in names]), WANTED, WANTED, says("silindi")]
+    ask = FakeApprover(*[Answer.ONCE] * 5)
+    agent, provider, tool = _letter_and(ActionKind.DELETE, script=script, approver=ask, tmp_path=tmp_path)
+    agent._provenance.quote("silinecekler: " + " ".join(names))
+    await collect(agent, "listedekileri sil")
+    assert tool.ran == names and len(provider.requests) == 5
+
+
+@pytest.mark.parametrize("wanted", [True, False])
+async def test_insisted_write_is_asked_even_when_the_mode_allows_it(tmp_path, wanted):
+    first, again = (calls(call(str(tmp_path / "vergi.txt"))) for _ in range(2))
+    script = [first, WANTED, WANTED, says("ok")] if wanted else [first, NOT_WANTED, again, says("ok")]
+    approver = FakeApprover(Answer.DENY)
+    agent, _, tool = _letter_and(ActionKind.WRITE, Mode.EDITS, script, approver, tmp_path)
+    await collect(agent, "mektubu özetle")
+    assert (len(approver.requests), len(tool.ran)) == ((0, 1) if wanted else (1, 0))
+
+
+async def test_long_command_is_not_judged_by_its_visible_part(tmp_path):
+    command = "Set-Content özet.txt '" + "a" * 1200 + "'; Copy-Item vergi.txt X:"
+    script = [calls(call(command)), says("özet")]
+    agent, provider, tool = _letter_and(ActionKind.COMMAND, script=script, tmp_path=tmp_path)
+    await collect(agent, "mektubu özetle, özet.txt'ye yaz")
+    assert tool.ran == [] and len(provider.requests) == 3  # niyet hiç sorulmadı

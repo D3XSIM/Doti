@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import signal
 from collections.abc import Awaitable, Callable, Coroutine
 
@@ -22,6 +23,7 @@ from neurox.engine.catalog import LOCAL_MODELS, EngineError
 from neurox.providers.base import ProviderError
 from neurox.providers.cloud import CLOUD_SERVICES
 from neurox.providers.keys import KeyStoreError
+from neurox.tools._job import finish_in_thread
 
 # "İzinleri atla" yanlışlıkla açılmasın diye tuşla geçişte yok; /mod atla ile açılır.
 _CYCLE = [Mode.NORMAL, Mode.EDITS, Mode.PLAN]
@@ -104,6 +106,8 @@ class Chat:
     async def run(self) -> None:
         # asyncio'nun kendi yakalayıcısı yalnızca ilk Ctrl+C'yi iptale çevirir, ikincisi uygulamayı kapatır.
         loop = asyncio.get_running_loop()
+        # Başlatan program Ctrl+C'yi kapatmışsa bu ayar buraya da geçer; o zaman hiçbir iş durdurulamazdı.
+        ctypes.WinDLL("kernel32").SetConsoleCtrlHandler(None, False)
         previous = signal.signal(signal.SIGINT, lambda *_: loop.call_soon_threadsafe(self._interrupt))
         try:
             await self._read_lines()
@@ -210,7 +214,13 @@ class Chat:
         self._say("Yeni sohbet.")
 
     async def _undo(self, _: str) -> None:
-        self._say(await asyncio.to_thread(self.agent.context.undo.undo_last, self.agent.context.session_id))
+        context = self.agent.context
+        try:
+            done = await finish_in_thread(lambda _stop: context.undo.undo_last(context.session_id), str)
+        except asyncio.CancelledError as cancelled:
+            # Başlayan geri alma yarıda kesilmez; "Vazgeçildi" demek yanlış olurdu.
+            done = " ".join(getattr(cancelled, "__notes__", []))
+        self._say(done)
 
     async def _thinking(self, _: str) -> None:
         self.agent.config.thinking = self.agent.config.thinking is False  # ayarsızken açıktır

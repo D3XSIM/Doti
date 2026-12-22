@@ -132,7 +132,7 @@ class ResponsesProvider(CloudProvider):
         failure = self._describe(error)
         if failure is None or classify(failure) is not ErrorKind.BAD_REQUEST:
             return False
-        if self._reasoning(options) and _REASONING_REJECTED.search(f"{error.param} {error.message}"):
+        if self._reasoning(options) and _REASONING_REJECTED.search(f"{error.param} {failure.message}"):
             self._send_reasoning = False
             return True
         states = [m.provider_state for m in messages if self._state(m)]
@@ -250,7 +250,10 @@ class ResponsesProvider(CloudProvider):
             return Failure(codes=(CONNECTION,))
         if isinstance(error, openai.APIError):
             codes = tuple(str(c) for c in (error.code, error.type) if c)
-            return Failure(getattr(error, "status_code", None), codes, error.message)
+            # Grok'un {"code": ..., "error": "metin"} biçimini SDK tanımıyor; metin yalnızca body'de kalıyor.
+            body = error.body if isinstance(error.body, str) else ""
+            message = error.message if not body or body.lstrip().startswith("<") else body
+            return Failure(getattr(error, "status_code", None), codes, message)
         return None
 
 

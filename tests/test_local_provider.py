@@ -10,6 +10,7 @@ import pytest
 
 from neurox.core.messages import Image, Message, ToolCall
 from neurox.engine.catalog import EngineError
+from neurox.providers import local
 from neurox.providers.base import (
     Completed,
     ErrorKind,
@@ -369,6 +370,44 @@ async def leak(text: str, *, step: int = 3, tools: list[ToolSpec] | None = None,
     return shown, events[-1]
 
 
+@pytest.mark.parametrize("step", [1, 5, 1000])
+async def test_stray_think_end_is_hidden_and_the_answer_is_what_follows(step: int) -> None:
+    text = "Dosyayı oluşturdum.\n</think> \r\n\nDosyayı oluşturdum."
+    chunks = [delta(content=text[i : i + step]) for i in range(0, len(text), step)]
+    events = await collect(engine_provider(Script(sse(*chunks, delta("stop")))), tools=[WRITE])
+    shown = "".join(event.text for event in events if isinstance(event, TextDelta))
+    assert "think" not in shown and events[-1].message.text == "Dosyayı oluşturdum."
+
+
+@pytest.mark.parametrize("step", [1, 5, 1000])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Düşünme `</think>` ile biter.",
+        "```\n</think>\n```\nböyle",
+        "Cevap </thi",
+        "Sonra\n</think> satırı gelir.",
+        "<think>\nkısa cevap\n</think>\n\nMerhaba!",
+    ],
+)
+async def test_think_end_that_is_part_of_the_answer_stays(text: str, step: int) -> None:
+    shown, _ = await leak(text, step=step)
+    assert shown == text
+
+
+@pytest.mark.parametrize("tail", ["\n</think>", "\n</think> ", "\n</think>\r\n"])
+async def test_answer_before_a_final_think_end_is_kept(tail: str) -> None:
+    text = "Sileyim mi?" + tail
+    events = await collect(engine_provider(Script(sse(delta(content=text), delta("stop")))), tools=[WRITE])
+    assert events[-1].message.text.strip() == "Sileyim mi?"
+
+
+async def test_think_end_inside_a_leaked_call_is_written_as_it_is() -> None:
+    call = XML.replace("\n5\n", "\n<think>\n\n</think>\n\nMerhaba\n")
+    _, done = await leak(call)
+    assert done.message.tool_calls[0].arguments["not"] == "<think>\n\n</think>\n\nMerhaba"
+
+
 @pytest.mark.parametrize("step", [1, 7, 1000])
 async def test_leaked_xml_call_is_recovered_and_hidden(step: int) -> None:
     shown, done = await leak(f"Yazıyorum. {XML}", step=step)
@@ -589,3 +628,108 @@ def test_base_url_is_normalized(typed: str, expected: str) -> None:
 def test_bad_address_is_explained(typed: str) -> None:
     with pytest.raises(ProviderError, match="geçersiz"):
         normalize_base_url(typed)
+
+
+# --- pencere boyu, içerik reddi, parça parça içerik ------------------------------------------
+
+MODELS = {"data": [{"id": "m", "max_model_len": 8192}]}
+
+
+async def test_window_is_asked_again_when_the_server_comes_up() -> None:
+    script = Script(httpx.ConnectError("yok"), httpx.Response(200, json=MODELS))
+    provider = url_provider(script)
+    with pytest.raises(ProviderError):
+        await provider.prepare()
+    await provider.prepare()
+    assert provider.context_length == 8192
+    await provider.prepare()
+    assert len(script.requests) == 2
+
+
+async def _never(request: httpx.Request) -> httpx.Response:
+    await asyncio.sleep(60)
+    raise AssertionError
+
+
+@pytest.mark.parametrize("status", [429, 500, 503, None])
+async def test_failing_model_list_is_not_asked_at_every_step(status, monkeypatch) -> None:
+    monkeypatch.setattr(local, "_PREPARE_TIMEOUT", 0.05)
+    script = Script(*[httpx.Response(status or 200, text="x")] * 2)
+    provider = url_provider(script if status else _never)
+    with pytest.raises(ProviderError):
+        await provider.prepare()
+    for _ in range(5):
+        await provider.prepare()  # ara bitene kadar sormadan döner
+    assert len(script.requests) == (1 if status else 0)
+    provider._ask_after = 0.0
+    with pytest.raises(ProviderError):
+        await provider.prepare()
+
+
+@pytest.mark.parametrize(
+    ("message", "window"),
+    [
+        ("This model's maximum context length is 40960 tokens. However, you requested 41200", 40960),
+        ("request (9000 tokens) exceeds the available context size (8192 tokens), try increasing it", 8192),
+        ("the model is loaded with context length of only 4096 tokens", 4096),
+        ("maximum context length is 128,000 tokens.", 128_000),
+        ("maximum context length is 128 tokens", None),
+        ("context_length_exceeded: 9000 tokens", None),
+    ],
+)
+async def test_window_named_in_an_overflow_error_is_kept(message: str, window: int | None) -> None:
+    provider = url_provider(Script(httpx.Response(400, json={"error": {"message": message}})))
+    with pytest.raises(ProviderError) as caught:
+        await collect(provider)
+    assert caught.value.kind is ErrorKind.CONTEXT_OVERFLOW
+    assert provider.context_length == window
+
+
+async def test_server_without_a_model_list_is_asked_once() -> None:
+    script = Script(httpx.Response(404, text="yok"))
+    provider = url_provider(script)
+    with pytest.raises(ProviderError):
+        await provider.prepare()
+    await provider.prepare()
+    assert len(script.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "error", "kind"),
+    [
+        (
+            403,
+            {"code": 403, "message": "Your chosen model requires moderation and your input was flagged"},
+            ErrorKind.REFUSAL,
+        ),
+        (
+            403,
+            {"code": 403, "message": "Request blocked: prompt injection patterns detected"},
+            ErrorKind.REFUSAL,
+        ),
+        (400, {"code": "content_filter", "message": "The response was filtered"}, ErrorKind.REFUSAL),
+        (403, {"code": 403, "message": "Key has no access to this model"}, ErrorKind.AUTH),
+        (401, {"code": 401, "message": "User not found"}, ErrorKind.AUTH),
+    ],
+)
+async def test_rejected_content_is_not_blamed_on_the_key(
+    status: int, error: dict[str, Any], kind: ErrorKind
+) -> None:
+    script = Script(httpx.Response(status, json={"error": error}))
+    assert (await fail(url_provider(script))).kind is kind
+
+
+@pytest.mark.parametrize("tools", [[], [WRITE]])
+async def test_content_sent_as_a_list_of_parts(tools: list[ToolSpec]) -> None:
+    thinking = {"type": "thinking", "thinking": [{"type": "text", "text": "düş"}]}
+    script = Script(
+        sse(
+            delta(content=[thinking]),
+            delta(content=[thinking, {"type": "text", "text": "se"}, {"type": "reference", "ids": [1]}]),
+            delta(content="lam"),
+            delta(finish="stop"),
+        )
+    )
+    events = await collect(url_provider(script), tools=tools)
+    assert [e.text for e in events if isinstance(e, ThinkingDelta)] == ["düş", "düş"]
+    assert events[-1].message.text == "selam"

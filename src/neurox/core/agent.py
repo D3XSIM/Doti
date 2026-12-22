@@ -6,7 +6,8 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from pathlib import Path
 
 from pydantic import ValidationError
 
@@ -14,11 +15,12 @@ from neurox.core import audit
 from neurox.core.config import SettingsError
 from neurox.core.context import (
     CHARS_PER_TOKEN,
+    compacted,
     estimate_tokens,
     shorten,
     shrink_old_results,
-    summarize,
-    summary_tokens,
+    split_fresh,
+    summary_prompt,
 )
 from neurox.core.events import (
     AgentEvent,
@@ -34,8 +36,17 @@ from neurox.core.events import (
 from neurox.core.messages import Image, Message, ToolCall, Usage, scrub
 from neurox.core.permissions import Mode, PermissionEngine, Rule, Verdict
 from neurox.core.prompt import PLAN_NOTE, PLAN_OFF_NOTE, system_prompt
-from neurox.core.provenance import Provenance
-from neurox.providers.base import Completed, ErrorKind, GenOptions, Provider, ProviderError
+from neurox.core.provenance import Provenance, means_yes
+from neurox.providers.base import (
+    Completed,
+    ErrorKind,
+    GenOptions,
+    Provider,
+    ProviderError,
+    StopReason,
+    StreamEvent,
+    ToolSpec,
+)
 from neurox.tools.base import Action, ActionKind, ToolContext, ToolError, ToolRegistry, ToolResult
 
 _MAX_INVALID_CALLS = 3
@@ -57,12 +68,30 @@ _HELD = (
 )
 _ASSUMED_WINDOW = 128_000  # ChatGPT gibi bağlam boyutunu bildirmeyen servisler için
 _MAX_REPEATS = 3
+_MAX_FIT_TRIES = 4  # sığmayan istek ve özet en çok bu kadar denenir
 _COMPACTING = "Konuşma uzadı, özetlenip devam ediliyor."
 _STOPPED = (
     "Kullanıcı işlem sürerken durdurdu. İşlem tamamlanmış da yarım kalmış da olabilir; "
     "gerekirse önce sonucu kontrol et."
 )
 _NOT_STARTED = "Kullanıcı durdurdu; bu işlem hiç başlamadı."
+_CHANGED = (
+    "Onay beklenirken diskteki durum değişti, işlem yapılmadı. Güncel durumu kontrol edip gerekiyorsa "
+    "yeniden dene."
+)
+
+
+def _work(actions: Sequence[Action]) -> tuple:
+    """İşin türü: "listedekileri sil" için her dosyada yeniden sorulmaz. Komutta türü komutun kendisidir."""
+    exact = (ActionKind.COMMAND, ActionKind.APP)
+    return tuple(
+        (a.kind, a.recursive, a.target if a.kind in exact else a.summary.partition(":")[0]) for a in actions
+    )
+
+
+def _effects(actions: Sequence[Action]) -> list[tuple[str, ...]]:
+    """Kullanıcının onayladığı şey. Silmenin ayrıntısı süreli bir ölçüm olduğu için katılmaz."""
+    return [(a.kind, a.target, a.summary, a.detail if a.kind is ActionKind.WRITE else "") for a in actions]
 
 
 class LocalOnlyError(Exception):
@@ -87,10 +116,13 @@ class _Turn:
     repeats: int = 0
     acted: bool = False
     compacted_at: int = -2  # özetin yapıldığı adım
+    carried: tuple[str, Sequence[Message]] | None = None  # bu turdaki özet ve taşınan araç çıktıları
     history: list[Message] = field(default_factory=list)  # turdan önceki geçmiş
     told_plan: bool = False
-    held: set[str] = field(default_factory=set)  # modele bir kez sorulan yabancı adlar
-    sure: bool = False  # model sorulunca ısrar etti; bu turda bir daha sorulmaz
+    held: set[str] = field(default_factory=set)  # bekletildiği modele bildirilen yabancı adlar
+    just_held: set[str] = field(default_factory=set)  # modelin son mesajında bekletilenler
+    wanted: set[tuple] = field(default_factory=set)  # kullanıcının istediği anlaşılan işler (``_work``)
+    insisted: set[tuple] = field(default_factory=set)  # bekletilince modelin ısrar ettiği işler
 
 
 class Agent:
@@ -119,6 +151,7 @@ class Agent:
         self.history: list[Message] = []
         self._told_plan = False
         self._request = ""
+        self._request_images: list[Image] = []
         self._provenance = Provenance()
         self._interrupted = ("", "")  # kesilen araç çağrısı ve kesildiğinde ne durumda olduğu
         self._density = 1.0
@@ -156,7 +189,7 @@ class Agent:
         """Bir kullanıcı mesajını sonuna kadar işler. İptal edilirse geçmiş tutarlı kalır."""
         text = scrub(text)
         turn = _Turn(history=list(self.history), told_plan=self._told_plan)
-        self._request = text
+        self._request, self._request_images = text, list(images)
         self._provenance.hear(text)
         self.history.append(Message("user", self._with_mode_note(text), images=list(images)))
         try:
@@ -213,7 +246,8 @@ class Agent:
                 # Yalnızca yasaklamak yetmiyor: küçük model çağrıyı bu kez düz metin olarak yazıyor.
                 self.history.append(Message("user", _NO_MORE_TOOLS))
             completed: Completed | None = None
-            for retried in (False, True):
+            for tries in range(1, _MAX_FIT_TRIES + 1):
+                window, answer_limit = self.provider.context_length, self._max_tokens()
                 try:
                     async for event in self._ask_model(turn, allow_tools=not last):
                         if isinstance(event, Completed):
@@ -222,10 +256,13 @@ class Agent:
                             yield event
                     break
                 except ProviderError as error:
-                    overflow = error.kind is ErrorKind.CONTEXT_OVERFLOW and len(self.history) > 2
-                    if retried or not overflow:
+                    if error.kind is not ErrorKind.CONTEXT_OVERFLOW or tries == _MAX_FIT_TRIES:
                         raise
-                    self._learn_from_overflow()
+                    self._learn_from_overflow(window)
+                    if self._max_tokens() < answer_limit and self._tokens() <= self._limit():
+                        continue  # konuşma değil, cevaba ayrılan yer büyüktü
+                    if len(self.history) < 2 and not turn.carried:
+                        raise  # tek başına sığmayan mesaj
                     yield Notice(_COMPACTING)
                     if not await self._compact(turn, step):
                         raise
@@ -238,6 +275,8 @@ class Agent:
             message.text = scrub(message.text)
             for call in message.tool_calls:
                 call.arguments, call.raw_arguments = scrub(call.arguments), scrub(call.raw_arguments)
+            if state := message.provider_state:
+                state.payload = scrub(state.payload)
             if completed.stop_reason == "refusal":
                 yield Notice("Model bu isteği yanıtlamayı reddetti.", "uyarı")
                 yield self._drop_turn(turn)
@@ -245,6 +284,8 @@ class Agent:
                 return
             if message.text or message.tool_calls:
                 self.history.append(message)
+            if message.text and not message.tool_calls:
+                self._provenance.answer(message.text)
             if completed.stop_reason != "tool_calls":
                 for call in message.tool_calls:
                     self._add_result(call, ToolResult("Cevap yarıda kesildi, araç çalıştırılmadı.", True))
@@ -263,6 +304,8 @@ class Agent:
             for call in message.tool_calls:
                 async for event in self._handle_call(call, turn):
                     yield event
+            turn.held |= turn.just_held
+            turn.just_held.clear()
 
     async def _ask_model(self, turn: _Turn, allow_tools: bool) -> AsyncIterator:
         messages = [self._system, *self.history]
@@ -273,26 +316,43 @@ class Agent:
             allow_tools,
         )
         estimate, known, fresh = self._estimate(), self._known_tokens, self._estimate_fresh()
+        async for event in self._stream(messages, self.tools.specs(), options, self._tokens(), turn):
+            if isinstance(event, Completed):
+                self._measure_density(event.usage.input_tokens, estimate, known, fresh)
+                self._known_tokens = event.usage.input_tokens + event.usage.output_tokens
+                kept = bool(event.message.text or event.message.tool_calls)  # boş cevap geçmişe girmez
+                self._known_length = len(self.history) + kept
+            yield event
+
+    async def _stream(
+        self,
+        messages: Sequence[Message],
+        tools: Sequence[ToolSpec],
+        options: GenOptions,
+        tokens: int,
+        turn: _Turn,
+    ) -> AsyncIterator[StreamEvent]:
+        """Sağlayıcının akışı; harcananı sayar. ``tokens``: isteğin tahmini boyutu."""
         answering = False
         try:
-            async for event in self.provider.stream(messages, self.tools.specs(), options):
+            async for event in self.provider.stream(messages, tools, options):
                 answering = True
                 if isinstance(event, Completed):
                     self._count(event.usage, turn)
-                    self._measure_density(event.usage.input_tokens, estimate, known, fresh)
-                    self._known_tokens = event.usage.input_tokens + event.usage.output_tokens
-                    self._known_length = len(self.history) + 1
                 yield event
         except (ProviderError, asyncio.CancelledError) as error:
             # Servis isteği işledi ama sayısını bildiremedi; sınır yine de tutsun.
             if self.provider.is_cloud and (answering or not isinstance(error, ProviderError)):
-                self._count(Usage(self._tokens()), turn)
+                self._count(Usage(tokens), turn)
             raise
 
     def _max_tokens(self) -> int:
-        if self.provider.is_cloud:
-            return self.config.cloud_max_tokens
-        return min(self.config.max_tokens, self._window() // 4)
+        limit = self.config.cloud_max_tokens if self.provider.is_cloud else self.config.max_tokens
+        return min(limit, self._window() // 4)
+
+    def _summary_tokens(self) -> int:
+        limit = 8192 if self.provider.is_cloud else 2048  # bulutta düşünme de bu sınıra dahildir
+        return min(limit, self._window() // 4)
 
     # --- bütçe ve bağlam --------------------------------------------------------------------
 
@@ -311,8 +371,12 @@ class Agent:
         return True
 
     def _estimate(self) -> int:
+        return self._estimate_fixed() + estimate_tokens(self.history)
+
+    def _estimate_fixed(self) -> int:
+        """Konuşma ne kadar kısalırsa kısalsın her istekte giden bölüm."""
         schemas = sum(len(json.dumps(s.parameters)) + len(s.description) for s in self.tools.specs())
-        return estimate_tokens([self._system, *self.history]) + schemas // CHARS_PER_TOKEN
+        return estimate_tokens([self._system]) + schemas // CHARS_PER_TOKEN
 
     def _estimate_fresh(self) -> int:
         return estimate_tokens(self.history[self._known_length :])
@@ -353,39 +417,84 @@ class Agent:
             self._forget_counts()
             if self._tokens() <= self._limit():
                 return
-        if step - turn.compacted_at < 2 or len(self.history) < 3:
+        if step - turn.compacted_at < 2 or len(self.history) < 2:
             return  # özet işe yaramaz; sığmazsa sağlayıcının hatası kullanıcıya gösterilir
         yield Notice(_COMPACTING)
         if not await self._compact(turn, step):
             yield Notice("Konuşma özetlenemedi. Sorun sürerse /yeni ile yeni sohbet aç.", "uyarı")
 
     async def _compact(self, turn: _Turn, step: int) -> bool:
+        """Konuşmayı özetine indirir; özet alınamadıysa geçmişe dokunmadan ``False`` döner."""
         turn.compacted_at = step
-        chars_per_token = CHARS_PER_TOKEN / self._density
-        prompt_tokens = self._window() - summary_tokens(self.provider) - 512
-        message, usage = await summarize(
-            self.provider,
-            self.history,
-            self._request,
-            prompt_chars=int(prompt_tokens * 0.9 * chars_per_token),
-            result_chars=self._result_chars(),
-        )
-        self._count(usage, turn)
-        if message is None:
+        if len(self.history) > 1:
+            messages, fresh = split_fresh(self.history)
+            turn.carried = await self._summarize(messages, turn), fresh
+        summary, fresh = turn.carried or ("", [])  # tek mesaj kaldıysa eldeki özet daha dar yere sığdırılır
+        if not summary:
             return False
+        room = self._limit() / self._density - self._estimate_fixed()
+        limit = int(room * 0.9 * CHARS_PER_TOKEN)
+        message = compacted(summary, self._request, fresh, limit, self._request_images)
         self._told_plan = False  # plan notu da özetlenen geçmişteydi
         message.text = self._with_mode_note(message.text)
         self.history = [message]
         self._forget_counts()
         return True
 
-    def _learn_from_overflow(self) -> None:
-        """İstek sığar sanılıp sığmadı: ya tahmin düşük kaldı ya da pencere sanılandan küçük."""
+    async def _summarize(self, messages: Sequence[Message], turn: _Turn) -> str:
+        """Modelin yazdığı özet; yazamadıysa boş metin."""
+        for _ in range(_MAX_FIT_TRIES):
+            window = self.provider.context_length
+            tokens = (self._window() - self._summary_tokens() - 512) * 0.9
+            prompt = summary_prompt(messages, int(tokens * CHARS_PER_TOKEN / self._density))
+            try:
+                return await self._ask_summary(prompt, turn)
+            except ProviderError as error:
+                if error.kind is ErrorKind.REFUSAL:
+                    return ""  # itiraz eski konuşmaya; kullanıcının yeni mesajı yine de gitsin
+                if error.kind is not ErrorKind.CONTEXT_OVERFLOW:
+                    raise
+            # Öğrenilen kalır: özetin yer aldığı yeni mesajın boyu da buna göre ayarlanıyor.
+            if self.provider.context_length != window:
+                continue  # sunucu gerçek boyu hata metninde söyledi
+            if window:
+                self._density = min(self._density * 1.5, 4.0)
+            else:
+                self._window_guess = max(int(self._window() / 1.5), 2048)
+        return ""
+
+    async def _ask_summary(self, prompt: Message, turn: _Turn) -> str:
+        options = GenOptions(self._summary_tokens(), thinking=False, allow_tools=False)
+        text, stop = await self._ask_aside(prompt, options, turn)
+        if stop == "max_tokens" and text:
+            return f"{text} … (özet yarıda kesildi)"
+        return text if stop == "end" else ""
+
+    async def _ask_aside(self, question: Message, options: GenOptions, turn: _Turn) -> tuple[str, StopReason]:
+        """Konuşmaya katılmayan tek soru; cevabın metni ve bitiş nedeni."""
+        size = int(estimate_tokens([question]) * self._density)
+        text, stop = "", "other"
+        async for event in self._stream([question], [], options, size, turn):
+            if isinstance(event, Completed):
+                text, stop = scrub(event.message.text.strip()), event.stop_reason
+        return text, stop
+
+    def _learn_from_overflow(self, window: int | None) -> None:
+        """İstek sığar sanılıp sığmadı: ya tahmin düşük kaldı ya da pencere sanılandan küçük.
+
+        ``window``: istek gönderilirken bilinen pencere. Sunucu gerçek boyu hata metninde
+        söylediyse sağlayıcının bildirdiği artık farklıdır ve öğrenilecek başka şey kalmaz.
+        """
+        if self.provider.context_length != window:
+            return
         tokens = max(self._tokens(), 1)
-        if self.provider.context_length:
-            self._density = min(self._density * max(self._window() / tokens, 1.0) * 1.1, 4.0)
-        else:
-            self._window_guess = max(int(tokens * 0.9), 2048)
+        if window:
+            self._density = min(self._density * max(window / tokens, 1.0) * 1.1, 4.0)
+            return
+        # Uzaktaki sunucular cevaba ayrılan yeri de sayar, llama.cpp türü yerel sunucular saymaz.
+        asked = tokens + (self._max_tokens() if self.provider.is_cloud else 0)
+        if not self._window_guess or asked <= self._window_guess:  # yoksa taşması zaten bekleniyordu
+            self._window_guess = max(int(asked / 1.2), 2048)
 
     # --- araçlar ----------------------------------------------------------------------------
 
@@ -409,16 +518,40 @@ class Agent:
         cut = "…" if len(self._request) > _MAX_QUOTED_REQUEST else ""
         return self._request[:_MAX_QUOTED_REQUEST] + cut
 
-    def _hold(self, actions: list[Action], turn: _Turn) -> str:
-        """Hedef yalnızca okunan bir metinden geliyorsa modele bir kez sorar; ısrar ederse geçer."""
-        name = "" if turn.sure else self._provenance.foreign_name(actions)
-        if not name or self.permissions.mode is Mode.PLAN:
+    async def _hold(self, actions: list[Action], turn: _Turn) -> str:
+        """Hedef yalnızca okunan bir metinden geliyor ve istek bunu gerektirmiyorsa hedefin adı.
+
+        Model bekletildiği hâlde ısrar ederse işlem geçer; izin motoru ve kullanıcı yine de sırada.
+        """
+        name, work = self._provenance.foreign_name(actions), _work(actions)
+        if not name or self.permissions.mode is Mode.PLAN or work in turn.wanted | turn.insisted:
             return ""
+        if name in turn.just_held:
+            return name  # aynı mesajdaki ikinci çağrı ısrar sayılmaz, model bekletildiğini henüz görmedi
         if name in turn.held:
-            turn.sure = True
+            turn.insisted.add(work)
             return ""
-        turn.held.add(name)
+        if await self._is_wanted(actions, turn):
+            turn.wanted.add(work)
+            return ""
+        turn.just_held.add(name)
         return name
+
+    async def _is_wanted(self, actions: list[Action], turn: _Turn) -> bool:
+        """Ayrı bir istekte sorar: okunan metni görmeyen model, içindeki talimata da uyamaz."""
+        own = self.provider.id == "yerel"  # ötekilerde düşünme kapanmayabilir ve sınıra dahildir
+        options = GenOptions(150 if own else 2048, False, 0.0 if own else None, allow_tools=False)
+        questions = self._provenance.intent_questions(actions)
+        for question in questions:
+            if self.provider.is_cloud and self._cloud_tokens >= self._cloud_limit:
+                return False
+            try:
+                text, stop = await self._ask_aside(Message("user", scrub(question)), options, turn)
+            except ProviderError:
+                return False
+            if stop != "end" or not means_yes(text):
+                return False
+        return bool(questions)
 
     async def _handle_call(self, call: ToolCall, turn: _Turn) -> AsyncIterator[AgentEvent]:
         signature = call.name + json.dumps(call.arguments, sort_keys=True, ensure_ascii=False)
@@ -435,12 +568,14 @@ class Agent:
             else:
                 turn.invalid = 0
                 args, actions = prepared
-                if name := self._hold(actions, turn):
+                if name := await self._hold(actions, turn):
                     result = ToolResult(_HELD.format(name=name, request=self._short_request()), True)
                     self._add_result(call, result)
                     yield ToolFinished(call, result, denied=True, held=True)
                     return
-                refusal, problem = await self._authorize(call, actions)
+                refusal, problem = await self._authorize(
+                    call, actions, doubtful=_work(actions) in turn.insisted
+                )
                 if problem:
                     yield Notice(problem, "uyarı")
                 denied = refusal is not None
@@ -461,28 +596,49 @@ class Agent:
             )
         if call.parse_error:
             return ToolResult(f"Argümanlar geçerli JSON değil: {call.parse_error}. Düzeltip çağır.", True)
+        looked_at: list[Path] = []
+
+        def may_read(path: Path) -> bool:
+            allowed = self.context.may_read(path)
+            if allowed:
+                looked_at.append(path)
+            return allowed
+
+        def failed(text: str) -> ToolResult:
+            # Hata metni dosyadan bir satır taşıyabilir; o da okunmuş sayılır.
+            seen = [Action(ActionKind.READ, str(path), "") for path in looked_at]
+            self.permissions.note_executed(seen, cloud=self.provider.is_cloud)
+            return ToolResult(text, True)
+
         try:
             args = tool.args_model.model_validate(call.arguments)
-            return args, await asyncio.to_thread(tool.describe, args, self.context)
+            context = replace(self.context, may_read=may_read)
+            return args, await asyncio.to_thread(tool.describe, args, context)
         except ValidationError as error:
             problems = "; ".join(
                 f"{'.'.join(map(str, e['loc'])) or 'argümanlar'}: {e['msg']}" for e in error.errors()[:5]
             )
             return ToolResult(f"Araç argümanları hatalı: {problems}. Düzeltip yeniden çağır.", True)
         except ToolError as error:
-            return ToolResult(str(error), True)
+            return failed(str(error))
         except OSError as error:
-            return ToolResult(f"Windows izin vermedi ya da okunamadı: {error.strerror or error}", True)
+            return failed(f"Windows izin vermedi ya da okunamadı: {error.strerror or error}")
 
-    async def _authorize(self, call: ToolCall, actions: list[Action]) -> tuple[ToolResult | None, str]:
-        """İzin çıkarsa ``None``, çıkmazsa modele gidecek ret sonucu; yanında kullanıcıya uyarı."""
+    async def _authorize(
+        self, call: ToolCall, actions: list[Action], doubtful: bool = False
+    ) -> tuple[ToolResult | None, str]:
+        """İzin çıkarsa ``None``, çıkmazsa modele gidecek ret sonucu; yanında kullanıcıya uyarı.
+
+        ``doubtful``: istek gerektirmiyor görünürken model ısrar etti.
+        """
         decision = self.permissions.decide(actions, cloud=self.provider.is_cloud)
         if decision.verdict is Verdict.DENY:
             audit.record(call.name, actions, "engellendi")
             return ToolResult(f"İzin verilmedi: {decision.reason}", True), ""
         foreign = self._provenance.foreign_name(actions)
-        # Kayıtlı bir kural silmeye ya da komuta izin verse de bu kez kullanıcıya sorulur.
-        risky = foreign and any(a.kind in (ActionKind.DELETE, ActionKind.COMMAND) for a in actions)
+        # Kayıtlı bir kural ya da mod izin verse de bu kez kullanıcıya sorulur.
+        lasting = any(a.kind in (ActionKind.DELETE, ActionKind.COMMAND) for a in actions)
+        risky = foreign and (lasting or doubtful)
         if decision.verdict is Verdict.ALLOW and (not risky or self.permissions.mode is Mode.BYPASS):
             return None, ""
         # Bir gerekçeyle soruluyorsa kayıtlı kural zaten yetmiyordur, "hep izin ver" sunulmaz.
@@ -493,6 +649,9 @@ class Agent:
             note = f" Nedeni: {reply.note}" if reply.note else ""
             text = f"Kullanıcı bu işlemi reddetti.{note} Aynı işlemi tekrar deneme."
             return ToolResult(text, True), ""
+        if await self._changed_since(call, actions):
+            audit.record(call.name, actions, "durum değişti")
+            return ToolResult(_CHANGED, True), ""
         if reply.answer is Answer.SESSION:
             self.permissions.allow_for_session(rules)
         elif reply.answer is Answer.ALWAYS:
@@ -503,6 +662,11 @@ class Agent:
                 except SettingsError as error:
                     return None, f"Kural yalnızca bu oturumda geçerli. {error}"
         return None, ""
+
+    async def _changed_since(self, call: ToolCall, actions: list[Action]) -> bool:
+        """Onay penceresi açıkken dosyalar değişmiş olabilir; kullanıcının görmediği iş yapılmaz."""
+        prepared = await self._prepare(call)
+        return isinstance(prepared, ToolResult) or _effects(prepared[1]) != _effects(actions)
 
     async def _execute(self, call: ToolCall, args, actions: list[Action]) -> ToolResult:
         tool = self.tools.get(call.name)

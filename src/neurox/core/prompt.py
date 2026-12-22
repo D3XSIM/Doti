@@ -29,8 +29,9 @@ Bugün: {today}. Kullanıcı: {user}. Çalışma klasörü: {cwd}"""
 
 PLAN_NOTE = (
     "[Plan modu açık: şimdilik hiçbir şeyi değiştirme, yalnızca okuyup araştırabilirsin. İşi reddetme de: "
-    "gerekiyorsa önce ilgili dosyalara bak, sonra hangi dosyada ya da komutla ne yapacağını adlarıyla "
-    "kısa, numaralı bir plan olarak yaz. Kullanıcı planı onaylayınca uygulayacaksın.]"
+    "önce okuma araçlarıyla ilgili klasöre ya da dosyaya bak, sonra orada gördüğün adları vererek hangi "
+    "dosyada ya da komutla ne yapacağını kısa, numaralı bir plan olarak yaz. "
+    "Kullanıcı planı onaylayınca uygulayacaksın.]"
 )
 PLAN_OFF_NOTE = "[Plan modu kapandı: artık işlem yapabilirsin.]"
 

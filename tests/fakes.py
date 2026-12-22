@@ -73,7 +73,7 @@ class FakeTool(Tool[PathArgs]):
         if args.yol == "bozuk":
             raise ToolError("yol çözülemedi")
         target = args.yol if self.kind is ActionKind.COMMAND else str(Path(ctx.cwd, args.yol))
-        return [Action(self.kind, target, "test işlemi")]
+        return [Action(self.kind, target, self.behaviour.get("summary", "test işlemi"))]
 
     async def run(self, args: PathArgs, ctx: ToolContext) -> ToolResult:
         self.ran.append(args.yol)

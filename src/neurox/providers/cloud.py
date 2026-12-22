@@ -7,6 +7,7 @@ import base64
 import importlib
 import json
 import re
+import time
 from abc import abstractmethod
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -20,6 +21,8 @@ from neurox.providers.base import ErrorKind, ModelInfo, Provider, ProviderError
 CLOUD_MAX_TOKENS = 32_000
 SDK_RETRIES = 2
 INFO_TIMEOUT = 30.0  # saniye; model bilgisi ve listesi gibi kısa istekler
+_PREPARE_TIMEOUT = 10.0  # saniye; kullanıcı bu sırada cevabı bekliyor
+_PREPARE_PAUSE = 60.0  # başarısız denemeden sonra; ajan her adımda yeniden soruyor
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +92,7 @@ class CloudProvider(Provider):
         self._http_client = http_client  # testler sahte taşıma katmanı verir
         self._context_length: int | None = None
         self._prepared = False
+        self._prepare_after = 0.0
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}({self.id!r}, {self.model!r})"
@@ -99,12 +103,27 @@ class CloudProvider(Provider):
         return self._context_length
 
     async def prepare(self) -> None:
-        """Başarısız olursa ``ProviderError`` atar ve sonraki çağrıda yeniden dener."""
-        if self._prepared:
+        """Başarısız olursa ``ProviderError`` atar; sohbet bu bilgi olmadan da sürer.
+
+        Hemen ardından gelen çağrılar servise yeniden sormadan döner.
+        """
+        if self._prepared or time.monotonic() < self._prepare_after:
             return
-        with self._translated():
-            await self._load_info()
+        try:
+            with self._translated():
+                await self._connect()  # SDK'nın yüklenmesi süreye katılmaz
+                async with asyncio.timeout(_PREPARE_TIMEOUT):
+                    await self._load_info()
+        except (ProviderError, TimeoutError) as error:
+            self._prepare_after = time.monotonic() + _PREPARE_PAUSE
+            if isinstance(error, ProviderError):
+                raise
+            raise self._network_error() from None
         self._prepared = True
+
+    @abstractmethod
+    async def _connect(self) -> Any:
+        """SDK istemcisi; ilk çağrıda oluşturulur."""
 
     async def _load_info(self) -> None:
         """Modelin sınırlarını servisten okur; bildirmeyen servis bunu boş bırakır."""

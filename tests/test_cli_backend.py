@@ -84,3 +84,15 @@ async def test_same_model_is_not_restarted(backend):
     await backend.open("yerel")
     await backend.open("yerel")
     assert backend.log.count(f"başlat {FIRST}") == 1
+
+
+async def test_new_key_never_goes_to_the_address_of_an_older_window(backend, monkeypatch):
+    backend.settings.compat_base_url = "http://192.168.1.50:1234/v1"
+    backend.settings.models["uyumlu"] = "eski"
+    other_window = Settings.load()
+    other_window.compat_base_url = "http://127.0.0.1:9999/v1"
+    other_window.models["uyumlu"] = "yeni"
+    other_window.save()
+    monkeypatch.setattr(backend_module.keys, "get_key", lambda _name: "yeni-anahtar")
+    provider = await backend.open("uyumlu")
+    assert (provider._url("/x"), provider.model) == ("http://127.0.0.1:9999/v1/x", "yeni")

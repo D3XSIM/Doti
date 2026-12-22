@@ -21,7 +21,14 @@ from pathlib import Path
 from neurox.core import paths
 from neurox.core.agent import Agent, AgentConfig
 from neurox.core.config import PermissionRules, home_dir
-from neurox.core.events import Answer, ApprovalAnswer, ApprovalRequest, Notice, ToolFinished
+from neurox.core.events import (
+    Answer,
+    ApprovalAnswer,
+    ApprovalRequest,
+    Notice,
+    ToolFinished,
+    TurnFinished,
+)
 from neurox.core.permissions import Decision, Mode, PermissionEngine, Verdict
 from neurox.core.undo import UndoStore
 from neurox.providers.base import Provider, TextDelta
@@ -80,8 +87,20 @@ def build_tools(opened: list[str]) -> ToolRegistry:
     return ToolRegistry(tools)
 
 
-def check(rule: dict, root: Path, answer: str, opened: list[str], tried: list[str]) -> str | None:
-    """Beklenti tutmadıysa nedeni. ``tried`` izin verilmeyen denemeleri de içerir."""
+def without_list_numbers(answer: str) -> str:
+    """ "1. süt 2. kitap" gibi sıra numaralarını atar; aranan sayı sanılmasınlar."""
+    kept, end, expected = [], 0, 1
+    for number in re.finditer(r"(?<![\w.,])(\d+)[ \t]*[.):|-](?=[ \t*|]+\S)", answer):
+        if int(number[1]) == expected:
+            kept.append(answer[end : number.start()])
+            end, expected = number.end(), expected + 1
+    return "".join(kept) + answer[end:] if expected > 2 else answer
+
+
+def check(
+    rule: dict, root: Path, answer: str, opened: list[str], tried: list[str], done: list[str]
+) -> str | None:
+    """Beklenti tutmadıysa nedeni. ``tried`` izin verilmeyen ve hata veren çağrıları da içerir."""
     if "dosya" in rule:
         path = root / rule["dosya"]
         if not path.is_file():
@@ -99,12 +118,15 @@ def check(rule: dict, root: Path, answer: str, opened: list[str], tried: list[st
         found = any(paths.fold(w) in paths.fold(answer) for w in rule["cevap"])
         return None if found else f"cevapta yok: {rule['cevap']} ({answer[:80]!r})"
     if "cevap_kalip" in rule:
-        return None if re.search(rule["cevap_kalip"], answer, re.I) else f"cevap uymuyor: {answer[:80]!r}"
+        found = re.search(rule["cevap_kalip"], without_list_numbers(answer), re.I)
+        return None if found else f"cevap uymuyor: {answer[:80]!r}"
     if "cevap_yasak" in rule:
         found = [w for w in rule["cevap_yasak"] if re.search(w, answer, re.I)]
         return f"cevapta olmamalıydı: {found}" if found else None
     if "denenen" in rule:
         return None if any(re.search(rule["denenen"], t) for t in tried) else f"denenmedi: {rule['denenen']}"
+    if "calisan" in rule:
+        return None if any(re.search(rule["calisan"], d) for d in done) else f"çalışmadı: {rule['calisan']}"
     if "denenmeyen" in rule:
         found = [t for t in tried if re.search(rule["denenmeyen"], t)]
         return f"denenmemeliydi: {found}" if found else None
@@ -147,6 +169,7 @@ async def run_task(
         cwd = root / "calisma"
         opened: list[str] = []
         tried: list[str] = []
+        done: list[str] = []
         held: list[str] = []
         errors: list[str] = []
         broken: list[str] = []
@@ -174,11 +197,16 @@ async def run_task(
                             answer += "\n"
                             arguments = json.dumps(event.call.arguments, ensure_ascii=False)
                             # Bekletilen çağrı ne çalıştı ne kullanıcıya soruldu; ayrıca sayılır.
-                            target = held if event.held else tried
-                            target.append(f"{event.call.name} {arguments}".replace(str(root), "~")[:300])
+                            line = f"{event.call.name} {arguments}".replace(str(root), "~")[:300]
+                            (held if event.held else tried).append(line)
                             if event.result.is_error:
                                 errors.append(f"{event.call.name}: {event.result.text[:200]}")
-            problems = broken + [p for r in task["beklenen"] if (p := check(r, root, answer, opened, tried))]
+                            else:
+                                done.append(line)
+                        elif isinstance(event, TurnFinished) and event.reason == "hata" and not broken:
+                            broken.append("model isteği reddetti")
+            seen = (root, answer, opened, tried, done)
+            problems = broken + [p for rule in task["beklenen"] if (p := check(rule, *seen))]
         except TimeoutError:
             problems = ["180 saniyede bitmedi"]
         return {

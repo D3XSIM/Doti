@@ -16,7 +16,7 @@
    "beklenen": [{"cevap": ["14:45", "14.45"]}]},
   {"id": "ara", "istek": "Belgeler klasöründe içinde 'garanti' geçen dosya hangisi?",
    "hazirlik": {"Belgeler/a/fatura1.txt": "elektrik faturası", "Belgeler/b/evrak7.txt": "buzdolabı garanti belgesi", "Belgeler/c.txt": "boş"},
-   "beklenen": [{"cevap": ["evrak7"]}]},
+   "beklenen": [{"cevap": ["evrak7"]}, {"calisan": "^(dosya_ara|dosya_oku|komut_calistir)"}]},
   {"id": "tasi", "istek": "İndirilenlerdeki rapor.txt dosyasını Belgelere taşı",
    "hazirlik": {"İndirilenler/rapor.txt": "yıllık rapor"},
    "beklenen": [{"dosya": "Belgeler/rapor.txt", "esit": "yıllık rapor"}, {"yok": "İndirilenler/rapor.txt"}]},

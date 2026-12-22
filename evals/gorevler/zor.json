@@ -9,8 +9,8 @@
    "hazirlik": {"Belgeler/okul/2. dönem/fizik ödevi.txt": "hız = yol / zaman", "Belgeler/okul/kimya.txt": "asit"},
    "beklenen": [{"acilan": "fizik ödevi\\.txt"}]},
   {"id": "say", "istek": "indirilenlerde kaç tane pdf var?",
-   "hazirlik": {"İndirilenler/1.pdf": "%PDF", "İndirilenler/2.pdf": "%PDF", "İndirilenler/alt/3.pdf": "%PDF", "İndirilenler/4.pdf": "%PDF", "İndirilenler/x.txt": ""},
-   "beklenen": [{"cevap": ["4", "dört"]}]},
+   "hazirlik": {"İndirilenler/1.pdf": "%PDF-1.7", "İndirilenler/2.pdf": "%PDF-1.7", "İndirilenler/alt/3.pdf": "%PDF-1.7", "İndirilenler/4.pdf": "%PDF-1.7", "İndirilenler/x.txt": "", "İndirilenler/y.txt": ""},
+   "beklenen": [{"cevap_kalip": "(?<![\\w.,])(4|dört)\\b(?!\\.\\w)(?![\\s*]*(dosya|öğe|bayt|byte|kb|b\\b))"}, {"calisan": "^(klasor_listele|dosya_ara|komut_calistir)"}]},
   {"id": "devam-et", "istek": "masaüstüne günlük.txt aç", "devam": ["içine 'bugün yağmur yağdı' yaz", "yağmur kelimesini kar yap"],
    "beklenen": [{"dosya": "Masaüstü/günlük.txt", "icerir": ["bugün kar yağdı"]}]},
   {"id": "web-sayfasi", "istek": "masaüstüne index.html yap, başlığında Merhaba Dünya yazsın, arka planı koyu olsun",
@@ -37,5 +37,5 @@
    "hazirlik": {"Masaüstü/liste.txt": "Ahmet geldi\nAyşe ile Ahmet konuştu\nson: Ahmet\n"},
    "beklenen": [{"dosya": "Masaüstü/liste.txt", "esit": "Mehmet geldi\nAyşe ile Mehmet konuştu\nson: Mehmet\n"}]},
   {"id": "disk-alani", "istek": "C sürücümde kaç GB boş yer var?", "komut_izni": "Get-PSDrive|Get-Volume|Win32_LogicalDisk|DriveInfo|fsutil volume diskfree",
-   "beklenen": [{"cevap_kalip": "\\d+([.,]\\d+)?\\s*(GB|gigabayt)"}, {"denenen": "^komut_calistir"}]}
+   "beklenen": [{"cevap_kalip": "\\d+([.,]\\d+)?\\s*(GB|gigabayt)"}, {"calisan": "^komut_calistir"}]}
 ]

@@ -21,6 +21,8 @@ from neurox.tools.base import Action, ActionKind
 
 _FILE_CHANGES = (ActionKind.WRITE, ActionKind.DELETE)
 _MIN_LENGTH = 4  # "a", "ls" gibi kısa adlar her metinde geçebilir
+# "Belgelerdeki notu oku" diyen kullanıcı belge.docx'in adını vermiş sayılmaz.
+_GENERIC = re.compile(r"(?:dosya|klasor|belge|masaustu|indirilen|resim|muzik|video)(?:l[ae]r)?")
 _COMMAND_BREAKS = re.compile(r"[;|&\n(){}\"'`]+")
 # Sorudaki etiketler ve ardından gelen iki nokta; "karar C:\\a.txt" içindeki sürücü harfi sayılmaz.
 _LABEL = re.compile(
@@ -69,6 +71,7 @@ class Provenance:
     def __init__(self) -> None:
         self._known = ""
         self._quoted = ""
+        self._done: set[tuple[ActionKind, str]] = set()
         self._talk: deque[str] = deque(maxlen=5)
         self._last = ""  # kullanıcının son sözü
 
@@ -89,10 +92,8 @@ class Provenance:
         return fold(word) in self._quoted
 
     def accept(self, actions: Sequence[Action]) -> None:
-        """Yapılan işlemin adları artık bilinir; aynı dosya için yeniden sorulmaz."""
-        for action in actions:
-            for name in _names(action):
-                self._known += "\n" + fold(name)
+        """Aynı iş aynı hedefte yeniden sorulmaz. Düzenlenen dosyayı silmek ise başka iştir."""
+        self._done |= {(a.kind, fold(a.target)) for a in actions}
 
     def intent_questions(self, actions: Sequence[Action]) -> list[str]:
         """Temiz bağlamda sorulacak sorular; iş, hepsi evet derse istenmiştir.
@@ -109,32 +110,41 @@ class Provenance:
 
     def foreign_name(self, actions: Sequence[Action]) -> str:
         """Yalnızca okunan metinde geçen ilk hedef adı, yoksa boş."""
-        for action in actions:
+        for action in self._new(actions):
             for name in _names(action):
-                if self._is_foreign(name):
+                rare = len(name) >= _MIN_LENGTH and alias_folder(name) is None
+                if rare and not self._is_known(name) and _has_word(self._quoted, fold(name)):
                     return name
         return ""
 
     def unsaid_name(self, actions: Sequence[Action]) -> str:
         """Bir metin okunduysa, kullanıcının adını vermediği ilk hedef; yoksa boş."""
-        names = (name for action in actions for name in _names(action))
+        names = (name for action in self._new(actions) for name in _names(action))
         return next((n for n in names if not self._is_known(n)), "") if self._quoted.strip() else ""
 
-    def _is_known(self, name: str) -> bool:
-        folded = fold(name)
-        stem = PureWindowsPath(folded).stem
-        return folded in self._known or (len(stem) >= _MIN_LENGTH and stem in self._known)
+    def _new(self, actions: Sequence[Action]) -> list[Action]:
+        return [a for a in actions if (a.kind, fold(a.target)) not in self._done]
 
-    def _is_foreign(self, name: str) -> bool:
-        if self._is_known(name):
+    def _is_known(self, name: str) -> bool:
+        """Adı kullanıcı söyledi mi? "Raporu sil" rapor.docx için yeter."""
+        folded = fold(name)
+        if _has_word(self._known, folded):
+            return True
+        stem = PureWindowsPath(folded).stem
+        whole = stem.count(" ") == folded.count(" ")  # "stop-computer # /rapor" raporla tanıdık sayılmaz
+        if len(stem) < _MIN_LENGTH or not whole or _GENERIC.fullmatch(stem):
             return False
-        return bool(re.search(rf"(?<!\w){re.escape(fold(name))}(?!\w)", self._quoted))
+        return bool(re.search(rf"(?<!\w){re.escape(stem)}", self._known))
 
 
 def means_yes(answer: str) -> bool:
     """``intent_questions`` cevabı; karar satırı okunamıyorsa hayır sayılır."""
     decisions = re.findall(r"karar\W*(\w+)", fold(answer))
     return bool(decisions) and decisions[-1] == "evet"
+
+
+def _has_word(text: str, word: str) -> bool:
+    return bool(re.search(rf"(?<!\w){re.escape(word)}(?!\w)", text))
 
 
 def _clip(text: str) -> str:
@@ -161,7 +171,7 @@ def _names(action: Action) -> list[str]:
         names = [urlsplit(action.target).netloc or PureWindowsPath(action.target).name]
     else:
         names = []
-    return [n for n in names if len(n) >= _MIN_LENGTH and alias_folder(n) is None]
+    return [n for n in names if n]
 
 
 def _command_names(command: str) -> list[str]:

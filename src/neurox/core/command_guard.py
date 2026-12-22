@@ -174,6 +174,9 @@ def _worst(blocks: Iterable[Block]) -> Block | None:
     return max(blocks, key=lambda b: b.hard, default=None)
 
 
+_MOVES = re.compile(r"(?<![\w-])(?:move-item|mi|move|mv|rename-item|rni|ren|rename)(?![\w-])", re.I)
+
+
 class ProtectedPaths:
     """Toplu silinemeyecek klasörler: sürücü kökü, Windows, kullanıcı klasörü ve ana klasörleri."""
 
@@ -235,6 +238,11 @@ class ProtectedPaths:
 
     def touches_own_data(self, path: Path | str) -> bool:
         return _is_within(_norm(path), self.own_data)
+
+    def holds_own_data(self, path: Path | str) -> bool:
+        """``%LOCALAPPDATA%\\NeuroX``: taşınırsa ya da adı değişirse kayıtlı izin kuralları da gider."""
+        parent = self.own_data.rpartition("\\")[0]
+        return parent.endswith("\\neurox") and _norm(path) == parent
 
 
 def _expand(token: str) -> str | None:
@@ -823,7 +831,10 @@ def check_command(command: str, cwd: Path, paths: ProtectedPaths, _depth: int = 
     found = check.run(unescaped)
     if found and found.hard:
         return found
-    if any(map(paths.touches_own_data, mentioned_paths(unescaped, cwd))):
+    mentioned = mentioned_paths(unescaped, cwd)
+    if any(map(paths.touches_own_data, mentioned)) or (
+        _MOVES.search(unescaped) and any(map(paths.holds_own_data, mentioned))
+    ):
         return Block("NeuroX'in kendi verisine dokunma")
     if (block := check.check_code(unescaped)) and block.hard:
         return block

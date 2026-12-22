@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from neurox.core.command_guard import ProtectedPaths, check_command
 from neurox.core.config import PermissionRules, home_dir
 from neurox.core.paths import resolve_path
 from neurox.core.permissions import Mode, PermissionEngine, Rule, Verdict
@@ -588,6 +589,20 @@ def test_repetitive_command_does_not_block_the_interface(tmp_path, command):
     start = time.perf_counter()
     assert verdict(eng, ActionKind.COMMAND, command) is ASK
     assert time.perf_counter() - start < 1.5
+
+
+@pytest.mark.parametrize(
+    ("command", "blocked"),
+    [
+        ("Move-Item C:\\Users\\a\\AppData\\Local\\NeuroX D:\\eski", True),
+        ('ren "C:\\Users\\a\\AppData\\Local\\NeuroX\\" eski', True),
+        ("Get-ChildItem C:\\Users\\a\\AppData\\Local\\NeuroX", False),
+        ("Move-Item a.txt C:\\Users\\a\\AppData\\Local\\Temp", False),
+    ],
+)
+def test_folder_that_holds_the_rules_cannot_be_moved_away(command, blocked):
+    paths = ProtectedPaths(Path("C:/Users/a/AppData/Local/NeuroX/v3"))
+    assert (check_command(command, Path("C:/proje"), paths) is not None) == blocked
 
 
 def test_own_data_is_protected_from_commands_running_inside(tmp_path):

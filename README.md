@@ -39,7 +39,9 @@ OpenAI uyumlu başka bir sunucu için: `uv run neurox adres http://127.0.0.1:123
 | Düzenlemeleri kabul et | serbest | Masaüstü, Belgeler, İndirilenler ve çalışma klasöründe serbest | sorar |
 | İzinleri atla | serbest | serbest | serbest |
 
-Mod Shift+Tab ya da `/mod` ile değişir. "İzinleri atla" yalnızca `/mod atla` ile ve onayınla açılır. Parola
+Mod Shift+Tab ya da `/mod` ile değişir. "İzinleri atla" yalnızca `/mod atla` ile ve onayınla açılır. O modda da üç
+durumda sana sorulur: çok şey silebilecek komut, okunan bir metinden kaynaklanabilecek ve isteğinde görünmeyen
+işte modelin ısrar etmesi, bunun için denetlenemeyecek kadar uzun komut. Parola
 içerebilecek dosyalar öbür modlarda okunurken de sorulur. Disk biçimlendirme ve kullanıcı klasörünü silme gibi
 işlemler her modda engellidir. Bu denetim bir emniyet kemeridir, korumalı alan değildir: çalışan bir komut,
 senin hesabının yapabildiği her şeyi yapabilir.

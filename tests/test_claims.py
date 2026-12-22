@@ -9,6 +9,8 @@ from neurox.core.claims import claim_questions, claims_work
         "Ekledim.", "Dosyayı SİLDİM!", "rapor.txt masaüstüne kaydedildi.", "3 zip dosyası silindi.",
         "Düzelttik.",
         "Klasörün adı Gezi olarak değiştirildi.", "Uygulamayı açtım.", "OBS başarıyla yüklendi, kuruldu.",
+        "Planı uyguladım.", "Dosyayı yeniden adlandırdım.", "Hesap makinesi açıldı.", "Hallettim!",
+        "Dosya kalıcı olarak silinmiştir.", "Yedeğini aldım.", "Klasöre koydum.",
     ],
 )  # fmt: skip
 def test_answer_that_says_the_work_is_done(answer):
@@ -20,6 +22,7 @@ def test_answer_that_says_the_work_is_done(answer):
     [
         "", "Sileyim mi?", "Şimdi ekleyeceğim.", "Dosyayı silemedim.", "Hiçbir şeyi değiştirmedim.",
         "Notta «sütü ekledim» yazıyor.", 'Komut: `Write-Output "sildim"`', "Yazdıklarını okudum, güzel.",
+        "Dil Türkçeye ayarlanmış.", "Sildiğin dosya duruyor.",
     ],
 )  # fmt: skip
 def test_answer_that_claims_no_work(answer):

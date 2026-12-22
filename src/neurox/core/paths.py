@@ -77,6 +77,17 @@ _ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
 _ole32.CoTaskMemFree.restype = None
 
 
+# Açılınca kod çalıştırmayan biçimler. Çalıştıranları saymak yetmiyor: hangi uzantının neyle
+# açılacağını kurulu programlar belirler. Makro taşıyabilen .doc ve .xls ile betik taşıyabilen
+# .html, .svg ve .xml bu yüzden burada yok.
+DOCUMENT_SUFFIXES = frozenset(
+    ".txt .md .log .csv .tsv .json .srt .rtf .pdf .epub .docx .xlsx .pptx .odt .ods .odp "  # noqa: SIM905
+    ".png .jpg .jpeg .jfif .gif .webp .bmp .ico .tif .tiff .heic .avif "
+    ".mp3 .wav .flac .ogg .opus .m4a .aac .wma .mp4 .m4v .mkv .avi .mov .webm .wmv .mpg .mpeg "
+    ".zip .7z .rar".split()
+)
+
+
 def fold(text: str) -> str:
     """Büyük/küçük harf ve Türkçe işaret farkını siler: ``MASAÜSTÜ`` ve ``masaustu`` eşit olur.
 

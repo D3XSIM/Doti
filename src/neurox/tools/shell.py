@@ -41,7 +41,8 @@ _BOOTSTRAP = (
     ". ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{payload}'))));"
     # Komut ``return`` ile bittiyse sonuna eklenen satır hiç çalışmamıştır.
     "if($? -and $null -eq $global:__nxOk){{$global:__nxOk=-not $LASTEXITCODE}};"
-    "if($global:__nxOk){{exit 0}};if($LASTEXITCODE){{exit $LASTEXITCODE}};exit 1"
+    # ``exit`` burada kullanılmaz: PowerShell'in henüz ekrana dökmediği tabloyu da atar.
+    "$host.SetShouldExit($(if($global:__nxOk){{0}}elseif($LASTEXITCODE){{$LASTEXITCODE}}else{{1}}))"
 )
 
 
@@ -170,7 +171,9 @@ def _read_output(output: IO[bytes]) -> str:
 def _clean(data: bytes) -> str:
     # Baştan ya da sondan yarım kesilmiş karakter gösterilmez.
     text = data.decode("utf-8", "replace").strip("\ufffd")
-    return _ANSI.sub("", text).replace("\r\n", "\n").strip()
+    text = _ANSI.sub("", text).replace("\r\n", "\n")
+    # İlk satırın başındaki boşluk kalır: sağa yaslı tablo başlığı sütunundan kaymasın.
+    return re.sub(r"\A(?:[ \t]*\n)+", "", text).rstrip()
 
 
 def _status(outcome: _Outcome) -> str:

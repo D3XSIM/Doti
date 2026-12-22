@@ -1008,6 +1008,52 @@ async def test_yes_for_an_unnamed_target_does_not_cover_one_from_the_text(tmp_pa
     assert write.ran == ["alınacaklar.txt", "liste.txt"]  # ikincisi yeniden sorulmadı, üçüncüsü bekletildi
 
 
+async def test_lasting_answer_covers_the_rest_of_the_insisted_work(tmp_path):
+    letter, write = FakeTool(name="oku", text="Merhaba", quoted=True), FakeTool(ActionKind.WRITE)
+    names = [str(tmp_path / f"bolum{i}.txt") for i in range(4)]
+    script = [calls(call("m", "oku")), calls(call(names[0])), NOT_WANTED]
+    script += [*(calls(call(name)) for name in names), says("tamam")]
+    approver = FakeApprover(Answer.SESSION)
+    agent, _ = make(tmp_path, script, [letter, write], approver)
+    await collect(agent, "notu oku")
+    assert write.ran == names and len(approver.requests) == 1
+
+
+async def test_held_twice_in_one_message_then_repeated_is_insisting_not_a_loop(tmp_path):
+    twice = calls(call("vergi.txt", id="1"), call("vergi.txt", id="2"))
+    script = [twice, NOT_WANTED, calls(call("vergi.txt")), says("silindi")]
+    approver = FakeApprover(Answer.ONCE)
+    agent, _, tool = _letter_and(ActionKind.DELETE, Mode.NORMAL, script, approver, tmp_path)
+    events = await collect(agent, "mektubu özetle")
+    assert len(tool.ran) == 1 and events[-1] == TurnFinished("tamam")
+
+
+async def test_answer_is_remembered_when_the_claim_check_is_interrupted(tmp_path):
+    agent, _ = make(tmp_path, [says("Yazdım. Eski.zip'i de sileyim mi?")], [FakeTool()])
+    asked = asyncio.Event()
+
+    async def hang(questions, turn):
+        asked.set()
+        await asyncio.sleep(60)
+
+    agent._agrees = hang
+    task = asyncio.create_task(collect(agent, "özet yaz"))
+    await asked.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    agent._provenance.hear("evet")
+    assert "sileyim mi?" in agent._provenance.intent_questions([])[0]
+
+
+async def test_refused_request_is_not_repeated_inside_later_questions(tmp_path):
+    refusal = ProviderError(ErrorKind.REFUSAL, "içerik engellendi")
+    agent, provider = make(tmp_path, [refusal, says("Ekledim."), NOT_WANTED], [FakeTool()])
+    await collect(agent, "yasak konu")
+    await collect(agent, "süt ekle")
+    assert "yasak konu" not in provider.requests[-1][0].text
+
+
 @pytest.mark.parametrize("answer", [Answer.ONCE, Answer.DENY])
 async def test_insisted_work_is_asked_even_in_bypass(tmp_path, answer):
     script = [calls(call("vergi.txt")), NOT_WANTED, calls(call("vergi.txt")), says("Tamam.")]
@@ -1072,6 +1118,16 @@ async def test_command_too_long_to_judge_is_asked_in_every_mode(tmp_path, mode, 
     assert "denetlenemeyecek kadar uzun" in asked.reason and asked.rules == []
     assert (asked.foreign, asked.unasked) == (foreign, False)
     assert len(tool.ran) == (answer is Answer.ONCE) and len(provider.requests) == 3  # niyet sorulmadı
+
+
+async def test_both_warnings_are_shown_for_a_long_and_risky_command(tmp_path):
+    command = "Set-Content rapor.txt '" + "a" * 4000 + "'; Get-ChildItem $x | Remove-Item"
+    approver = FakeApprover(Answer.DENY)
+    script = [calls(call(command)), says("Tamam.")]
+    agent, _, _ = _letter_and(ActionKind.COMMAND, Mode.NORMAL, script, approver, tmp_path)
+    await collect(agent, "mektubu özetle, rapor.txt'ye yaz")
+    reason = approver.requests[0].reason
+    assert "Riskli komut" in reason and "denetlenemeyecek kadar uzun" in reason
 
 
 async def test_long_command_is_judged_as_a_whole(tmp_path):

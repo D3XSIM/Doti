@@ -250,7 +250,8 @@ class Chat:
             return
         if mode is Mode.BYPASS and not self._bypass_accepted:
             self._say(
-                "Bu modda dosya silme ve komut çalıştırma dahil hiçbir şey sorulmaz. "
+                "Bu modda dosya silme ve komut çalıştırma dahil işler sorulmadan yapılır; yalnızca çok "
+                "riskli ya da isteğinde görünmeyen birkaç durumda sorulur. "
                 "Küçük modeller hata yapabilir. Reddetme kuralların geçerli kalır ama bir komut, "
                 "yasakladığın dosyaya başka bir yazımla yine de ulaşabilir.",
                 "uyarı",

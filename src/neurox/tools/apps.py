@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 import psutil
 from pydantic import BaseModel, Field
 
-from neurox.core.paths import alias_folder, fold, known_folder, resolve_existing
+from neurox.core.paths import DOCUMENT_SUFFIXES, alias_folder, fold, known_folder, resolve_existing
 from neurox.tools._job import finish_in_thread
 from neurox.tools.base import Action, ActionKind, Tool, ToolContext, ToolError, ToolResult
 from neurox.tools.shell import child_environment
@@ -34,15 +34,6 @@ LAUNCH_WAIT_SECONDS = 30.0
 MAX_CANDIDATES = 8
 TYPO_RATIO = 0.8
 
-# Açılınca kod çalıştırmayan biçimler. Çalıştıranları saymak yetmiyor: hangi uzantının neyle
-# açılacağını kurulu programlar belirler. Makro taşıyabilen .doc ve .xls ile betik taşıyabilen
-# .html, .svg ve .xml bu yüzden burada yok.
-_DOCUMENT_SUFFIXES = frozenset(
-    ".txt .md .log .csv .tsv .json .srt .rtf .pdf .epub .docx .xlsx .pptx .odt .ods .odp "  # noqa: SIM905
-    ".png .jpg .jpeg .jfif .gif .webp .bmp .ico .tif .tiff .heic .avif "
-    ".mp3 .wav .flac .ogg .opus .m4a .aac .wma .mp4 .m4v .mkv .avi .mov .webm .wmv .mpg .mpeg "
-    ".zip .7z .rar".split()
-)
 # Ayrı süreç: os.startfile, açılan programa çağıranın ortamını (API anahtarları dahil) verir.
 _LAUNCHER = (
     "import os, sys\n"
@@ -209,7 +200,7 @@ def _named_path(text: str, ctx: ToolContext) -> Path | None:
 
 
 def _path_target(path: Path) -> _Target:
-    harmless = path.is_dir() or path.suffix.lower() in _DOCUMENT_SUFFIXES
+    harmless = path.is_dir() or path.suffix.lower() in DOCUMENT_SUFFIXES
     return _Target(ActionKind.APP if harmless else ActionKind.COMMAND, str(path), str(path), path)
 
 

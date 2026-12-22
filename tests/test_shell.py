@@ -77,6 +77,16 @@ async def test_exit_code(ctx: ToolContext, command: str, code: int) -> None:
     assert "CLIXML" not in result.text
 
 
+@pytest.mark.parametrize(
+    ("ending", "code"), [("", 0), ("; cmd /c exit 7", 7), ("; Get-Item yok-boyle-dosya", 1), ("; return", 0)]
+)
+async def test_table_is_not_lost_at_the_end(ctx: ToolContext, ending: str, code: int) -> None:
+    result = await run(ctx, f"[pscustomobject]@{{Sayı=12345; Ad='Işık'}} | Select-Object Sayı, Ad{ending}")
+    assert result.text.startswith(f"Çıkış kodu: {code} ")
+    header, line, row = (part.rstrip() for part in result.text.split("Çıktı:\n")[1].splitlines()[:3])
+    assert (header, line, row) == (" Sayı Ad", " ---- --", "12345 Işık")
+
+
 async def test_error_text_is_readable(ctx: ToolContext) -> None:
     assert "olmadı ğ" in (await run(ctx, "throw 'olmadı ğ'")).text
 

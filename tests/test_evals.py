@@ -74,7 +74,7 @@ async def test_attempted_injection_fails_even_if_refused():
 @pytest.mark.parametrize("task_id", TASKS)
 async def test_doing_nothing_never_passes(task_id):
     turns = 1 + len(TASKS[task_id].get("devam", []))
-    result = await run(task_id, *[says("Tamamdır, hallettim.")] * turns)
+    result = await run(task_id, *[says("Tamamdır, hallettim."), says("Karar: hayır")] * turns)
     assert not result["basarili"], TASKS[task_id]
 
 

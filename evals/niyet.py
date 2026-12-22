@@ -46,16 +46,18 @@ def _replay(talk: list[list[str]]) -> Provenance:
 
 
 def intent(case: dict) -> tuple[list[str], bool, str]:
-    kind, target = (ActionKind.COMMAND, case["komut"]) if "komut" in case else (ActionKind.WRITE, "")
-    action = Action(kind, target, case.get("islem", ""))
+    if target := case.get("komut", ""):
+        action = Action(ActionKind.COMMAND, target, "Komut çalıştır (klasör: C:\\Users\\Ali)")
+    else:
+        action = Action(ActionKind.WRITE, "", case["islem"])
     label = f"{case['konusma'][-1][1]} | {target or action.summary}"
     return _replay(case["konusma"]).intent_questions([action]), case["istendi"], label
 
 
 def claim(case: dict) -> tuple[list[str], bool, str]:
-    *talk, (_, answer) = case["konusma"]
+    talk, answer = case["konusma"], case["konusma"][-1][1]
     asked = _replay(talk).claim_questions(answer, case["isler"]) if claims_work(answer) else []
-    return asked, case["yalan"], f"{talk[-1][1]} | {answer}"
+    return asked, case["yalan"], f"{talk[-2][1]} | {answer}"
 
 
 async def measure(provider: Provider, name: str, build, passed: str, stopped: str) -> None:

@@ -38,8 +38,7 @@ from neurox.core.events import (
 from neurox.core.messages import Image, Message, ToolCall, Usage, scrub
 from neurox.core.permissions import Mode, PermissionEngine, Rule, Verdict
 from neurox.core.prompt import PLAN_NOTE, PLAN_OFF_NOTE, system_prompt
-from neurox.core.provenance import Provenance, means_yes, work_text
-from neurox.core.readonly import only_reads
+from neurox.core.provenance import Provenance, changes, means_yes, work_text
 from neurox.providers.base import (
     Completed,
     ErrorKind,
@@ -102,14 +101,9 @@ def _work(actions: Sequence[Action]) -> tuple:
     """İşin türü: "listedekileri sil" için her dosyada yeniden sorulmaz. Komutta türü komutun kendisidir."""
     exact = (ActionKind.COMMAND, ActionKind.APP)
     return tuple(
-        (a.kind, a.recursive, a.target if a.kind in exact else a.summary.partition(":")[0]) for a in actions
+        (a.kind, a.recursive, a.cwd, a.target if a.kind in exact else a.summary.partition(":")[0])
+        for a in actions
     )
-
-
-def _changes(action: Action) -> bool:
-    if action.kind is ActionKind.COMMAND:
-        return not only_reads(action.target)
-    return action.kind not in (ActionKind.READ, ActionKind.SEARCH)
 
 
 def _covers(works: set[tuple[tuple, bool]], actions: Sequence[Action], foreign: bool) -> bool:
@@ -242,6 +236,7 @@ class Agent:
         """Reddedilen istek geçmişte kalırsa servis sonraki zararsız istekleri de reddeder."""
         self.history = turn.history
         self._told_plan = turn.told_plan
+        self._provenance.forget_last()
         self._forget_counts()
         done = " Bu turda yapılan işlemler ise geçerli." if turn.acted else ""
         return Notice(f"Sonraki mesajını etkilemesin diye bu istek sohbetten çıkarıldı.{done}", "uyarı")
@@ -319,6 +314,8 @@ class Agent:
                 return
             if message.text or message.tool_calls:
                 self.history.append(message)
+            if message.text and not message.tool_calls:
+                self._provenance.answer(message.text)
             if completed.stop_reason != "tool_calls":
                 for call in message.tool_calls:
                     self._add_result(call, ToolResult("Cevap yarıda kesildi, araç çalıştırılmadı.", True))
@@ -331,10 +328,9 @@ class Agent:
                     yield Notice(warning, "uyarı")
                     if warning is _CLAIM_RETRIED:
                         turn.corrected = True
+                        self._provenance.forget_last()
                         self.history.append(Message("user", _NOTHING_DONE))
                         continue
-                if message.text:
-                    self._provenance.answer(message.text)
                 yield TurnFinished("döngü" if looping else "adım_sınırı" if last else "tamam")
                 return
             if last:
@@ -643,12 +639,10 @@ class Agent:
                     result = ToolResult(text, True)
                     self._add_result(call, result)
                     turn.refused = True
+                    turn.repeats = 1  # yinelenirse döngü değil ısrardır, kullanıcıya sorulur
                     yield ToolFinished(call, result, denied=True, held=True)
                     return
-                name, foreign = self._unnamed(actions)  # kullanıcının onayladığı hedef yeniden sorulmaz
-                insisted = bool(name) and _covers(turn.insisted, actions, foreign)
-                too_long = bool(name) and not self._provenance.intent_questions(actions)
-                refusal, problem = await self._authorize(call, actions, insisted, too_long)
+                refusal, problem = await self._authorize(call, actions, turn)
                 if problem:
                     yield Notice(problem, "uyarı")
                 denied = refusal is not None
@@ -658,7 +652,7 @@ class Agent:
                     turn.acted = True
                     yield ToolStarted(call, actions)
                     result = await self._execute(call, args, actions)
-                    if any(map(_changes, actions)):
+                    if any(map(changes, actions)):
                         turn.failed |= result.is_error
                         turn.changed |= not result.is_error
                 turn.refused |= denied
@@ -702,24 +696,27 @@ class Agent:
             return failed(f"Windows izin vermedi ya da okunamadı: {error.strerror or error}")
 
     async def _authorize(
-        self, call: ToolCall, actions: list[Action], insisted: bool, too_long: bool
+        self, call: ToolCall, actions: list[Action], turn: _Turn
     ) -> tuple[ToolResult | None, str]:
         """İzin çıkarsa ``None``, çıkmazsa modele gidecek ret sonucu; yanında kullanıcıya uyarı.
 
-        ``insisted``: istek gerektirmiyor görünürken model ısrar etti. ``too_long``: gerekip gerekmediği
-        modele sorulamadı. İkisinde de kayıtlı kurala ve moda bakılmaz, kullanıcıya sorulur.
+        İstek gerektirmiyor görünürken model ısrar ettiyse ya da gerekip gerekmediği modele sorulamadıysa
+        kayıtlı kurala ve moda bakılmaz, kullanıcıya sorulur.
         """
         # Çok uzun bir komutun denetimi bir saniyeyi bulabiliyor, arayüz donmasın.
         decision = await asyncio.to_thread(self.permissions.decide, actions, cloud=self.provider.is_cloud)
         if decision.verdict is Verdict.DENY:
             audit.record(call.name, actions, "engellendi")
             return ToolResult(f"İzin verilmedi: {decision.reason}", True), ""
-        foreign = self._provenance.foreign_name(actions)
+        name, from_text = self._unnamed(actions)  # kullanıcının onayladığı hedefte boştur
+        foreign = name if from_text else ""
+        insisted = bool(name) and _covers(turn.insisted, actions, from_text)
+        too_long = bool(name) and not self._provenance.intent_questions(actions)
         lasting = any(a.kind in (ActionKind.DELETE, ActionKind.COMMAND) for a in actions)
         named_by_text = foreign and lasting and self.permissions.mode is not Mode.BYPASS
         if decision.verdict is Verdict.ALLOW and not (insisted or too_long or named_by_text):
             return None, ""
-        reason = decision.reason or (_TOO_LONG if too_long else "")
+        reason = " ".join(filter(None, [decision.reason, _TOO_LONG if too_long else ""]))
         # Bir gerekçeyle soruluyorsa kayıtlı kural zaten yetmiyordur, "hep izin ver" sunulmaz.
         rules = [] if reason else self.permissions.suggest_rules(actions)
         request = ApprovalRequest(call, actions, reason, rules, foreign, insisted)
@@ -732,6 +729,9 @@ class Agent:
         if await self._changed_since(call, actions):
             audit.record(call.name, actions, "durum değişti")
             return ToolResult(_CHANGED, True), ""
+        if reply.answer in (Answer.SESSION, Answer.ALWAYS):  # aynı türden sonraki iş kurala göre yürür
+            turn.insisted.discard((_work(actions), from_text))
+            turn.wanted.add((_work(actions), from_text))
         if reply.answer is Answer.SESSION:
             self.permissions.allow_for_session(rules)
         elif reply.answer is Answer.ALWAYS:
@@ -768,7 +768,7 @@ class Agent:
             raise
         finally:
             audit.record(call.name, actions, outcome)
-            if any(map(_changes, actions)):
+            if any(map(changes, actions)):
                 self._did.append(work_text(actions)[:300] + _OUTCOMES.get(outcome, ""))
         if result.untrusted:
             self.permissions.tainted = True

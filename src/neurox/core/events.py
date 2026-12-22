@@ -1,0 +1,81 @@
+"""Ajanın arayüze yayınladığı olaylar ve arayüzden beklediği cevaplar."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Literal, Protocol
+
+from neurox.core.messages import ToolCall, Usage
+from neurox.core.permissions import Rule
+from neurox.providers.base import TextDelta, ThinkingDelta, ToolCallStarted
+from neurox.tools.base import Action, ToolResult
+
+
+@dataclass(frozen=True, slots=True)
+class ToolStarted:
+    call: ToolCall
+    actions: list[Action]
+
+
+@dataclass(frozen=True, slots=True)
+class ToolFinished:
+    call: ToolCall
+    result: ToolResult
+    denied: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Notice:
+    text: str
+    level: Literal["bilgi", "uyarı", "hata"] = "bilgi"
+
+
+@dataclass(frozen=True, slots=True)
+class UsageUpdated:
+    turn: Usage
+    session: Usage
+
+
+@dataclass(frozen=True, slots=True)
+class TurnFinished:
+    reason: Literal["tamam", "adım_sınırı", "hata", "döngü", "bütçe"]
+
+
+AgentEvent = (
+    TextDelta
+    | ThinkingDelta
+    | ToolCallStarted
+    | ToolStarted
+    | ToolFinished
+    | Notice
+    | UsageUpdated
+    | TurnFinished
+)
+
+
+class Answer(StrEnum):
+    ONCE = "bir kez"
+    SESSION = "bu oturumda"
+    ALWAYS = "her zaman"
+    DENY = "reddet"
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalRequest:
+    call: ToolCall
+    actions: list[Action]
+    reason: str
+    rules: list[Rule]  # boşsa yalnızca "bir kez" sunulur
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalAnswer:
+    answer: Answer
+    note: str = ""  # reddederken modele iletilecek neden
+
+
+class Approver(Protocol):
+    async def approve(self, request: ApprovalRequest) -> ApprovalAnswer: ...
+
+    async def exceed_budget(self, used_tokens: int, limit: int) -> bool: ...

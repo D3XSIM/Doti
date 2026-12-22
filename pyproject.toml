@@ -1,0 +1,49 @@
+[project]
+name = "neurox"
+version = "3.0.0.dev0"
+description = "Bilgisayarında çalışan, sana ait yapay zekâ ajanı"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = [
+    "anthropic>=2.24",
+    "google-genai>=3.12",
+    "httpx>=0.29",
+    "keyring>=25.7",
+    "openai>=3.74",
+    "prompt-toolkit>=3.0.50",
+    "psutil>=7.2",
+    "pydantic>=2.14",
+    "rich>=15.0",
+    "send2trash>=2.2",
+]
+
+[project.scripts]
+neurox = "neurox.cli.main:main"
+
+[dependency-groups]
+dev = ["pytest>=9.2", "pytest-asyncio>=1.0", "ruff>=0.17"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/neurox"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["model: gerçek yerel modeli çalıştırır (CI'da atlanır)"]
+addopts = "-m 'not model'"
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "ASYNC", "SIM", "RUF"]
+# Türkçe metinlerde ı/İ gibi harfler "belirsiz karakter" sayılıyor.
+ignore = ["RUF001", "RUF002", "RUF003"]

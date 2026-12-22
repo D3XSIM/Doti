@@ -1,0 +1,167 @@
+"""Terminal görünümü: olayları yazar, onay ister."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from collections.abc import Awaitable, Callable
+
+from rich.console import Console
+from rich.markup import escape
+from rich.panel import Panel
+from rich.syntax import Syntax
+
+from neurox.core.events import (
+    AgentEvent,
+    Answer,
+    ApprovalAnswer,
+    ApprovalRequest,
+    Notice,
+    ToolFinished,
+    ToolStarted,
+    TurnFinished,
+    UsageUpdated,
+)
+from neurox.providers.base import TextDelta, ThinkingDelta, ToolCallStarted
+from neurox.tools.base import ActionKind
+
+Ask = Callable[[str], Awaitable[str]]
+
+# Model ya da bir dosya, ekrana sahte onay penceresi çizebilecek terminal kodları yazamasın.
+_CONTROL = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|[\x00-\x08\x0b-\x1f\x7f-\x9f]"
+)
+_BIDI = re.compile("[\u202a-\u202e\u2066-\u2069]")
+
+_FINISH = {
+    "adım_sınırı": "Adım sınırına ulaşıldı. Devam etmek için “devam et” yaz.",
+    "döngü": "Model aynı yerde döndüğü için durduruldu.",
+    "bütçe": "Bulut token sınırında duruldu.",
+}
+_LEVEL_STYLE = {"bilgi": "dim", "uyarı": "yellow", "hata": "red"}
+
+
+def clean(text: str) -> str:
+    return _BIDI.sub("", _CONTROL.sub("", text.replace("\r\n", "\n")))
+
+
+class View:
+    def __init__(self, console: Console, ask: Ask, show_thinking: bool = False) -> None:
+        self.console = console
+        self.ask = ask
+        self.show_thinking = show_thinking
+        self._mid_line = False
+        self._thinking = False
+
+    # --- olaylar ----------------------------------------------------------------------------
+
+    def _write(self, text: str, style: str = "") -> None:
+        self.console.print(text, style=style, end="", markup=False, highlight=False, soft_wrap=True)
+        self._mid_line = not text.endswith("\n")
+
+    def _line(self, text: str, style: str = "") -> None:
+        if self._mid_line:
+            self.console.print()
+            self._mid_line = False
+        self.console.print(text, style=style, markup=False, highlight=False)
+
+    def show(self, event: AgentEvent) -> None:
+        match event:
+            case ThinkingDelta(text):
+                if self.show_thinking:
+                    self._write(clean(text), "dim italic")
+                elif not self._thinking:
+                    self._line("düşünüyor…", "dim")
+                self._thinking = True
+            case TextDelta(text):
+                if self._thinking and self.show_thinking:
+                    self._line("")
+                self._thinking = False
+                self._write(clean(text))
+            case ToolCallStarted():
+                self._thinking = False
+            case ToolStarted(_, actions):
+                for action in actions[:3]:
+                    self._line(f"● {clean(action.summary)}", "cyan")
+            case ToolFinished(call, result, denied):
+                first = clean(result.text).strip().split("\n", 1)[0][:160]
+                if denied or result.is_error:
+                    self._line(f"  ✗ {call.name}: {first}", "yellow")
+                else:
+                    self._line(f"  ✓ {first}", "green")
+            case Notice(text, level):
+                self._line(clean(text), _LEVEL_STYLE[level])
+            case UsageUpdated():
+                pass
+            case TurnFinished(reason):
+                if note := _FINISH.get(reason):
+                    self._line(note, "yellow")
+                self._line("")
+                self._thinking = False
+
+    # --- onay -------------------------------------------------------------------------------
+
+    async def approve(self, request: ApprovalRequest) -> ApprovalAnswer:
+        self._show_request(request)
+        options = "[1] Bir kez izin ver"
+        choices = {"1": Answer.ONCE, "e": Answer.ONCE}
+        if request.rules:
+            names = ", ".join(clean(str(r)) for r in request.rules)
+            options += f"\n[2] Bu oturumda hep  ({names})\n[3] Her zaman  ({names})"
+            choices |= {"2": Answer.SESSION, "3": Answer.ALWAYS}
+        self._line(f"{options}\n[4] Reddet  (nedenini de yazabilirsin)")
+        while True:
+            reply = (await self.ask("Seçim: ")).strip()
+            key, _, rest = reply.partition(" ")
+            if key.casefold() in choices and not rest:
+                return ApprovalAnswer(choices[key.casefold()])
+            if key.casefold() in ("4", "h", "hayır", "hayir"):
+                return ApprovalAnswer(
+                    Answer.DENY, rest.strip() or (await self.ask("Neden (boş olabilir): ")).strip()
+                )
+            self._line("1, 4 veya listedeki bir sayıyı yaz.", "yellow")
+
+    def _show_request(self, request: ApprovalRequest) -> None:
+        self._line("")
+        for action in request.actions:
+            title = f"İzin gerekiyor: {action.kind.value}"
+            body = f"{escape(clean(action.summary))}\n[dim]{escape(clean(action.target))}[/dim]"
+            self.console.print(Panel(body, title=title, border_style="yellow", title_align="left"))
+            if action.detail and action.kind is not ActionKind.COMMAND:
+                lexer = "diff" if action.detail.startswith(("---", "@@")) else "text"
+                self.console.print(
+                    Syntax(clean(action.detail), lexer, word_wrap=True, background_color="default")
+                )
+        if request.reason:
+            self._line(clean(request.reason), "yellow")
+
+    async def exceed_budget(self, used_tokens: int, limit: int) -> bool:
+        self._line(
+            f"Bu oturumda buluta {used_tokens:,} token gitti (sınır {limit:,}).".replace(",", "."), "yellow"
+        )
+        return await self.confirm("Devam edilsin mi?")
+
+    async def confirm(self, question: str) -> bool:
+        return (await self.ask(f"{question} [e/H] ")).strip().casefold() in ("e", "evet")
+
+    async def choose(self, question: str, options: list[str]) -> int | None:
+        for number, option in enumerate(options, 1):
+            self._line(f"[{number}] {option}")
+        reply = (await self.ask(question)).strip()
+        return int(reply) - 1 if reply.isdecimal() and 0 < int(reply) <= len(options) else None
+
+
+class DenyAll:
+    """Etkileşimsiz kullanımda soracak kimse yok: sorulması gereken her şey reddedilir."""
+
+    def __init__(self, view: View) -> None:
+        self.view = view
+
+    async def approve(self, request: ApprovalRequest) -> ApprovalAnswer:
+        await asyncio.sleep(0)
+        summary = "; ".join(clean(a.summary) for a in request.actions)
+        self.view.show(Notice(f"İzin gerekiyordu, sorulamadığı için reddedildi: {summary}", "uyarı"))
+        return ApprovalAnswer(Answer.DENY, "Etkileşimsiz çalışıyor, onay alınamıyor.")
+
+    async def exceed_budget(self, used_tokens: int, limit: int) -> bool:
+        return False

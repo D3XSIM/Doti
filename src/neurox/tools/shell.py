@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import os
 import re
@@ -17,7 +16,7 @@ from typing import IO
 from pydantic import BaseModel, Field
 
 from neurox.core.paths import resolve_path
-from neurox.tools._job import Job
+from neurox.tools._job import Job, finish_in_thread
 from neurox.tools.base import Action, ActionKind, Tool, ToolContext, ToolError, ToolResult
 
 MAX_TIMEOUT = 600
@@ -67,24 +66,22 @@ class CommandTool(Tool[CommandArgs]):
     args_model = CommandArgs
 
     def describe(self, args: CommandArgs, ctx: ToolContext) -> list[Action]:
-        folder = _working_dir(args, ctx)
+        folder = resolve_path(args.klasor or ".", ctx.cwd)
+        if ctx.may_read(folder):  # yoksa hata metni, yasak klasörün var olup olmadığını söylerdi
+            _require_dir(folder)
         _payload(args.komut)
         summary = f"Komut çalıştır (klasör: {folder})"
         return [Action(ActionKind.COMMAND, args.komut, summary, args.komut, cwd=folder)]
 
     async def run(self, args: CommandArgs, ctx: ToolContext) -> ToolResult:
-        folder = _working_dir(args, ctx)
+        folder = resolve_path(args.klasor or ".", ctx.cwd)
+        _require_dir(folder)
         command = [str(_powershell()), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]
         command.append(_BOOTSTRAP.format(payload=_payload(args.komut)))
-        stop = threading.Event()
-        worker = asyncio.ensure_future(asyncio.to_thread(_execute, command, folder, args.zaman_asimi, stop))
         try:
-            outcome = await asyncio.shield(worker)
-        except asyncio.CancelledError:
-            stop.set()
-            # Dönmeden önce süreç ağacının gerçekten öldüğünden emin ol.
-            await asyncio.wait([worker])
-            raise
+            outcome = await finish_in_thread(
+                lambda stop: _execute(command, folder, args.zaman_asimi, stop), _status
+            )
         except OSError as exc:
             raise ToolError(f"Komut başlatılamadı: {exc.strerror or exc}") from exc
         return ToolResult(
@@ -92,11 +89,9 @@ class CommandTool(Tool[CommandArgs]):
         )
 
 
-def _working_dir(args: CommandArgs, ctx: ToolContext) -> Path:
-    folder = resolve_path(args.klasor or ".", ctx.cwd)
+def _require_dir(folder: Path) -> None:
     if not folder.is_dir():
         raise ToolError(f"Çalışma klasörü yok: {folder}")
-    return folder
 
 
 def _payload(command: str) -> str:
@@ -116,9 +111,7 @@ def _powershell() -> Path:
 
 def child_environment() -> dict[str, str]:
     """Anahtar ve parola taşıyan değişkenler çıkarılmış ortam."""
-    env = {name: value for name, value in os.environ.items() if not _SECRET_NAME.search(name)}
-    env.setdefault("PYTHONIOENCODING", "utf-8")
-    return env
+    return {name: value for name, value in os.environ.items() if not _SECRET_NAME.search(name)}
 
 
 def _execute(command: list[str], folder: Path, timeout: float, stop: threading.Event) -> _Outcome:
@@ -128,7 +121,7 @@ def _execute(command: list[str], folder: Path, timeout: float, stop: threading.E
         process = job.start(
             command,
             cwd=folder,
-            env=child_environment(),
+            env={"PYTHONIOENCODING": "utf-8"} | child_environment(),
             stdin=subprocess.DEVNULL,
             stdout=output,
             stderr=subprocess.STDOUT,
@@ -178,10 +171,12 @@ def _clean(data: bytes) -> str:
     return _ANSI.sub("", text).replace("\r\n", "\n").strip()
 
 
-def _report(outcome: _Outcome, folder: Path) -> str:
+def _status(outcome: _Outcome) -> str:
     duration = f"{outcome.seconds:.1f} sn".replace(".", ",")
     if outcome.stopped:
-        status = f"{outcome.stopped}: komut ve başlattığı bütün süreçler {duration} sonra durduruldu."
-    else:
-        status = f"Çıkış kodu: {outcome.exit_code} ({duration})"
-    return f"{status}\nKlasör: {folder}\nÇıktı:\n{outcome.output or '(çıktı yok)'}"
+        return f"{outcome.stopped}: komut ve başlattığı bütün süreçler {duration} sonra durduruldu."
+    return f"Çıkış kodu: {outcome.exit_code} ({duration})"
+
+
+def _report(outcome: _Outcome, folder: Path) -> str:
+    return f"{_status(outcome)}\nKlasör: {folder}\nÇıktı:\n{outcome.output or '(çıktı yok)'}"

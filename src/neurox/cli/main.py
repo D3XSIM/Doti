@@ -46,7 +46,7 @@ def main() -> None:
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
     options = _parser().parse_args()
-    console = Console()
+    console = Console(emoji=False)
     try:
         settings = Settings.load()
     except SettingsError as error:
@@ -76,7 +76,11 @@ def _set_address(options: argparse.Namespace, settings: Settings, console: Conso
         return 1
     settings.compat_base_url = options.url
     settings.models["uyumlu"] = options.model_adi
-    settings.save()
+    try:
+        settings.save()
+    except SettingsError as error:
+        console.print(str(error), style="red", markup=False)
+        return 1
     console.print("Kaydedildi. Kullanmak için: neurox --saglayici uyumlu", markup=False)
     return 0
 
@@ -161,6 +165,7 @@ async def _run(options: argparse.Namespace, settings: Settings, console: Console
     view = View(console, ask)
     backend = Backend(settings, view)
     interactive = options.istek is None
+    agent: Agent | None = None
     cwd = (options.klasor or Path.cwd()).resolve()
     try:
         if options.komut == "kur":
@@ -198,10 +203,12 @@ async def _run(options: argparse.Namespace, settings: Settings, console: Console
             view.show(event)
             failed = getattr(event, "reason", "tamam") not in ("tamam",)
         return int(failed)
-    except (BackendError, EngineError, KeyStoreError, ProviderError, ValueError) as error:
+    except (BackendError, EngineError, KeyStoreError, ProviderError, SettingsError, ValueError) as error:
         console.print(str(error), style="red", markup=False)
         return 1
     finally:
+        if agent:
+            await agent.provider.close()
         await backend.close()
 
 

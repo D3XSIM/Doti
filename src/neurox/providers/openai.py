@@ -1,7 +1,7 @@
 """ChatGPT ve Grok: ikisi de OpenAI'nin Responses API biçimini konuşur.
 
 Konuşma sunucuda saklanmaz (``store: false``). Modelin döndürdüğü öğeler, şifreli düşünme
-dahil, ``ProviderState`` içinde tutulup aynı modele değiştirilmeden geri verilir.
+dahil, ``ProviderState`` içinde tutulup değiştirilmeden geri verilir.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from typing import Any
 from neurox.core.messages import Image, Message, ProviderState, ToolCall, Usage
 from neurox.providers.base import (
     Completed,
+    ErrorKind,
     GenOptions,
     ModelInfo,
     StopReason,
@@ -26,9 +27,11 @@ from neurox.providers.base import (
 )
 from neurox.providers.cloud import (
     CONNECTION,
+    INFO_TIMEOUT,
     SDK_RETRIES,
     CloudProvider,
     Failure,
+    classify,
     image_base64,
     invalid_arguments,
     is_chat_model,
@@ -36,6 +39,7 @@ from neurox.providers.cloud import (
     parse_arguments,
     sent_arguments,
     split_system,
+    stream_timeout,
 )
 
 # Açıkça yazılır: OPENAI_BASE_URL gibi bir ortam değişkeni anahtarı başka adrese yollatmasın.
@@ -57,13 +61,14 @@ class ResponsesProvider(CloudProvider):
     def __init__(self, provider_id: str, model: str, api_key: str, *, http_client: Any = None) -> None:
         super().__init__(provider_id, model, api_key, http_client)
         self._client: Any = None
-        self._info_loaded = False
         self._send_reasoning = True
+        # OpenAI uymayan düşünme öğelerini kendisi ayıklıyor; Grok'un belgesi model değişimini anlatmıyor.
+        # https://developers.openai.com/api/docs/guides/reasoning#reasoning-item-removal-across-requests
+        self._shares_state = provider_id == "openai"
 
     async def stream(
         self, messages: Sequence[Message], tools: Sequence[ToolSpec], options: GenOptions
     ) -> AsyncIterator[StreamEvent]:
-        await self._load_info()
         with self._translated():
             response = await self._open(messages, tools, options)
             answer = _Answer()
@@ -79,7 +84,8 @@ class ResponsesProvider(CloudProvider):
     async def list_models(self) -> list[ModelInfo]:
         client = await self._connect()
         with self._translated():
-            return [_model_info(m) async for m in client.models.list() if is_chat_model(m.id)]
+            models = client.models.list(timeout=INFO_TIMEOUT)
+            return [_model_info(m) async for m in models if is_chat_model(m.id)]
 
     async def close(self) -> None:
         if self._client is not None:
@@ -94,37 +100,46 @@ class ResponsesProvider(CloudProvider):
                 api_key=self._key,
                 base_url=_BASE_URLS[self.id],
                 max_retries=SDK_RETRIES,
+                timeout=stream_timeout(),
                 http_client=self._http_client,
             )
+            # SDK, OPENAI_ORG_ID, OPENAI_PROJECT_ID ve OPENAI_CUSTOM_HEADERS değişkenlerini kendiliğinden
+            # ekler: hesap bilgisi Grok'a gider, Authorization başlığı kullanıcının anahtarını ezer.
+            self._client.organization = self._client.project = None
+            self._client._custom_headers = {}
         return self._client
 
     async def _load_info(self) -> None:
-        """Bağlam uzunluğunu yalnızca Grok bildirir; alınamaması konuşmayı engellemez."""
+        if self.id != "grok":
+            return
         client = await self._connect()
-        if self.id != "grok" or self._info_loaded:
-            return
-        self._info_loaded = True
-        import openai
-
-        try:
-            model = await client.models.retrieve(self.model)
-        except openai.OpenAIError:
-            return
+        model = await client.models.retrieve(self.model, timeout=INFO_TIMEOUT)
         self._context_length = _model_info(model).context_length
 
     async def _open(self, messages: Sequence[Message], tools: Sequence[ToolSpec], options: GenOptions) -> Any:
         import openai
 
         client = await self._connect()
-        body = self._body(messages, tools, options)
-        try:
-            return await client.responses.create(**body)
-        except openai.BadRequestError as error:
-            # Hangi modelin düşünme ayarı kabul ettiği listeden anlaşılmıyor; reddedene bir daha yollanmaz.
-            if "reasoning" not in body or not _REASONING_REJECTED.search(f"{error.param} {error.message}"):
-                raise
+        while True:
+            try:
+                return await client.responses.create(**self._body(messages, tools, options))
+            except openai.BadRequestError as error:
+                if not self._relax(messages, options, error):
+                    raise
+
+    def _relax(self, messages: Sequence[Message], options: GenOptions, error: Any) -> bool:
+        """Modelin neyi kabul ettiği listeden anlaşılmıyor; reddedilen parça bir daha yollanmaz."""
+        failure = self._describe(error)
+        if failure is None or classify(failure) is not ErrorKind.BAD_REQUEST:
+            return False
+        if self._reasoning(options) and _REASONING_REJECTED.search(f"{error.param} {error.message}"):
             self._send_reasoning = False
-            return await client.responses.create(**self._body(messages, tools, options))
+            return True
+        states = [m.provider_state for m in messages if self._state(m)]
+        if any(state and state.model != self.model for state in states):
+            self._shares_state = False
+            return True
+        return False
 
     def _body(
         self, messages: Sequence[Message], tools: Sequence[ToolSpec], options: GenOptions

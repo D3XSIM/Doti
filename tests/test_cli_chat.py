@@ -1,5 +1,6 @@
 import asyncio
 import io
+import signal
 
 import pytest
 from fakes import FakeApprover, FakeProvider, FakeTool, calls, says
@@ -15,6 +16,8 @@ from neurox.core.config import PermissionRules, Settings
 from neurox.core.messages import ToolCall
 from neurox.core.permissions import Mode, PermissionEngine
 from neurox.core.undo import UndoStore
+from neurox.engine.catalog import LOCAL_MODELS
+from neurox.providers.base import ErrorKind, ProviderError
 from neurox.tools.base import ActionKind, ToolContext, ToolRegistry
 
 SHIFT_TAB = "\x1b[Z"
@@ -41,6 +44,12 @@ def make(tmp_path, script, answers=(), tools=(), mode=Mode.NORMAL, cloud=False):
         FakeApprover(),
     )
     return Chat(agent, None, view, Settings()), view.console.file
+
+
+async def until(condition):
+    async with asyncio.timeout(5):
+        while not condition():  # noqa: ASYNC110 (çıktıya yazılmasını bekliyor, olay yok)
+            await asyncio.sleep(0.01)
 
 
 async def test_messages_and_exit(tmp_path, terminal):
@@ -89,16 +98,118 @@ async def test_declined_plan_changes_nothing(tmp_path, terminal):
     assert chat.agent.permissions.mode is Mode.PLAN
 
 
-async def test_interrupt_stops_the_job_not_the_app(tmp_path, terminal):
+async def test_ctrl_c_stops_the_job_not_the_app(tmp_path, terminal):
     tool = FakeTool(hang=True)
-    chat, out = make(tmp_path, [calls(ToolCall("sahte_arac", {"yol": "a"})), says("buradayım")], tools=[tool])
-    turn = asyncio.create_task(chat.turn("uzun iş"))
-    await asyncio.wait_for(tool.started.wait(), 5)
-    turn.cancel()  # asyncio.run, Ctrl+C'yi ana göreve iptal olarak iletir
-    await asyncio.wait_for(turn, 5)
-    assert "Durduruldu" in out.getvalue()
-    await chat.turn("orada mısın")
+    call = calls(ToolCall("sahte_arac", {"yol": "a"}))
+    chat, out = make(tmp_path, [call, call, call, says("buradayım")], tools=[tool])
+    running = asyncio.create_task(chat.run())
+    for round_ in range(1, 4):  # asyncio.run'ın kendi yakalayıcısı ikinci basışta uygulamayı kapatırdı
+        tool.started.clear()
+        terminal.send_text("uzun iş\r")
+        await asyncio.wait_for(tool.started.wait(), 5)
+        signal.raise_signal(signal.SIGINT)
+        await until(lambda n=round_: out.getvalue().count("Durduruldu") == n)
+    terminal.send_text("orada mısın\r/çık\r")
+    await asyncio.wait_for(running, 5)
     assert "buradayım" in out.getvalue()
+
+
+async def test_ctrl_c_pressed_twice_quickly(tmp_path, terminal):
+    tool = FakeTool(hang=True)
+    chat, out = make(tmp_path, [calls(ToolCall("sahte_arac", {"yol": "a"})), says("tamamdır")], tools=[tool])
+    running = asyncio.create_task(chat.run())
+    terminal.send_text("uzun iş\r")
+    await asyncio.wait_for(tool.started.wait(), 5)
+    signal.raise_signal(signal.SIGINT)
+    signal.raise_signal(signal.SIGINT)
+    await until(lambda: "Durduruldu" in out.getvalue())
+    signal.raise_signal(signal.SIGINT)  # boştayken basılan da kapatmaz
+    terminal.send_text("devam\r/çık\r")
+    await asyncio.wait_for(running, 5)
+    assert "tamamdır" in out.getvalue()
+
+
+async def test_ctrl_c_at_a_question_cancels_only_the_job(tmp_path, terminal):
+    chat, out = make(tmp_path, [says("buradayım")])
+
+    async def ask(_question):
+        raise KeyboardInterrupt
+
+    chat.view.ask = ask
+    terminal.send_text("/mod atla\rorada mısın\r/çık\r")
+    await asyncio.wait_for(chat.run(), 10)
+    assert chat.agent.permissions.mode is Mode.NORMAL
+    assert "Vazgeçildi" in out.getvalue() and "buradayım" in out.getvalue()
+
+
+async def test_signal_handler_is_restored(tmp_path, terminal):
+    before = signal.getsignal(signal.SIGINT)
+    chat, _ = make(tmp_path, [])
+    terminal.send_text("/çık\r")
+    await asyncio.wait_for(chat.run(), 10)
+    assert signal.getsignal(signal.SIGINT) is before
+
+
+async def test_unexpected_errors_do_not_close_the_chat(tmp_path, terminal):
+    chat, out = make(tmp_path, [RuntimeError("patladı"), says("buradayım")])
+
+    def locked(_session):
+        raise PermissionError(13, "dosya kilitli")
+
+    chat.agent.context.undo.undo_last = locked
+    terminal.send_text("selam\r/geri-al\rorada mısın\r/çık\r")
+    await asyncio.wait_for(chat.run(), 10)
+    text = out.getvalue()
+    assert "patladı" in text and "dosya kilitli" in text and "buradayım" in text
+
+
+class FakeBackend:
+    def __init__(self, *providers):
+        self.providers = list(providers)
+        self.opened = []
+
+    async def open(self, provider_id, model=""):
+        self.opened.append((provider_id, model))
+        provider = self.providers.pop(0)
+        provider.closed = False
+
+        async def close():
+            provider.closed = True
+
+        provider.close = close
+        return provider
+
+
+async def test_local_models_are_listed_before_loading_one(tmp_path, terminal):
+    chat, _ = make(tmp_path, [], answers=["2"])
+    chat.backend = FakeBackend(FakeProvider([]))
+    await chat._run_command("model", "yerel")
+    assert chat.backend.opened == [("yerel", list(LOCAL_MODELS)[1])]
+
+
+async def test_failed_model_switch_keeps_the_old_one(tmp_path, terminal):
+    chat, out = make(tmp_path, [says("buradayım")], answers=["2"])
+    old = chat.agent.provider
+    new = FakeProvider([], cloud=True)
+
+    async def broken():
+        raise ProviderError(ErrorKind.NETWORK, "bağlantı yok")
+
+    new.list_models = broken
+    chat.backend = FakeBackend(new)
+    await chat._run_command("model", "")
+    assert new.closed and chat.agent.provider is old
+    assert "bağlantı yok" in out.getvalue()
+    assert chat.settings.provider == "yerel"
+
+
+async def test_private_chat_does_not_leave_an_open_cloud_client(tmp_path, terminal):
+    chat, _ = make(tmp_path, [])
+    chat.agent.permissions.touched_local_only = True
+    new = FakeProvider([], cloud=True)
+    chat.backend = FakeBackend(new)
+    await chat._run_command("model", "openai m")
+    assert new.closed and not chat.agent.provider.is_cloud
 
 
 async def test_cloud_badge(tmp_path, terminal):

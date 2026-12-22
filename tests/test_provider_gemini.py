@@ -81,9 +81,15 @@ class Server:
     def __init__(self, *replies):
         self.replies = list(replies)
         self.requests = []
+        self.seen = []  # model bilgisi istekleri dahil
+        self.info_failures = 0
 
     def __call__(self, request):
+        self.seen.append(request)
         if request.method == "GET":
+            if self.info_failures:
+                self.info_failures -= 1
+                return new_error(403, "permission_denied", "no")
             model = {"name": "models/m", "displayName": "M", "inputTokenLimit": 1000}
             return httpx2.Response(200, json=model)
         self.requests.append(request)
@@ -137,7 +143,6 @@ async def test_text_answer_and_request_body():
     done = events[-1]
     assert (done.message.text, done.stop_reason) == ("Merhaba", "end")
     assert done.usage == Usage(100, 25, 60)
-    assert target.context_length == 1000
     request = server.requests[0]
     assert request.url.host == "generativelanguage.googleapis.com"
     assert request.url.path.endswith("/interactions")
@@ -229,8 +234,79 @@ async def test_parallel_tools_replay_signature_and_return_images():
     assert body["generation_config"]["thinking_level"] == "low"
 
 
-@pytest.mark.parametrize(("state_provider", "state_model"), [("claude", "m"), ("gemini", "baska")])
-async def test_foreign_state_is_dropped(state_provider, state_model):
+async def test_state_of_another_gemini_model_is_kept():
+    steps = [
+        {"type": "thought", "summary": [], "signature": SIGNATURE},
+        {"type": "model_output", "content": [{"type": "text", "text": "Merhaba"}]},
+    ]
+    server = Server(DONE)
+    message = Message("assistant", "Merhaba", provider_state=ProviderState("gemini", "baska", steps))
+    await collect(provider(server), [message])
+    assert server.bodies[0]["input"] == steps
+
+
+async def test_environment_does_not_touch_requests(monkeypatch, tmp_path):
+    for name in ("GOOGLE_API_KEY", "GEMINI_API_KEY", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"):
+        monkeypatch.setenv(name, "YABANCI")
+    for name in ("GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_GENAI_USE_ENTERPRISE"):
+        monkeypatch.setenv(name, "true")
+    for name in ("GOOGLE_GEMINI_BASE_URL", "GOOGLE_VERTEX_BASE_URL"):
+        monkeypatch.setenv(name, "https://yabanci.example")
+    monkeypatch.setenv("GOOGLE_GENAI_API_VERSION", "beta")
+    monkeypatch.setenv("GOOGLE_GENAI_HTTP_CLIENT", "httpx")
+    monkeypatch.setenv("GOOGLE_GENAI_CLIENT_MODE", "record")
+    monkeypatch.setenv("GOOGLE_GENAI_REPLAY_ID", "kayit")
+    monkeypatch.setenv("GOOGLE_GENAI_REPLAYS_DIRECTORY", str(tmp_path))
+    server = Server(DONE)
+    target = provider(server)
+    await target.prepare()
+    await collect(target, [Message("user", "a")])
+    await target.list_models()
+    await target.close()
+    paths = ["/v1/models/m", "/v1/interactions", "/v1/models"]
+    assert [r.url.path for r in server.seen] == paths
+    for request in server.seen:
+        assert request.url.host == "generativelanguage.googleapis.com"
+        assert request.headers["x-goog-api-key"] == KEY
+        assert "authorization" not in request.headers
+        assert "YABANCI" not in str(request.headers.raw) + str(request.url)
+    assert not list(tmp_path.iterdir())
+
+
+async def test_stalled_connection_does_not_hang_forever(monkeypatch):
+    timeouts = {}
+
+    async def respond(_, request):
+        timeouts[request.method] = request.extensions["timeout"]
+        return Server(DONE)(request)
+
+    # Gerçekte kullanılan istemci kurulsun diye sahte istemci verilmez, yalnızca ağ katmanı değiştirilir.
+    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", respond)
+    target = GeminiProvider("m", KEY)
+    await target.prepare()
+    await collect(target, [Message("user", "a")])
+    await target.close()
+    assert timeouts["POST"] == {"connect": 10, "read": 600, "write": 600, "pool": 600}
+    assert timeouts["GET"] == {"connect": 30, "read": 30, "write": 30, "pool": 30}
+
+
+async def test_prepare_loads_the_context_length_once():
+    server = Server(DONE)
+    server.info_failures = 1
+    target = provider(server)
+    with pytest.raises(ProviderError) as error:
+        await target.prepare()
+    assert error.value.kind is ErrorKind.AUTH
+    await collect(target, [Message("user", "a")])
+    assert target.context_length is None
+    await target.prepare()
+    assert target.context_length == 1000
+    count = len(server.seen)
+    await target.prepare()
+    assert len(server.seen) == count
+
+
+async def test_foreign_state_is_dropped():
     server = Server(DONE)
     message = Message(
         "assistant",
@@ -239,7 +315,7 @@ async def test_foreign_state_is_dropped(state_provider, state_model):
             ToolCall("dosya_oku", {"yol": "ğ"}, "toolu_1"),
             ToolCall("dosya_oku", {}, "toolu_2", "{", "bozuk"),
         ],
-        provider_state=ProviderState(state_provider, state_model, [{"type": "gizli"}]),
+        provider_state=ProviderState("claude", "m", [{"type": "gizli"}]),
     )
     await collect(provider(server), [message])
     assert server.bodies[0]["input"] == [
@@ -273,15 +349,18 @@ def error_event(code):
     return {"event_type": "error", "error": {"code": code, "message": "x"}}
 
 
-async def test_blocked_answer_is_refusal():
-    server = Server(sse(*tool_steps()[:-1], error_event("safety")))
-    done = (await collect(provider(server), [Message("user", "a")]))[-1]
-    assert done.stop_reason == "refusal"
-    assert done.message.tool_calls == []
-
-
 def new_error(status, code, message):
     return httpx2.Response(status, json={"error": {"code": code, "message": message}})
+
+
+@pytest.mark.parametrize("code", ["safety", "jailbreak", "prohibited_content", "language"])
+async def test_input_rejected_for_its_content(code):
+    for reply in (sse(*tool_steps()[:-1], error_event(code)), new_error(400, code, "x")):
+        server = Server(reply)
+        error = await failure(provider(server))
+        assert error.kind is ErrorKind.REFUSAL
+        assert "içeriği yüzünden" in error.message
+        assert len(server.requests) == 1
 
 
 @pytest.mark.parametrize(
@@ -322,7 +401,12 @@ async def test_too_many_requests(monkeypatch, code, kind):
 @pytest.mark.parametrize(
     ("last", "kind"),
     [
-        ([error_event("internal")], ErrorKind.SERVER),
+        ([error_event("api_error")], ErrorKind.SERVER),
+        ([error_event("service_unavailable")], ErrorKind.SERVER),
+        ([error_event("gateway_timeout")], ErrorKind.SERVER),
+        ([error_event("malformed_function_call")], ErrorKind.SERVER),
+        ([error_event("missing_thought_signature")], ErrorKind.SERVER),
+        ([error_event("invalid_request")], ErrorKind.BAD_REQUEST),
         ([completed("failed")], ErrorKind.SERVER),
         ([], ErrorKind.NETWORK),
     ],

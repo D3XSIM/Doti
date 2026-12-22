@@ -14,7 +14,7 @@ from neurox.engine.catalog import LOCAL_MODELS, format_size
 from neurox.engine.download import Progress as FileProgress
 from neurox.engine.server import LlamaServer
 from neurox.providers import keys
-from neurox.providers.base import ModelInfo, Provider
+from neurox.providers.base import Provider
 from neurox.providers.cloud import CLOUD_SERVICES, create_cloud_provider, default_model
 from neurox.providers.local import ChatCompletionsProvider
 
@@ -54,15 +54,24 @@ class Backend:
         if model not in LOCAL_MODELS:
             raise BackendError(f"{model} adında yerel model yok. Olanlar: {', '.join(LOCAL_MODELS)}")
         if self._server is None or self._local_model != model:
-            await self.close()
-            self.settings.local_model = model
-            self._server = await self._start_server(interactive)
-            self._local_model = model
+            wanted = self.settings.model_copy(update={"local_model": model})
+            server = await self._install(wanted, interactive)
+            if self._server:
+                await self._server.stop()  # ikisi birden ekran kartına sığmaz
+            self.view.show(Notice("Model yükleniyor…"))
+            try:
+                await server.ensure_running()
+            except BaseException:
+                # Eski sunucu bizde kalır: sohbet onunla sürer, ilk istekte yeniden başlar.
+                await server.stop()
+                raise
+            self._server, self._local_model, self.settings.local_model = server, model, model
         return ChatCompletionsProvider.for_engine(self._server)
 
-    async def _start_server(self, interactive: bool) -> LlamaServer:
+    async def _install(self, settings: Settings, interactive: bool) -> LlamaServer:
+        """Eksik dosyaları kullanıcıya sorup indirir. Çalışan sunucuya dokunmaz."""
         with self._progress() as (_, report):
-            plan = await setup.prepare(self.settings, report)
+            plan = await setup.prepare(settings, report)
         if plan.downloads:
             names = "\n".join(f"  {d.file.name}  {format_size(d.remaining)}" for d in plan.downloads)
             self.view.console.print(f"İndirilmesi gerekenler:\n{names}", markup=False, highlight=False)
@@ -73,19 +82,12 @@ class Backend:
             with self._progress() as (_, report):
                 await setup.install(plan, report)
         # Görüntü dosyası yaklaşık 1 GB bellek ister; ekran araçları gelene kadar yüklenmiyor.
-        server = setup.create_server(
+        return setup.create_server(
             plan.installation,
-            self.settings,
+            settings,
             vision=False,
             on_notice=lambda text: self.view.show(Notice(text)),
         )
-        self.view.show(Notice("Model yükleniyor…"))
-        try:
-            await server.ensure_running()
-        except BaseException:
-            await server.stop()
-            raise
-        return server
 
     def _progress(self) -> _ProgressBars:
         return _ProgressBars(self.view)
@@ -138,11 +140,6 @@ class Backend:
             raise BackendError("Bulut kullanımı onaylanmadı.")
         self.settings.cloud_accepted.append(provider_id)
         self.settings.save()
-
-    async def list_models(self, provider: Provider) -> list[ModelInfo]:
-        if provider.id == "yerel":
-            return [ModelInfo(m.id, m.title) for m in LOCAL_MODELS.values()]
-        return await provider.list_models()
 
 
 class _ProgressBars:

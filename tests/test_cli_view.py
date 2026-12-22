@@ -1,4 +1,5 @@
 import io
+from pathlib import Path
 
 import pytest
 from rich.console import Console
@@ -78,3 +79,28 @@ async def test_non_interactive_use_refuses():
     assert (await DenyAll(view).approve(request())).answer is Answer.DENY
     assert not await DenyAll(view).exceed_budget(10, 5)
     assert "a.txt yazılacak" in out.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("hidden", "shown"),
+    [
+        ("dir\x1b[2K; del a", "\\x1b[2K; del a"),
+        ("dir\u202e; a led", "\\u202e"),
+        ("dir\u200b x", "\\u200b"),
+        ("dir\r ; del a", "␍"),
+        ("a :smile: [red]b[/red]", ":smile: [red]b[/red]"),
+    ],
+)
+async def test_approval_shows_every_character(hidden, shown):
+    view, out = make("4", "")
+    await view.approve(request(summary=hidden, detail=hidden))
+    text = out.getvalue()
+    assert shown in text
+    assert not {"\x1b", "\u202e", "\u200b", "\r"} & set(text)
+
+
+async def test_command_approval_names_its_folder():
+    view, out = make("4", "")
+    action = Action(ActionKind.COMMAND, "npm test", "npm test", cwd=Path("C:/proje"))
+    await view.approve(ApprovalRequest(ToolCall("komut_calistir"), [action], "", []))
+    assert "proje" in out.getvalue()

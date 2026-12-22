@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
 ProviderId = Literal["yerel", "openai", "grok", "gemini", "claude", "uyumlu"]
 
@@ -41,16 +40,20 @@ def logs_dir() -> Path:
 
 
 class PermissionRules(BaseModel):
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="forbid")
     allow: list[str] = Field(default_factory=list)
     ask: list[str] = Field(default_factory=list)
     deny: list[str] = Field(default_factory=list)
 
 
 class Settings(BaseModel):
-    """API anahtarı burada tutulmaz; bkz. ``providers/keys.py``."""
+    """API anahtarı burada tutulmaz; bkz. ``providers/keys.py``.
 
-    model_config = ConfigDict(extra="ignore")
+    Dosyayı kullanıcı da elle düzenler. Bu yüzden tanınmayan alan yok sayılmaz (yanlış yazılmış bir
+    reddetme kuralı sessizce boşa çıkardı) ve kaydederken yalnızca bu oturumda değişenler yazılır.
+    """
+
+    model_config = ConfigDict(extra="forbid")
 
     provider: ProviderId = "yerel"
     models: dict[str, str] = Field(default_factory=dict)  # sağlayıcı -> seçili model
@@ -68,25 +71,54 @@ class Settings(BaseModel):
     def path() -> Path:
         return home_dir() / "ayarlar.json"
 
+    _saved: dict[str, Any] = PrivateAttr(default_factory=dict)  # diskten okunan ya da en son yazılan hâl
+
+    def model_post_init(self, _context: Any) -> None:
+        self._saved = self.model_dump()
+
     @classmethod
     def load(cls) -> Settings:
         path = cls.path()
         if not path.exists():
             return cls()
         try:
-            return cls.model_validate_json(path.read_text(encoding="utf-8"))
-        except (ValidationError, json.JSONDecodeError, UnicodeDecodeError):
-            # Reddetme kuralları sessizce kaybolmasın: bozuk dosya saklanır, kullanıcıya söylenir.
-            backup = path.with_suffix(".bozuk.json")
-            path.replace(backup)
-            raise SettingsError(f"Ayar dosyası bozuk, şuraya taşındı: {backup}") from None
+            return cls.model_validate_json(path.read_text(encoding="utf-8-sig"))
+        except ValidationError as error:
+            first = error.errors()[0]
+            where = ".".join(map(str, first["loc"]))
+            problem = f"{where}: {first['msg']}" if where else first["msg"]
+        except UnicodeDecodeError:
+            problem = "UTF-8 olarak kaydedilmemiş"
+        except OSError as error:
+            problem = error.strerror or str(error)
+        raise SettingsError(f"Ayar dosyası okunamadı: {path}\n{problem}\nDosyayı düzelt ya da sil.")
 
     def save(self) -> None:
+        """Atomik yazar. Dosya bu arada elle değiştiyse o değişiklikler korunur."""
         path = self.path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(self.model_dump_json(indent=2), encoding="utf-8")
-        tmp.replace(path)
+        current = Settings.load() if path.exists() else self
+        merged = _merge(current.model_dump(), self._saved, self.model_dump())
+        text = Settings.model_validate(merged).model_dump_json(indent=2)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(text, encoding="utf-8")
+            tmp.replace(path)
+        except OSError as error:
+            raise SettingsError(f"Ayarlar kaydedilemedi: {error.strerror or error}") from None
+        self._saved = self.model_dump()
+
+
+def _merge(disk: Any, before: Any, after: Any) -> Any:
+    """``before`` → ``after`` değişikliğini ``disk`` üzerine uygular."""
+    if before == after:
+        return disk
+    if isinstance(disk, dict) and isinstance(before, dict) and isinstance(after, dict):
+        changed = {k: _merge(disk.get(k), before.get(k), v) for k, v in after.items() if before.get(k) != v}
+        return disk | changed
+    if isinstance(disk, list) and isinstance(before, list) and isinstance(after, list):
+        return [*disk, *(x for x in after if x not in before and x not in disk)]
+    return after
 
 
 class SettingsError(Exception):

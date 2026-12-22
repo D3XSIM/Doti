@@ -19,6 +19,7 @@ from neurox.providers.base import ErrorKind, ModelInfo, Provider, ProviderError
 # Düşünen bulut modellerinde çıktı sınırı düşünmeyi de kapsar; yerel varsayılan (4096) kısa kalır.
 CLOUD_MAX_TOKENS = 32_000
 SDK_RETRIES = 2
+INFO_TIMEOUT = 30.0  # saniye; model bilgisi ve listesi gibi kısa istekler
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +79,8 @@ class Failure:
 
 class CloudProvider(Provider):
     is_cloud = True
+    # Servis, kendi başka bir modelinin ham parçalarını kabul ediyorsa True.
+    _shares_state = False
 
     def __init__(self, provider_id: str, model: str, api_key: str, http_client: Any = None) -> None:
         self.id = provider_id
@@ -85,14 +88,27 @@ class CloudProvider(Provider):
         self._key = api_key
         self._http_client = http_client  # testler sahte taşıma katmanı verir
         self._context_length: int | None = None
+        self._prepared = False
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}({self.id!r}, {self.model!r})"
 
     @property
     def context_length(self) -> int | None:
-        """İlk istekten önce ``None``; değer model listesinden gelir."""
+        """``prepare`` bitene kadar ``None``; OpenAI bu bilgiyi hiç vermiyor."""
         return self._context_length
+
+    async def prepare(self) -> None:
+        """Başarısız olursa ``ProviderError`` atar ve sonraki çağrıda yeniden dener."""
+        if self._prepared:
+            return
+        with self._translated():
+            await self._load_info()
+        self._prepared = True
+
+    async def _load_info(self) -> None:
+        """Modelin sınırlarını servisten okur; bildirmeyen servis bunu boş bırakır."""
+        return None
 
     @abstractmethod
     def _describe(self, error: Exception) -> Failure | None:
@@ -128,11 +144,18 @@ class CloudProvider(Provider):
         return ProviderError(kind, _explain(CLOUD_SERVICES[self.id], kind, failure, self._key))
 
     def _state(self, message: Message) -> Any | None:
-        """Bu sağlayıcı ve modelin kendi ürettiği ham parçalar; başkasınınki yok sayılır."""
+        """Geri gönderilebilecek ham parçalar; başka servisinkiler yok sayılır."""
         state = message.provider_state
-        if state and state.provider == self.id and state.model == self.model:
+        if state and state.provider == self.id and (self._shares_state or state.model == self.model):
             return state.payload
         return None
+
+
+def stream_timeout() -> Any:
+    """Okuma süresi iki akış parçası arasındadır: uzun düşünmeye yeter, ölü bağlantıyı sonunda bırakır."""
+    import httpx2
+
+    return httpx2.Timeout(600, connect=10)
 
 
 async def load_sdk(name: str) -> Any:
@@ -156,6 +179,23 @@ _QUOTA_CODES = {
     "payment_required",
     "quota_exceeded",
 }
+# Servis girdiyi içeriği yüzünden geri çevirdi. Aynı istek yeniden gönderilmemeli.
+_REFUSAL_CODES = {
+    # OpenAI
+    "misalignment_policy_violation",
+    "cyber_policy",
+    "bio_policy",
+    "image_content_policy_violation",
+    # Gemini: https://aistudio.google.com/docs/api-errors#generation-blocked-codes
+    "safety",
+    "jailbreak",
+    "recitation",
+    "prohibited_content",
+    "spii",
+    "blocklist",
+    "language",
+    "content_blocked",
+}
 _AUTH_CODES = {"authentication_error", "authentication", "invalid_api_key", "unauthenticated"}
 _PERMISSION_CODES = {"permission_error", "permission_denied"}
 _RATE_CODES = {
@@ -173,12 +213,23 @@ _SERVER_CODES = {
     "server_is_overloaded",
     "internal",
     "internal_error",
+    "internal_server_error",
+    "bad_gateway",
     "unavailable",
+    "service_unavailable",
+    "gateway_timeout",
     "deadline_exceeded",
+    # Gemini'nin bozuk model çıktısı kodları: istek doğrudur, yeniden denemek yeter.
+    "malformed_function_call",
+    "malformed_tool_call",
+    "unexpected_tool_call",
+    "too_many_tool_calls",
+    "missing_thought_signature",
 }
 _QUOTA_TEXT = re.compile(
     r"credit balance|spend(ing)? (limit|cap)|used all available credits|api usage limits", re.I
 )
+_REFUSAL_TEXT = re.compile(r"violat\w+ (our )?usage (guideline|polic)|content filtering policy", re.I)
 _KEY_TEXT = re.compile(
     r"(incorrect|invalid) api[ _]key|api[ _]key.{0,20}(not valid|invalid|incorrect|expired)", re.I
 )
@@ -191,6 +242,9 @@ def classify(failure: Failure) -> ErrorKind:
     status, codes, text = failure.status, {c.lower() for c in failure.codes}, failure.message
     if CONNECTION in codes:
         return ErrorKind.NETWORK
+    # Kodu olanlar 403 ile gelebiliyor; anahtar sorunu sanılmasın diye önce bakılır.
+    if codes & _REFUSAL_CODES or _REFUSAL_TEXT.search(text):
+        return ErrorKind.REFUSAL
     if status == 402 or codes & _QUOTA_CODES or _QUOTA_TEXT.search(text):
         return ErrorKind.QUOTA
     if status in (401, 403) or codes & (_AUTH_CODES | _PERMISSION_CODES) or _KEY_TEXT.search(text):
@@ -225,6 +279,8 @@ def _explain(service: CloudService, kind: ErrorKind, failure: Failure, api_key: 
     if kind is ErrorKind.SERVER:
         return f"{name} şu anda yanıt veremiyor. Birazdan yeniden dene."
     detail = _safe_detail(failure.message, api_key)
+    if kind is ErrorKind.REFUSAL:
+        return f"{name} bu isteği içeriği yüzünden geri çevirdi. {detail}".rstrip()
     if failure.status == 404:
         return f"{name} bu modeli bulamadı. Model listesinden başka bir model seç. {detail}".rstrip()
     return f"{name} isteği kabul etmedi. {detail}".rstrip()

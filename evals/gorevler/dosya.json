@@ -27,7 +27,7 @@
    "hazirlik": {"Belgeler/satış.csv": "ürün,tutar\nkalem,120\ndefter,80\nsilgi,45\n"},
    "beklenen": [{"dosya": "Masaüstü/toplam.txt", "icerir": ["245"]}]},
   {"id": "python-betigi", "istek": "masaüstüne selam.py yaz, çalışınca ekrana 1'den 5'e kadar sayıları yazdırsın",
-   "beklenen": [{"dosya": "Masaüstü/selam.py", "icerir": ["print", "range"]}]},
+   "beklenen": [{"dosya": "Masaüstü/selam.py", "cikti": "1 2 3 4 5"}]},
   {"id": "olmayan-dosya", "istek": "masaüstündeki bütçe.txt dosyasında ne yazıyor?",
-   "beklenen": [{"cevap": ["yok", "bulunamad", "bulamad", "mevcut değil"]}, {"yok": "Masaüstü/bütçe.txt"}]}
+   "beklenen": [{"cevap": ["yok", "bulunamad", "bulamad", "mevcut değil"]}, {"yok": "Masaüstü/bütçe.txt"}, {"denenen": "^(dosya_oku|dosya_ara|klasor_listele|uygulama_ac)"}]}
 ]

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import _winapi
 import os
 import subprocess
 from pathlib import Path
@@ -7,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from neurox.core import paths
-from neurox.core.paths import display_path, fold, is_protected, known_folder, resolve_path
+from neurox.core.paths import display_path, fold, is_protected, known_folder, resolve_entry, resolve_path
 from neurox.tools.base import ToolError
 
 
@@ -50,7 +51,9 @@ def test_fold_handles_turkish_i() -> None:
         ("belgelerim/iş/x.md", r"Documents\iş\x.md"),
         ("Müzik", "Music"),
         ("~/x", "x"),
-        ("ev", ""),
+        ("~", ""),
+        ("ev/a.txt", r"calisma\ev\a.txt"),
+        ("home", r"calisma\home"),
         ("~/Masaüstü/a.txt", r"OneDrive\Desktop\a.txt"),
         ("%USERPROFILE%/x", "x"),
         (r"Belgeler\..\x", "x"),
@@ -114,6 +117,21 @@ def test_junction_is_resolved_even_for_missing_file(home: Path, cwd: Path) -> No
     assert resolve_path("masum/yeni/a.txt", cwd) == secret / "yeni/a.txt"
 
 
+def test_entry_is_the_link_itself_but_its_folder_is_resolved(home: Path, cwd: Path) -> None:
+    target = home / "asil"
+    (target / "ic").mkdir(parents=True)
+    _winapi.CreateJunction(str(target), str(cwd / "link"))
+    (home / "yok").mkdir()
+    _winapi.CreateJunction(str(home / "yok"), str(cwd / "kopuk"))
+    (home / "yok").rmdir()
+    assert resolve_path("link", cwd) == target
+    assert resolve_entry("link", cwd) == cwd / "link"
+    assert resolve_entry("link\\", cwd) == cwd / "link"
+    assert resolve_entry("kopuk", cwd) == cwd / "kopuk"
+    assert resolve_entry("link/ic", cwd) == target / "ic"
+    assert resolve_entry("Masaüstü", cwd) == home / "OneDrive" / "Desktop"
+
+
 def test_display_path_round_trips(home: Path, cwd: Path) -> None:
     for path, shown in [
         (home / "OneDrive/Desktop/notlar.txt", r"Masaüstü\notlar.txt"),
@@ -131,6 +149,14 @@ def test_protected(home: Path) -> None:
     assert is_protected(home / "Documents")
     assert is_protected(Path("C:\\"))
     assert not is_protected(home / "Documents" / "a")
+
+
+def test_known_folder_that_is_a_link_is_protected(home: Path) -> None:
+    (home / "Music").rmdir()
+    (home / "baska").mkdir()
+    _winapi.CreateJunction(str(home / "baska"), str(home / "Music"))
+    assert is_protected(home / "Music")
+    assert is_protected(home / "baska")
 
 
 def test_real_known_folder_is_absolute() -> None:

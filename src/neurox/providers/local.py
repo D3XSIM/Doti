@@ -93,6 +93,7 @@ class ChatCompletionsProvider(Provider):
         self.is_cloud = server is None and not is_private_url(self._base_url)
         self._api_key = api_key.strip()
         self._context_length = context_length
+        self._looked_up = server is not None or context_length is not None
         self._retry_delay = retry_delay
         self._tokens_per_second: float | None = None
         self._client = httpx.AsyncClient(
@@ -118,6 +119,14 @@ class ChatCompletionsProvider(Provider):
             api_key=api_key,
             context_length=context_length,
         )
+
+    async def prepare(self) -> None:
+        if self._looked_up:
+            return
+        self._looked_up = True  # bildirmeyen sunucuya her adımda yeniden sorulmaz
+        for info in await self.list_models():
+            if info.id == self.model:
+                self._context_length = info.context_length
 
     @property
     def context_length(self) -> int | None:

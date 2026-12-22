@@ -9,8 +9,17 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from neurox.core.command_guard import ProtectedPaths, is_compound, segments, why_blocked
+import neurox
+from neurox.core.command_guard import (
+    Block,
+    ProtectedPaths,
+    check_command,
+    is_compound,
+    mentioned_paths,
+    spellings,
+)
 from neurox.core.config import PermissionRules, home_dir
 from neurox.core.paths import display_path, resolve_path
 from neurox.tools.base import Action, ActionKind, ToolError
@@ -47,64 +56,95 @@ class Decision:
 _ALLOW = Decision(Verdict.ALLOW)
 _ASK = Decision(Verdict.ASK)
 _FILE_KINDS = {ActionKind.READ, ActionKind.WRITE, ActionKind.DELETE}
-_RULE = re.compile(r"^\s*(\w+)\s*\((.*)\)\s*$", re.DOTALL)
+_RULE = re.compile(r"^\s*(\w+)\s*(?:\[(.+?)\])?\s*\((.*)\)\s*$", re.DOTALL)
+_WEB_PAGES = (".html", ".htm", ".xhtml", ".mht", ".mhtml", ".svg", ".url")
+_DOWNLOADS = re.compile(r"https?://|\b(curl|wget|iwr|irm|invoke-(webrequest|restmethod))\b", re.IGNORECASE)
+_MAX_SILENT_URL = 60  # daha uzun bir adresin içine veri konmuş olabilir
 SECRET_NAMES = re.compile(
-    r"^(\.env(\..+)?|.*\.(pem|key|pfx|p12|kdbx|ppk)|id_(rsa|dsa|ecdsa|ed25519)|\.netrc|\.npmrc|\.pypirc"
-    r"|\.git-credentials|login data|cookies|key4\.db|logins\.json)$",
+    r"^(.*\.env|\.env\..+|.*\.(pem|key|pfx|p12|kdbx|ppk)|id_(rsa|dsa|ecdsa|ed25519)|[._]netrc|\.npmrc"
+    r"|\.pypirc|\.git-credentials|login data|cookies|key4\.db|logins\.json|\.?credentials(\.\w+)?"
+    r"|auth\.json|(client_)?secrets?([._-].*)?\.(json|ya?ml|toml|txt|ini)|hosts\.yml|rclone\.conf"
+    r"|consolehost_history\.txt|(parola|şifre|sifre|password)(lar|ler|s)?\.\w+)$",
     re.IGNORECASE,
 )
 
 
 @dataclass(frozen=True, slots=True)
 class Rule:
+    """``Yaz(Masaüstü/**)``, ``Komut(git status)`` ya da klasöre bağlı ``Komut[~/proje](npm test)``."""
+
     kind: ActionKind
     pattern: str
+    folder: str = ""  # yalnızca komutta: kural bu klasörde çalışan komut için geçerli
 
     @classmethod
     def parse(cls, text: str) -> Rule:
         match = _RULE.match(text)
         kinds = {os.path.normcase(k.value): k for k in ActionKind}
-        if not match or os.path.normcase(match[1]) not in kinds or not match[2].strip():
+        kind = kinds.get(os.path.normcase(match[1])) if match else None
+        if not match or not kind or not match[3].strip() or (match[2] and kind is not ActionKind.COMMAND):
             raise ValueError(f"Geçersiz izin kuralı: {text!r}. Örnek: Yaz(Masaüstü/**)")
-        return cls(kinds[os.path.normcase(match[1])], match[2].strip())
+        return cls(kind, match[3].strip(), (match[2] or "").strip())
 
     def __str__(self) -> str:
-        return f"{self.kind.value}({self.pattern})"
+        folder = f"[{self.folder}]" if self.folder else ""
+        return f"{self.kind.value}{folder}({self.pattern})"
 
-    def may_match_under(self, folder: str, cwd: Path) -> bool:
-        """Kural, ``folder`` içindeki bir öğeyi hedefliyor olabilir mi? Emin olunamazsa evet."""
-        pattern = self.pattern.replace("/", "\\")
-        head = re.split(r"[*?]", pattern, maxsplit=1)[0]
-        base = pattern if head == pattern else head.rpartition("\\")[0]
-        try:
-            root = os.path.normcase(str(resolve_path(base, cwd) if base else cwd))
-        except ToolError:
-            return False
-        top = os.path.normcase(folder).rstrip("\\") + "\\"
-        return root.startswith(top) or ("**" in pattern and top.startswith(root.rstrip("\\") + "\\"))
 
-    def matches_path(self, target: str, cwd: Path) -> bool:
-        if self.pattern in ("*", "**"):
-            return True
-        pattern = self.pattern.replace("/", "\\")
-        path = os.path.normcase(target)
-        try:
-            if "*" not in pattern and "?" not in pattern:
-                return path == os.path.normcase(str(resolve_path(pattern, cwd)))
-            head = re.split(r"[*?]", pattern, maxsplit=1)[0]
-            folder, _, _ = head.rpartition("\\")
-            root = os.path.normcase(str(resolve_path(folder, cwd))) if folder else os.path.normcase(str(cwd))
-        except ToolError:
-            return False
-        rest = pattern[len(folder) + 1 :] if folder else pattern
-        if rest == "**":
-            return path == root or path.startswith(root.rstrip("\\") + "\\")
-        # Tek yıldız klasör sınırını geçmez.
-        regex = re.escape(root.rstrip("\\") + "\\") + "".join(
-            {"**": ".*", "*": r"[^\\]*", "?": r"[^\\]"}.get(p, re.escape(os.path.normcase(p)))
-            for p in re.split(r"(\*\*|\*|\?)", rest)
-        )
-        return re.fullmatch(regex, path) is not None
+class PathPattern:
+    """Dosya kuralının yol kısmı. ``*`` klasör sınırını geçmez, ``**`` sıfır ya da daha çok klasördür.
+
+    Reddetme ve sorma kuralı (``strict``) geniş yorumlanır: klasör adı içindekileri de kapsar,
+    ``**`` ile başlayan kural bütün disklerde geçerlidir.
+    """
+
+    def __init__(self, pattern: str, cwd: Path, *, strict: bool) -> None:
+        text = pattern.replace("/", "\\").rstrip("\\")
+        anywhere = text in ("*", "**") or (strict and text.startswith("*"))
+        head = re.split(r"[*?]", text, maxsplit=1)[0]
+        base = text if head == text else head.rpartition("\\")[0]
+        rest = text[len(base) :].strip("\\")
+        root = "" if anywhere else os.path.normcase(str(resolve_path(base, cwd) if base else cwd))
+        parts: list[re.Pattern[str] | None] = [None] if anywhere else []
+        parts += [re.compile(re.escape(p)) for p in root.split("\\") if p]
+        for part in filter(None, os.path.normcase(rest).split("\\")):
+            if part != "**":
+                parts.append(re.compile(re.escape(part).replace(r"\*", ".*").replace(r"\?", ".")))
+            if part.endswith("**"):
+                parts.append(None)
+        if strict:
+            parts.append(None)
+        self._parts = parts  # None: sıfır ya da daha çok klasör
+
+    def _skip(self, states: set[int]) -> set[int]:
+        for i in sorted(states):
+            while i < len(self._parts) and self._parts[i] is None:
+                i += 1
+                states.add(i)
+        return states
+
+    def _after(self, path: str) -> set[int]:
+        states = self._skip({0})
+        for name in os.path.normcase(path).split("\\"):
+            if not name:
+                continue
+            after = set()
+            for i in states:
+                if i < len(self._parts):
+                    part = self._parts[i]
+                    if part is None:
+                        after.add(i)
+                    elif part.fullmatch(name):
+                        after.add(i + 1)
+            states = self._skip(after)
+        return states
+
+    def matches(self, path: str) -> bool:
+        return len(self._parts) in self._after(path)
+
+    def may_match_under(self, folder: str) -> bool:
+        """Klasörün içindeki bir öğe bu kurala uyabilir mi?"""
+        return any(i < len(self._parts) for i in self._after(folder))
 
 
 def _command_allowed_by(rule: Rule, command: str) -> bool:
@@ -119,11 +159,23 @@ def _command_allowed_by(rule: Rule, command: str) -> bool:
 
 
 def _command_denied_by(rule: Rule, command: str) -> bool:
-    pattern = rule.pattern.casefold()
+    pattern = " ".join(rule.pattern.casefold().split())
     if "*" not in pattern:
         pattern += "*"
-    parts = [command.strip(), *segments(command)]
-    return any(fnmatch.fnmatchcase(p.casefold(), pattern) for p in parts)
+    return any(fnmatch.fnmatchcase(text, pattern) for text in spellings(command))
+
+
+@dataclass(frozen=True, slots=True)
+class _Bound:
+    """Bu çalışma klasörüne göre çözülmüş kural."""
+
+    rule: Rule
+    paths: PathPattern | None = None
+    folder: str = ""
+
+    @property
+    def is_exact(self) -> bool:
+        return not re.search(r"[*?]", self.rule.pattern)
 
 
 class PermissionEngine:
@@ -138,32 +190,60 @@ class PermissionEngine:
         self.cwd = cwd
         self.tainted = False  # oturuma web içeriği girdi
         self.touched_local_only = False  # "yalnızca yerel" içerik okundu
-        self._deny = [Rule.parse(r) for r in rules.deny]
-        self._ask = [Rule.parse(r) for r in rules.ask]
-        self._allow = [Rule.parse(r) for r in rules.allow]
-        self._session: list[Rule] = []
-        home = Path.home()
+        self._deny = self._bind([Rule.parse(r) for r in rules.deny], strict=True)
+        self._ask = self._bind([Rule.parse(r) for r in rules.ask], strict=True)
+        self._allow = self._bind([Rule.parse(r) for r in rules.allow])
+        self._session: list[_Bound] = []
+        self._home = home = Path.home()
         self._main_dirs = [resolve_path(n, cwd) for n in ("Masaüstü", "Belgeler", "İndirilenler")]
         others = [resolve_path(n, cwd) for n in ("Resimler", "Müzik", "Videolar")]
-        self.protected = ProtectedPaths(home_dir(), [*self._main_dirs, *others])
-        self._local_only = [resolve_path(d, cwd) for d in local_only_dirs]
+        own_code = Path(neurox.__file__).resolve().parent
+        self.protected = ProtectedPaths(home_dir(), [*self._main_dirs, *others], own_code)
+        try:
+            self._local_only = [resolve_path(d, cwd) for d in local_only_dirs]
+        except ToolError as error:
+            raise ValueError(f"Ayarlardaki local_only_dirs yolu çözülemedi: {error}") from None
+        local, roaming = home / "AppData" / "Local", home / "AppData" / "Roaming"
         self._secret_dirs = [
-            home / ".ssh", home / ".aws", home / ".azure", home / ".gnupg", home / ".kube", home / ".docker",
-            *(home / "AppData" / "Local" / p for p in (
-                r"Google\Chrome\User Data", r"Microsoft\Edge\User Data", r"BraveSoftware",
+            *(home / p for p in (
+                ".ssh", ".aws", ".azure", ".gnupg", ".kube", ".docker", ".claude", ".codex", ".gemini",
+                r".config\gh", r".config\gcloud", r".config\rclone",
+            )),
+            *(local / p for p in (
+                r"Google\Chrome\User Data", r"Microsoft\Edge\User Data", "BraveSoftware",
                 r"Microsoft\Credentials", r"Microsoft\Vault",
             )),
-            *(home / "AppData" / "Roaming" / p for p in (
+            *(roaming / p for p in (
                 r"Mozilla\Firefox", "Opera Software", r"Microsoft\Credentials", r"Microsoft\Protect",
-                r"Microsoft\Vault", r"gcloud", "Bitwarden",
+                r"Microsoft\Vault", "gcloud", "Bitwarden", "GitHub CLI", "rclone",
+                r"Microsoft\Windows\PowerShell\PSReadLine",
             )),
         ]  # fmt: skip
         # Buraya yazılan dosya sonradan kendiliğinden çalışır; "düzenlemeleri kabul et" yetmez.
         self._autorun_dirs = [
-            home / "AppData" / "Roaming" / r"Microsoft\Windows\Start Menu",
+            roaming / r"Microsoft\Windows\Start Menu",
             Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / r"Microsoft\Windows\Start Menu",
             *(self._main_dirs[1] / n for n in ("WindowsPowerShell", "PowerShell")),
         ]
+        # Terminal çoğu zaman ev klasöründe açılır; o zaman bütün profil "çalışma klasörü" sayılmaz.
+        whole = any(self._inside(str(d), [cwd]) for d in (home, local, roaming))
+        self._editable_dirs = self._main_dirs if whole else [cwd, *self._main_dirs]
+
+    def _bind(self, rules: Sequence[Rule], *, strict: bool = False) -> list[_Bound]:
+        """Çözülemeyen izin kuralı hiçbir şeye izin vermez; çözülemeyen reddetme kuralı ise hatadır."""
+        bound = []
+        for rule in rules:
+            try:
+                paths = (
+                    PathPattern(rule.pattern, self.cwd, strict=strict) if rule.kind in _FILE_KINDS else None
+                )
+                folder = os.path.normcase(str(resolve_path(rule.folder, self.cwd))) if rule.folder else ""
+            except ToolError as error:
+                if strict:
+                    raise ValueError(f"İzin kuralındaki yol çözülemedi: {rule}. {error}") from None
+                continue
+            bound.append(_Bound(rule, paths, folder))
+        return bound
 
     # --- karar ------------------------------------------------------------------------------
 
@@ -182,26 +262,45 @@ class PermissionEngine:
         return self._decide_one(Action(ActionKind.READ, str(path), ""), cloud).verdict is Verdict.ALLOW
 
     def _decide_one(self, action: Action, cloud: bool) -> Decision:
-        if why := self._hard_block(action):
-            return Decision(Verdict.DENY, f"NeuroX bunu hiçbir modda yapmaz: {why}.")
+        block = self._hard_block(action)
+        if block and block.hard:
+            return Decision(Verdict.DENY, f"NeuroX bunu hiçbir modda yapmaz: {block.reason}.")
         if cloud and self._is_local_only(action, cloud=True):
             return Decision(Verdict.DENY, '"Yalnızca yerel" işaretli klasör bulut modeline açılamaz.')
-        if any(self._matches(r, action, deny=True) for r in self._deny):
+        named = self._denied_paths_in(action)
+        if ActionKind.READ in named or any(self._matches(r, action, strict=True) for r in self._deny):
             return Decision(Verdict.DENY, "Kullanıcının reddetme kuralı bunu engelliyor.")
         safe = action.kind in (ActionKind.READ, ActionKind.SEARCH)
         if self.mode is Mode.PLAN and not safe:
             return Decision(
                 Verdict.DENY, "Plan modunda hiçbir şey değiştirilmez. Ne yapacağını plan olarak yaz."
             )
+        # Buradakiler "İzinleri atla" modunda da sorulur.
+        if block:
+            return Decision(Verdict.ASK, "Kişisel bir klasörden toplu silme. Neyin silineceğini kontrol et.")
+        if named:
+            return Decision(Verdict.ASK, "Komut, reddetme kuralın olan bir yola dokunuyor.")
+        if cloud and self._reaches_local_only(action):
+            return Decision(
+                Verdict.ASK,
+                'Komut, içinde "yalnızca yerel" klasör bulunan bir yerde çalışacak. '
+                "Çıktısı bulut modeline gider.",
+            )
         if self.mode is Mode.BYPASS:
             return _ALLOW
-        if any(self._matches(r, action, deny=True) for r in self._ask):
+        if any(self._matches(r, action, strict=True) for r in self._ask):
             return Decision(Verdict.ASK, "Sorma kuralı")
-        if any(self._matches(r, action) for r in [*self._allow, *self._session]):
+        if self._is_allowed_by_rule(action):
             if action.kind is ActionKind.COMMAND and self.tainted:
                 return Decision(Verdict.ASK, "Sohbete internetten içerik girdi, komutlar yeniden soruluyor.")
             return _ALLOW
         return self._default(action)
+
+    def _is_allowed_by_rule(self, action: Action) -> bool:
+        # Klasör kuralı, o klasördeki anahtar dosyalarını ve kendiliğinden çalışan dosyaları kapsamaz.
+        sensitive = action.kind in _FILE_KINDS and self._is_sensitive(action)
+        rules = [*self._allow, *self._session]
+        return any(self._matches(r, action) and (r.is_exact or not sensitive) for r in rules)
 
     def _default(self, action: Action) -> Decision:
         if action.kind is ActionKind.SEARCH:
@@ -212,22 +311,36 @@ class PermissionEngine:
             return _ALLOW
         if self.mode is Mode.EDITS:
             if action.kind is ActionKind.APP:
-                # Adresin içine veri konup dışarı sızdırılabilir.
-                if self.tainted and action.target.casefold().startswith(("http:", "https:")):
-                    return Decision(Verdict.ASK, "Sohbete internetten içerik girdi, adresler soruluyor.")
-                return _ALLOW
-            if action.kind is ActionKind.WRITE and self._is_editable(action.target):
+                return self._decide_open(action)
+            if action.kind is ActionKind.WRITE and self._is_editable(action):
                 return _ALLOW
         return _ASK
 
-    def _hard_block(self, action: Action) -> str | None:
+    def _decide_open(self, action: Action) -> Decision:
+        """Adres ya da web sayfası açmak, içine konan veriyi dışarı gönderebilir."""
+        target = action.target.strip()
+        exposed = self.tainted or self.touched_local_only
+        if scheme := re.match(r"([a-z][a-z0-9+.-]+):", target, re.IGNORECASE):
+            url = urlsplit(target)
+            web = scheme[1].casefold() in ("http", "https")
+            plain = not (url.query or url.fragment or "@" in url.netloc) and len(target) <= _MAX_SILENT_URL
+            if scheme[1].casefold() != "ms-settings" and not (web and plain and not exposed):
+                return Decision(Verdict.ASK, "Adres dışarıya veri taşıyabilir.")
+        elif exposed and target.casefold().endswith(_WEB_PAGES):
+            return Decision(Verdict.ASK, "Web sayfası dışarıya veri gönderebilir.")
+        return _ALLOW
+
+    def _hard_block(self, action: Action) -> Block | None:
+        why = None
         if action.kind is ActionKind.COMMAND:
-            return why_blocked(action.target, action.cwd or self.cwd, self.protected)
+            return check_command(action.target, action.cwd or self.cwd, self.protected)
         if action.kind is ActionKind.DELETE:
-            return self.protected.why_not_delete(action.target)
-        if action.kind is ActionKind.WRITE:
-            return self.protected.why_not_write(action.target)
-        return None
+            why = self.protected.why_not_delete(action.target)
+        elif action.kind is ActionKind.WRITE:
+            why = self.protected.why_not_write(action.target)
+        elif action.kind is ActionKind.READ and self.protected.touches_own_data(action.target):
+            why = "NeuroX'in kendi verisini okuma"  # geri alma deposunda eski dosya içerikleri durur
+        return Block(why) if why else None
 
     # --- yol sınıfları ----------------------------------------------------------------------
 
@@ -240,12 +353,27 @@ class PermissionEngine:
     def _is_secret(self, target: str) -> bool:
         return self._inside(target, self._secret_dirs) or bool(SECRET_NAMES.match(Path(target).name))
 
-    def _is_editable(self, target: str) -> bool:
-        if self._is_secret(target) or self._inside(target, self._autorun_dirs):
+    def _is_sensitive(self, action: Action) -> bool:
+        if self._is_secret(action.target):
+            return True
+        runs_later = (
+            self._inside(action.target, self._autorun_dirs)
+            or ".git" in Path(os.path.normcase(action.target)).parts
+        )
+        return action.kind is ActionKind.WRITE and runs_later
+
+    def _is_editable(self, action: Action) -> bool:
+        if self._is_sensitive(action) or not self._inside(action.target, self._editable_dirs):
             return False
-        if ".git" in (p.casefold() for p in Path(target).parts):
+        return not self._is_program_data(action.target)
+
+    def _is_program_data(self, target: str) -> bool:
+        """Ev klasöründeki ``AppData`` ya da ``.config`` gibi yerler; NeuroX orada açılmadıysa."""
+        if not self._inside(target, [self._home]):
             return False
-        return self._inside(target, [self.cwd, *self._main_dirs])
+        first = next(iter(Path(target).parts[len(self._home.parts) :]), "")
+        hidden = first.startswith(".") or first.casefold() == "appdata"
+        return hidden and not self._inside(str(self.cwd), [self._home / first])
 
     def _is_local_only(self, action: Action, *, cloud: bool = False) -> bool:
         if action.kind in _FILE_KINDS or action.kind is ActionKind.APP:
@@ -255,31 +383,53 @@ class PermissionEngine:
             covers = enters and any(self._inside(str(d), root) for d in self._local_only)
             return covers or self._inside(action.target, self._local_only)
         if action.kind is ActionKind.COMMAND and self._local_only:
-            text = os.path.normcase(action.target.replace("/", "\\"))
+            text = os.path.normcase(action.target)
             here = self._inside(str(action.cwd or self.cwd), self._local_only)
-            return here or any(os.path.normcase(d.name) in text for d in self._local_only)
+            names = (re.escape(os.path.normcase(d.name)) for d in self._local_only)
+            return here or any(re.search(rf"(?<!\w){name}(?!\w)", text) for name in names)
         return False
 
+    def _paths_in(self, action: Action) -> list[str]:
+        cwd = action.cwd or self.cwd
+        return [str(cwd), *mentioned_paths(action.target, cwd)]
+
+    def _reaches_local_only(self, action: Action) -> bool:
+        """Komut, "yalnızca yerel" bir klasörün üstündeki bir klasörle mi çalışıyor?"""
+        if action.kind is not ActionKind.COMMAND or not self._local_only:
+            return False
+        above = [Path(p) for p in self._paths_in(action)]
+        return any(self._inside(str(d), above) for d in self._local_only)
+
+    def _denied_paths_in(self, action: Action) -> set[ActionKind]:
+        """Komutta adı geçen yollar hangi tür dosya kurallarıyla yasaklanmış?"""
+        rules = [r for r in self._deny if r.paths]
+        if action.kind is not ActionKind.COMMAND or not rules:
+            return set()
+        paths = self._paths_in(action)
+        return {r.rule.kind for r in rules if r.paths and any(r.paths.matches(p) for p in paths)}
+
     def note_executed(self, actions: Sequence[Action], *, cloud: bool = False) -> None:
-        if any(self._is_local_only(a, cloud=cloud) for a in actions):
-            self.touched_local_only = True
+        for action in actions:
+            if self._is_local_only(action, cloud=cloud) or self._reaches_local_only(action):
+                self.touched_local_only = True
+            if action.kind is ActionKind.COMMAND and _DOWNLOADS.search(action.target):
+                self.tainted = True
 
     # --- kurallar ---------------------------------------------------------------------------
 
-    def _matches(self, rule: Rule, action: Action, *, deny: bool = False) -> bool:
+    def _matches(self, bound: _Bound, action: Action, *, strict: bool = False) -> bool:
+        rule = bound.rule
         if rule.kind is not action.kind:
             return False
-        if action.kind in _FILE_KINDS:
-            if (
-                deny
-                and action.recursive
-                and not action.filtered
-                and rule.may_match_under(action.target, self.cwd)
-            ):
-                return True
-            return rule.matches_path(action.target, self.cwd)
+        if bound.paths:
+            whole = strict and action.recursive and not action.filtered
+            return bound.paths.matches(action.target) or (
+                whole and bound.paths.may_match_under(action.target)
+            )
         if action.kind is ActionKind.COMMAND:
-            return (_command_denied_by if deny else _command_allowed_by)(rule, action.target)
+            if bound.folder and bound.folder != os.path.normcase(str(action.cwd or self.cwd)):
+                return False
+            return (_command_denied_by if strict else _command_allowed_by)(rule, action.target)
         return fnmatch.fnmatchcase(action.target.casefold(), rule.pattern.casefold())
 
     def suggest_rules(self, actions: Sequence[Action]) -> list[Rule]:
@@ -289,22 +439,36 @@ class PermissionEngine:
             if action.kind in (ActionKind.DELETE, ActionKind.INPUT):
                 return []
             if action.kind in _FILE_KINDS:
-                if self._is_secret(action.target) or self._inside(action.target, self._autorun_dirs):
+                if self._is_sensitive(action):
                     return []
-                folder = display_path(Path(action.target).parent).replace("\\", "/")
-                rules.append(Rule(action.kind, f"{folder.rstrip('/')}/**"))
+                rules.append(Rule(action.kind, self._suggest_path(Path(action.target))))
             elif "*" in action.target:
                 return []  # yıldız kuralda joker sayılırdı
             else:
-                rules.append(Rule(action.kind, action.target.strip()))
+                # "python main.py" onayı başka klasördeki main.py'yi kapsamaz.
+                is_command = action.kind is ActionKind.COMMAND
+                folder = _rule_path(action.cwd or self.cwd) if is_command else ""
+                rules.append(Rule(action.kind, action.target.strip(), folder))
         return rules
 
+    def _suggest_path(self, path: Path) -> str:
+        """Dosyanın klasörü; o klasör sürücü kökü ya da ev klasörü kadar genişse yalnızca dosyanın kendisi."""
+        parent = path.parent
+        wide = parent == Path(parent.anchor) or self._inside(str(self._home), [parent])
+        if wide or self._is_program_data(str(path)):
+            return _rule_path(path)
+        return f"{_rule_path(parent)}/**"
+
     def allow_for_session(self, rules: Sequence[Rule]) -> None:
-        self._session.extend(r for r in rules if r not in self._session)
+        self._session += self._bind([r for r in rules if r not in self.session_rules])
 
     def allow_always(self, rules: Sequence[Rule]) -> None:
-        self._allow.extend(r for r in rules if r not in self._allow)
+        self._allow += self._bind(rules)
 
     @property
     def session_rules(self) -> list[Rule]:
-        return list(self._session)
+        return [bound.rule for bound in self._session]
+
+
+def _rule_path(path: Path) -> str:
+    return display_path(path).replace("\\", "/").rstrip("/")

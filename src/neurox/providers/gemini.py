@@ -28,6 +28,7 @@ from neurox.providers.base import (
 )
 from neurox.providers.cloud import (
     CONNECTION,
+    INFO_TIMEOUT,
     SDK_RETRIES,
     CloudProvider,
     Failure,
@@ -38,9 +39,11 @@ from neurox.providers.cloud import (
     parse_arguments,
     sent_arguments,
     split_system,
+    stream_timeout,
 )
 
-_BLOCKED = {"safety", "recitation", "prohibited_content", "spii", "blocklist", "language", "content_blocked"}
+# SDK istemcinin süre sınırını bu isteklerde yok sayar, ayrıca verilmesi gerekir (milisaniye).
+_INFO_CONFIG = {"http_options": {"timeout": int(INFO_TIMEOUT * 1000)}}
 
 
 @dataclass(slots=True)
@@ -56,20 +59,21 @@ class _Answer:
     text: str = ""
     usage: Usage = field(default_factory=Usage)
     status: str = ""
-    refused: bool = False
 
 
 class GeminiProvider(CloudProvider):
+    # Model değişse de eski düşünme adımları gönderilmeli, uyumu sunucu sağlıyor.
+    # https://aistudio.google.com/docs/thinking#stateless-mode
+    _shares_state = True
+
     def __init__(self, model: str, api_key: str, *, http_client: Any = None) -> None:
         super().__init__("gemini", model, api_key, http_client)
         self._client: Any = None
-        self._info_loaded = False
 
     async def stream(
         self, messages: Sequence[Message], tools: Sequence[ToolSpec], options: GenOptions
     ) -> AsyncIterator[StreamEvent]:
         client = await self._connect()
-        await self._load_info(client)
         answer = _Answer()
         with self._translated():
             response = await client.aio.interactions.create(**self._body(messages, tools, options))
@@ -77,47 +81,50 @@ class GeminiProvider(CloudProvider):
                 async for event in response:
                     for out in self._handle(event, answer):
                         yield out
-        if not answer.status and not answer.refused:
+        if not answer.status:
             raise self._network_error()
         yield self._complete(answer)
 
     async def list_models(self) -> list[ModelInfo]:
         client = await self._connect()
         with self._translated():
-            found = [_model_info(m) async for m in await client.aio.models.list()]
+            found = [_model_info(m) async for m in await client.aio.models.list(config=_INFO_CONFIG)]
         return [m for m in found if is_chat_model(m.id)]
 
     async def close(self) -> None:
         if self._client is not None:
             await self._client.aio.aclose()
+            await self._http_client.aclose()  # dışarıdan verilen istemciyi SDK kapatmaz
 
     # --- istek ------------------------------------------------------------------------------
 
     async def _connect(self) -> Any:
         if self._client is None:
             genai = await load_sdk("google.genai")
-            types = genai.types
+            import httpx2
+            from google.genai import types
+            from google.genai.client import DebugConfig
+
+            # SDK kendi istemcisine hiç süre sınırı koymuyor.
+            self._http_client = self._http_client or httpx2.AsyncClient(timeout=stream_timeout())
             self._client = genai.Client(
                 api_key=self._key,
-                vertexai=False,  # ortam değişkeni isteği başka bir Google hizmetine yöneltmesin
+                # Hepsi açıkça yazılır: GOOGLE_* ortam değişkenleri isteği başka bir adrese ya da sürüme
+                # yöneltmesin, konuşmayı da SDK'nın kayıt kipiyle diske yazmasın.
+                vertexai=False,
+                debug_config=DebugConfig(client_mode=None),
                 http_options=types.HttpOptions(
                     base_url="https://generativelanguage.googleapis.com",
+                    api_version="v1",
                     httpx_async_client=self._http_client,
                     retry_options=types.HttpRetryOptions(attempts=SDK_RETRIES + 1),
                 ),
             )
         return self._client
 
-    async def _load_info(self, client: Any) -> None:
-        """Bağlam uzunluğu bilinmese de konuşma sürebilir; hata varsa asıl istek gösterir."""
-        if self._info_loaded:
-            return
-        self._info_loaded = True
-        try:
-            with self._translated():
-                model = await client.aio.models.get(model=self.model)
-        except ProviderError:
-            return
+    async def _load_info(self) -> None:
+        client = await self._connect()
+        model = await client.aio.models.get(model=self.model, config=_INFO_CONFIG)
         self._context_length = _model_info(model).context_length
 
     def _body(
@@ -184,21 +191,15 @@ class GeminiProvider(CloudProvider):
                 answer.status = event.interaction.status
                 answer.usage += _usage(event.interaction.usage)
             case "error":
-                self._on_error(event.error, answer)
+                code = str(getattr(event.error, "code", None) or "")
+                message = getattr(event.error, "message", None) or ""
+                raise self._failed(Failure(codes=(code,), message=message))
         return []
 
-    def _on_error(self, error: Any, answer: _Answer) -> None:
-        code = str(getattr(error, "code", None) or "")
-        if code.lower() not in _BLOCKED:
-            raise self._failed(Failure(codes=(code,), message=getattr(error, "message", None) or ""))
-        answer.refused = True
-
     def _complete(self, answer: _Answer) -> Completed:
-        if answer.status in ("failed", "cancelled") and not answer.refused:
+        if answer.status in ("failed", "cancelled"):
             raise ProviderError(ErrorKind.SERVER, "Gemini cevabı tamamlayamadı. Yeniden dene.")
         steps = answer.steps
-        if answer.refused:
-            steps = [s for s in steps if s.data["type"] != "function_call"]
         truncated = answer.status == "incomplete"
         calls = [
             _read_call(step, truncated and step is steps[-1])
@@ -297,8 +298,6 @@ def _read_call(step: _Step, truncated: bool) -> ToolCall:
 
 
 def _stop_reason(answer: _Answer, has_calls: bool) -> StopReason:
-    if answer.refused:
-        return "refusal"
     if answer.status == "incomplete":
         return "max_tokens"
     if has_calls:

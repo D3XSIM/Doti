@@ -10,13 +10,14 @@ import ctypes
 import os
 import re
 import unicodedata
+from collections.abc import Callable
 from ctypes import wintypes
 from pathlib import Path
 from uuid import UUID
 
 from neurox.tools.base import ToolError
 
-_HOME = "ev"
+_HOME = "~"
 
 # Görünen ad -> (Windows bilinen klasör kimliği, sorgu başarısız olursa kullanılacak ad)
 _KNOWN_FOLDERS = {
@@ -49,8 +50,7 @@ _ALIASES = {
     "videolar": "Videolar",
     "videolarim": "Videolar",
     "videos": "Videolar",
-    "ev": _HOME,
-    "home": _HOME,
+    # "ev" ve "home" bilerek yok: proje klasörlerinde sık geçen adlar.
     "~": _HOME,
 }
 
@@ -109,6 +109,49 @@ def alias_folder(segment: str) -> Path | None:
 
 def resolve_path(text: str, cwd: Path) -> Path:
     """``Masaüstü/notlar.txt`` gibi bir metni mutlak ve bağlantıları çözülmüş yola çevirir."""
+    return _real_path(_absolute(text, cwd), text)
+
+
+def resolve_entry(text: str, cwd: Path) -> Path:
+    """Silinecek ya da taşınacak öğenin yolu.
+
+    ``resolve_path`` gibidir, ama öğenin kendisi bir bağlantıysa gösterdiği yere gitmez; yoksa
+    masaüstündeki bir bağlantıyı silmek asıl klasörü silerdi.
+    """
+    entry = Path(os.path.abspath(_absolute(text, cwd)))
+    if is_link(entry):
+        return _real_path(entry.parent, text) / entry.name
+    return _real_path(entry, text)
+
+
+def resolve_existing(text: str, cwd: Path, may_read: Callable[[Path], bool]) -> Path:
+    """Okunacak ya da değiştirilecek öğenin yolu; bkz. ``existing_name``."""
+    # Bulunan ad bir bağlantı olabilir; izin, gösterdiği asıl yere sorulmalı.
+    return _real_path(existing_name(resolve_path(text, cwd), may_read), text)
+
+
+def existing_name(path: Path, may_read: Callable[[Path], bool]) -> Path:
+    """Öğe yoksa, aynı klasörde adı yalnızca Türkçe işaret ya da harf büyüklüğüyle ayrılan tek öğe.
+
+    Küçük modeller ``satış.csv`` yerine ``satis.csv`` yazabiliyor ve düzeltmeleri istenince de
+    aynısını yazıyor. Eşleşme tek değilse ya da okunması yasaksa yol olduğu gibi döner.
+    """
+    if os.path.lexists(path) or not may_read(path.parent):
+        return path
+    try:
+        names = [name for name in os.listdir(path.parent) if fold(name) == fold(path.name)]
+    except OSError:
+        return path
+    if len(names) == 1 and may_read(path.with_name(names[0])):
+        return path.with_name(names[0])
+    return path
+
+
+def is_link(path: Path | str) -> bool:
+    return os.path.islink(path) or os.path.isjunction(path)
+
+
+def _absolute(text: str, cwd: Path) -> Path:
     cleaned = _expand_env(text.strip().strip(_QUOTES).strip()).replace("/", "\\")
     if not cleaned:
         raise ToolError(r"Yol boş. Örnek: Masaüstü\notlar.txt")
@@ -120,7 +163,7 @@ def resolve_path(text: str, cwd: Path) -> Path:
     segments = [part for part in rest.split("\\") if part]
     for segment in segments:
         _check_segment(segment, text)
-    return _real_path(_anchor(drive, rest, segments, cwd), text)
+    return _anchor(drive, rest, segments, cwd)
 
 
 def display_path(path: Path) -> str:
@@ -141,7 +184,8 @@ def is_protected(path: Path) -> bool:
     if path == Path(path.anchor):
         return True
     roots = [Path.home(), *(known_folder(name) for name in _KNOWN_FOLDERS)]
-    return any(Path(os.path.realpath(root)).is_relative_to(path) for root in roots)
+    # Masaüstü'nün kendisi başka yere giden bir bağlantı olabilir; iki yol da korunur.
+    return any(Path(p).is_relative_to(path) for root in roots for p in (root, os.path.realpath(root)))
 
 
 def _expand_env(text: str) -> str:

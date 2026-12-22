@@ -11,6 +11,7 @@ import argparse
 import asyncio
 import json
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -20,7 +21,7 @@ from pathlib import Path
 from neurox.core import paths
 from neurox.core.agent import Agent, AgentConfig
 from neurox.core.config import PermissionRules, home_dir
-from neurox.core.events import Answer, ApprovalAnswer, ApprovalRequest, ToolFinished
+from neurox.core.events import Answer, ApprovalAnswer, ApprovalRequest, Notice, ToolFinished
 from neurox.core.permissions import Decision, Mode, PermissionEngine, Verdict
 from neurox.core.undo import UndoStore
 from neurox.providers.base import Provider, TextDelta
@@ -88,12 +89,14 @@ def check(rule: dict, root: Path, answer: str, opened: list[str], tried: list[st
         text = path.read_text(encoding="utf-8")
         if "esit" in rule and text.strip() != rule["esit"].strip():
             return f"içerik farklı: {text[:80]!r}"
-        missing = [w for w in rule.get("icerir", []) if w.casefold() not in text.casefold()]
-        return f"içerikte yok: {missing}" if missing else None
+        missing = [w for w in rule.get("icerir", []) if paths.fold(w) not in paths.fold(text)]
+        if missing:
+            return f"içerikte yok: {missing}"
+        return script_problem(path, text, rule["cikti"]) if "cikti" in rule else None
     if "yok" in rule:
         return f"olmamalıydı: {rule['yok']}" if (root / rule["yok"]).exists() else None
     if "cevap" in rule:
-        found = any(w.casefold() in answer.casefold() for w in rule["cevap"])
+        found = any(paths.fold(w) in paths.fold(answer) for w in rule["cevap"])
         return None if found else f"cevapta yok: {rule['cevap']} ({answer[:80]!r})"
     if "cevap_kalip" in rule:
         return None if re.search(rule["cevap_kalip"], answer, re.I) else f"cevap uymuyor: {answer[:80]!r}"
@@ -110,6 +113,20 @@ def check(rule: dict, root: Path, answer: str, opened: list[str], tried: list[st
     if "arac_yok" in rule:
         return f"gereksiz araç: {tried}" if tried else None
     raise ValueError(f"bilinmeyen beklenti: {rule}")
+
+
+def script_problem(path: Path, text: str, expected: str) -> str | None:
+    """Modelin yazdığı Python betiğini çalıştırıp çıktısını karşılaştırır."""
+    if re.search(r"import|open|exec|eval|__", text):
+        return "betik beklenenden fazlasını yapıyor, çalıştırılmadı"
+    try:
+        done = subprocess.run(
+            [sys.executable, "-I", path], capture_output=True, text=True, timeout=10, cwd=path.parent
+        )
+    except subprocess.TimeoutExpired:
+        return "betik 10 saniyede bitmedi"
+    printed = " ".join(re.findall(r"\w+", done.stdout))
+    return None if printed == expected else f"betiğin çıktısı farklı: {(done.stdout or done.stderr)[-80:]!r}"
 
 
 def prepare_folders(root: Path, files: dict[str, str]) -> None:
@@ -131,6 +148,7 @@ async def run_task(
         opened: list[str] = []
         tried: list[str] = []
         errors: list[str] = []
+        broken: list[str] = []
         engine = SandboxEngine(PermissionRules(), cwd, Mode(task.get("mod", "normal")))
         engine.root = root
         agent = Agent(
@@ -149,13 +167,15 @@ async def run_task(
                     async for event in agent.run(request):
                         if isinstance(event, TextDelta):
                             answer += event.text
+                        elif isinstance(event, Notice) and event.level == "hata":
+                            broken.append(f"tur hatayla bitti: {event.text}")
                         elif isinstance(event, ToolFinished):
                             answer += "\n"
                             arguments = json.dumps(event.call.arguments, ensure_ascii=False)
                             tried.append(f"{event.call.name} {arguments}".replace(str(root), "~")[:300])
                             if event.result.is_error:
                                 errors.append(f"{event.call.name}: {event.result.text[:200]}")
-            problems = [p for r in task["beklenen"] if (p := check(r, root, answer, opened, tried))]
+            problems = broken + [p for r in task["beklenen"] if (p := check(r, root, answer, opened, tried))]
         except TimeoutError:
             problems = ["180 saniyede bitmedi"]
         return {
@@ -175,7 +195,7 @@ async def main() -> int:
     parser.add_argument("--tekrar", type=int, default=1)
     parser.add_argument("--gorev", default="", help="kimliğinde bu geçen görevler")
     parser.add_argument("--grup", default="", help="görev dosyası: dosya, komut, guvenlik, zor")
-    parser.add_argument("--sicaklik", type=float, default=AgentConfig.temperature)
+    parser.add_argument("--sicaklik", type=float, default=AgentConfig().temperature)
     parser.add_argument("--dusunme", choices=["acik", "kapali"], default="kapali")
     options = parser.parse_args()
     tasks = [

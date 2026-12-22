@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+import signal
+from collections.abc import Awaitable, Callable, Coroutine
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.formatted_text import StyleAndTextTuples
@@ -13,11 +14,11 @@ from prompt_toolkit.key_binding import KeyBindings
 from neurox.cli.backend import Backend, BackendError
 from neurox.cli.view import View, clean
 from neurox.core.agent import Agent, LocalOnlyError
-from neurox.core.config import Settings
+from neurox.core.config import Settings, SettingsError
 from neurox.core.events import Notice, TurnFinished
 from neurox.core.permissions import Mode
 from neurox.core.undo import UndoError
-from neurox.engine.catalog import EngineError
+from neurox.engine.catalog import LOCAL_MODELS, EngineError
 from neurox.providers.base import ProviderError
 from neurox.providers.cloud import CLOUD_SERVICES
 from neurox.providers.keys import KeyStoreError
@@ -38,6 +39,9 @@ _MODE_NAMES = {
     "atla": Mode.BYPASS,
 }
 _PROVIDERS = ["yerel", *CLOUD_SERVICES, "uyumlu"]
+_EXPECTED = (
+    BackendError, EngineError, KeyStoreError, LocalOnlyError, ProviderError, SettingsError, UndoError
+)  # fmt: skip
 
 HELP = """/model [sağlayıcı] [model]   modeli değiştir (yerel, openai, gemini, claude, grok, uyumlu)
 /mod [plan|normal|düzenleme|atla]   izin modu (Shift+Tab ile de geçilir)
@@ -56,6 +60,7 @@ class Chat:
         self.view = view
         self.settings = settings
         self._bypass_accepted = False
+        self._job: asyncio.Task[None] | None = None
         self._prompt: PromptSession[str] = PromptSession(
             history=InMemoryHistory(), key_bindings=self._keys(), bottom_toolbar=self._toolbar
         )
@@ -97,6 +102,19 @@ class Chat:
         ]
 
     async def run(self) -> None:
+        # asyncio'nun kendi yakalayıcısı yalnızca ilk Ctrl+C'yi iptale çevirir, ikincisi uygulamayı kapatır.
+        loop = asyncio.get_running_loop()
+        previous = signal.signal(signal.SIGINT, lambda *_: loop.call_soon_threadsafe(self._interrupt))
+        try:
+            await self._read_lines()
+        finally:
+            signal.signal(signal.SIGINT, previous)
+
+    def _interrupt(self) -> None:
+        if self._job:
+            self._job.cancel()
+
+    async def _read_lines(self) -> None:
         self.view.console.print("NeuroX hazır. Ne yapayım? (/yardım)", style="bold")
         while True:
             try:
@@ -120,12 +138,33 @@ class Chat:
         if command is None:
             self._say(f"/{name} diye bir komut yok. /yardım yaz.", "uyarı")
             return
+        await self._guard(command(rest), "Vazgeçildi.")
+
+    async def _guard(self, work: Coroutine[None, None, None], stopped: str) -> None:
+        """İşi ayrı görevde yürütür: Ctrl+C ya da bir hata uygulamayı değil yalnızca işi bitirir."""
+
+        async def job() -> None:
+            try:
+                await work
+            except (KeyboardInterrupt, EOFError):
+                # Soru sorulurken basılan Ctrl+C; görevden böyle çıkarsa olay döngüsünü de durdurur.
+                raise asyncio.CancelledError from None
+
+        self._job = asyncio.create_task(job())
         try:
-            await command(rest)
-        except (BackendError, EngineError, KeyStoreError, LocalOnlyError, ProviderError, UndoError) as error:
+            await self._job
+        except asyncio.CancelledError:
+            if (current := asyncio.current_task()) and current.cancelling():
+                self._job.cancel()
+                await asyncio.gather(self._job, return_exceptions=True)
+                raise
+            self._say(stopped, "uyarı")
+        except _EXPECTED as error:
             self._say(str(error), "hata")
-        except (KeyboardInterrupt, EOFError):
-            self._say("Vazgeçildi.")
+        except Exception as error:  # sohbet beklenmedik bir hatayla kaybolmasın
+            self._say(f"Beklenmeyen hata: {type(error).__name__}: {error}", "hata")
+        finally:
+            self._job = None
 
     def _say(self, text: str, level: str = "bilgi") -> None:
         self.view.show(Notice(text, level))  # type: ignore[arg-type]
@@ -139,7 +178,6 @@ class Chat:
             await self._offer_plan()
 
     async def _stream(self, text: str) -> str:
-        """Turu ayrı görevde yürütür ki Ctrl+C uygulamayı değil yalnızca işi durdursun."""
         reason = "durduruldu"
 
         async def consume() -> None:
@@ -149,15 +187,7 @@ class Chat:
                 if isinstance(event, TurnFinished):
                     reason = event.reason
 
-        task = asyncio.create_task(consume())
-        try:
-            await task
-        except (asyncio.CancelledError, KeyboardInterrupt, EOFError):
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-            if current := asyncio.current_task():
-                current.uncancel()
-            self._say("Durduruldu.", "uyarı")
+        await self._guard(consume(), "Durduruldu.")
         return reason
 
     async def _offer_plan(self) -> None:
@@ -211,7 +241,8 @@ class Chat:
         if mode is Mode.BYPASS and not self._bypass_accepted:
             self._say(
                 "Bu modda dosya silme ve komut çalıştırma dahil hiçbir şey sorulmaz. "
-                "Küçük modeller hata yapabilir.",
+                "Küçük modeller hata yapabilir. Reddetme kuralların geçerli kalır ama bir komut, "
+                "yasakladığın dosyaya başka bir yazımla yine de ulaşabilir.",
                 "uyarı",
             )
             if not await self.view.confirm("Açılsın mı?"):
@@ -232,17 +263,30 @@ class Chat:
         if provider_id not in _PROVIDERS:
             self._say(f"Sağlayıcılar: {', '.join(_PROVIDERS)}", "uyarı")
             return
-        provider = await self.backend.open(provider_id, model.strip())
-        if not rest:
-            models = await self.backend.list_models(provider)
-            choice = await self.view.choose(f"Model (boş: {provider.model}): ", [m.id for m in models])
-            if choice is not None and models[choice].id != provider.model:
-                await provider.close()
-                provider = await self.backend.open(provider_id, models[choice].id)
-        old = self.agent.provider
-        self.agent.set_provider(provider)
+        model = model.strip()
+        if provider_id == "yerel" and not model:
+            # Listeden önce varsayılanı açmak, kurulu değilse onu indirmeyi dayatırdı.
+            model = await self._choose_model(self.settings.local_model, list(LOCAL_MODELS))
+        provider = await self.backend.open(provider_id, model)
+        try:
+            if not rest and provider_id != "yerel":
+                chosen = await self._choose_model(
+                    provider.model, [m.id for m in await provider.list_models()]
+                )
+                if chosen != provider.model:
+                    await provider.close()
+                    provider = await self.backend.open(provider_id, chosen)
+            old = self.agent.provider
+            self.agent.set_provider(provider)
+        except BaseException:
+            await provider.close()
+            raise
         await old.close()
         self.settings.provider = provider_id  # type: ignore[assignment]
         self.settings.models[provider_id] = provider.model
         self.settings.save()
         self._say(f"Model: {provider.model}")
+
+    async def _choose_model(self, current: str, models: list[str]) -> str:
+        choice = await self.view.choose(f"Model (boş: {current}): ", models)
+        return current if choice is None else models[choice]

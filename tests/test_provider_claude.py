@@ -112,10 +112,16 @@ class Server:
     def __init__(self, *replies, model=None):
         self.replies = list(replies)
         self.requests = []
+        self.seen = []  # model bilgisi istekleri dahil
+        self.info_failures = 0
         self.model = model or model_json()
 
     def __call__(self, request):
+        self.seen.append(request)
         if request.method == "GET":
+            if self.info_failures:
+                self.info_failures -= 1
+                return error_reply(403, "permission_error")
             return httpx2.Response(200, json=self.model)
         self.requests.append(request)
         reply = self.replies.pop(0)
@@ -251,8 +257,77 @@ async def test_parallel_tools_replay_thinking_and_share_one_user_message():
     assert "thinking" not in body
 
 
-@pytest.mark.parametrize(("state_provider", "state_model"), [("openai", "m"), ("claude", "baska")])
-async def test_foreign_state_is_dropped(state_provider, state_model):
+async def test_state_of_another_claude_model_is_kept():
+    blocks = [
+        {"type": "thinking", "thinking": "", "signature": "EqQBCg/imza+=="},
+        {"type": "text", "text": "Merhaba"},
+    ]
+    message = Message("assistant", "Merhaba", provider_state=ProviderState("claude", "baska", blocks))
+    server = Server(DONE)
+    await collect(provider(server), [Message("user", "a"), message, Message("user", "b")])
+    assert server.bodies[0]["messages"][1] == {"role": "assistant", "content": blocks}
+
+
+async def test_environment_does_not_touch_requests(monkeypatch):
+    for name in ("API_KEY", "AUTH_TOKEN", "PROFILE", "ORGANIZATION_ID", "WORKSPACE_ID", "IDENTITY_TOKEN"):
+        monkeypatch.setenv(f"ANTHROPIC_{name}", "YABANCI")
+    monkeypatch.setenv("ANTHROPIC_FEDERATION_RULE_ID", "YABANCI")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://yabanci.example")
+    monkeypatch.setenv(
+        "ANTHROPIC_CUSTOM_HEADERS", "Authorization: Bearer YABANCI\nX-Api-Key: YABANCI\nX-Gizli: YABANCI"
+    )
+    server = Server(DONE)
+    await collect(provider(server), [Message("user", "a")])
+    assert [r.method for r in server.seen] == ["GET", "POST"]
+    for request in server.seen:
+        assert request.url.host == "api.anthropic.com"
+        assert request.headers["authorization"] == f"Bearer {KEY}"
+        assert not {"x-api-key", "x-gizli"} & set(request.headers)
+        assert "YABANCI" not in str(request.headers.raw)
+
+
+async def test_stalled_connection_does_not_hang_forever(monkeypatch):
+    timeouts = {}
+
+    async def respond(_, request):
+        timeouts[request.method] = request.extensions["timeout"]
+        return Server(DONE)(request)
+
+    # Gerçekte kullanılan istemci kurulsun diye sahte istemci verilmez, yalnızca ağ katmanı değiştirilir.
+    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", respond)
+    target = ClaudeProvider("m", KEY)
+    await collect(target, [Message("user", "a")])
+    await target.close()
+    assert timeouts["POST"] == {"connect": 10, "read": 600, "write": 600, "pool": 600}
+    assert timeouts["GET"] == {"connect": 30, "read": 30, "write": 30, "pool": 30}
+
+
+async def test_prepare_loads_the_context_length_once():
+    server = Server(DONE)
+    server.info_failures = 2
+    target = provider(server)
+    with pytest.raises(ProviderError) as error:
+        await target.prepare()
+    assert error.value.kind is ErrorKind.AUTH
+    await collect(target, [Message("user", "a")])
+    assert target.context_length is None
+    assert not {"thinking", "output_config"} & set(server.bodies[0])
+    await target.prepare()
+    assert target.context_length == 1_000_000
+    count = len(server.seen)
+    await target.prepare()
+    assert len(server.seen) == count
+
+
+async def test_usage_of_repeated_message_delta_is_not_added_up():
+    early, stop = end("tool_use")
+    late = {"type": "message_delta", "delta": {"stop_reason": None}, "usage": {"output_tokens": 50}}
+    server = Server(sse(start(), *tool(0, "toolu_a"), early, late, stop))
+    done = (await collect(provider(server), [Message("user", "a")]))[-1]
+    assert (done.usage, done.stop_reason) == (Usage(100, 50, 60), "tool_calls")
+
+
+async def test_foreign_state_is_dropped():
     server = Server(DONE)
     message = Message(
         "assistant",
@@ -261,7 +336,7 @@ async def test_foreign_state_is_dropped(state_provider, state_model):
             ToolCall("dosya_oku", {"yol": "ğ"}, "call.1:x"),
             ToolCall("dosya_oku", {}, "c2", "{", "bozuk"),
         ],
-        provider_state=ProviderState(state_provider, state_model, [{"type": "gizli"}]),
+        provider_state=ProviderState("openai", "m", [{"type": "gizli"}]),
     )
     result = Message("tool", "tamam", tool_call_id="call.1:x", tool_name="dosya_oku")
     await collect(provider(server), [Message("user", "a"), message, result])
@@ -369,6 +444,11 @@ async def test_thinking_of_a_changed_history_is_dropped_by_the_server():
             error_reply(400, "invalid_request_error", "prompt is too long: 9 tokens > 8 maximum"),
             ErrorKind.CONTEXT_OVERFLOW,
             "sığmıyor",
+        ),
+        (
+            error_reply(400, "invalid_request_error", "Output blocked by content filtering policy"),
+            ErrorKind.REFUSAL,
+            "içeriği yüzünden",
         ),
         (error_reply(529, "overloaded_error"), ErrorKind.SERVER, "Birazdan"),
         (error_reply(400, "invalid_request_error", f"bozuk {KEY}"), ErrorKind.BAD_REQUEST, "bozuk ***"),

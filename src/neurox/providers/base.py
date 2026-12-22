@@ -80,6 +80,7 @@ class ErrorKind(StrEnum):
     NETWORK = "network"
     CONTEXT_OVERFLOW = "context_overflow"
     BAD_REQUEST = "bad_request"
+    REFUSAL = "refusal"  # servis girdiyi içeriği yüzünden geri çevirdi
     SERVER = "server"
 
 
@@ -119,6 +120,10 @@ class Provider(ABC):
 
     async def count_tokens(self, text: str) -> int | None:
         """Metnin token sayısı; sağlayıcı ucuzca söyleyemiyorsa ``None``."""
+        return None
+
+    async def prepare(self) -> None:
+        """Bağlam boyu gibi ilk istekten önce bilinmesi gerekenleri yükler; tekrar çağrılabilir."""
         return None
 
     @property

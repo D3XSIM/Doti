@@ -1,9 +1,13 @@
-"""Windows Job Object: bir süreci bütün alt süreçleriyle birlikte öldürebilmek için."""
+"""Başlatılan işin sonunu görmek için: iş parçacığını bekleme ve süreç ağacını öldürme."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import ctypes
 import subprocess
+import threading
+from collections.abc import Callable
 from ctypes import wintypes
 from types import TracebackType
 from typing import Self
@@ -13,6 +17,28 @@ import psutil
 _CREATE_SUSPENDED = 0x4
 _KILL_ON_JOB_CLOSE = 0x2000
 _EXTENDED_LIMIT_INFORMATION = 9
+
+
+async def finish_in_thread[T](work: Callable[[threading.Event], T], note: Callable[[T], str]) -> T:
+    """``work``ü iş parçacığında çalıştırır; iptal edilirse gerçekten bitmesini bekleyip iptali iletir.
+
+    İş parçacığı dışarıdan durdurulamaz. Beklenmeseydi kullanıcıya "durduruldu" denildikten sonra
+    dosyalar değişebilirdi. ``work``, verilen olay kurulunca güvenli bir yerdeyse kendisi durur.
+    İptal geldiğinde ne olduğu ``CancelledError`` üzerindeki notta (``__notes__``) yazar.
+    """
+    stop = threading.Event()
+    # asyncio.to_thread bir görev isterdi; döngü kapanırken o da iptal edilir, iş izlenemez olurdu.
+    worker = asyncio.get_running_loop().run_in_executor(None, work, stop)
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError as cancelled:
+        stop.set()
+        while not worker.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait([worker])
+        error = worker.exception()
+        cancelled.add_note(f"İşlem tamamlanmadı: {error}" if error else note(worker.result()))
+        raise
 
 
 class _BasicLimits(ctypes.Structure):

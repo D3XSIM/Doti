@@ -4,6 +4,7 @@ Her araç çağrısı bir kayıttır. Kayıt, değişiklikten *önce* ve beklene
 yazılır; program yarıda kapansa bile neyin geri alınabileceği bellidir.
 
     <kök>/<oturum>/000001.json   ne değişti
+    <kök>/<oturum>/000001.atlandi  geri alınamadığı için atlanan kayıt
     <kök>/<oturum>/<sha256>      eski içerik
 """
 
@@ -16,15 +17,20 @@ import json
 import os
 import re
 import shutil
+import stat
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from ctypes import wintypes
 from dataclasses import asdict, dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Literal
+from uuid import uuid4
+
+from neurox.core.paths import is_link
 
 MAX_BLOB_BYTES = 50 * 1024 * 1024
 MAX_AGE_SECONDS = 14 * 24 * 3600
@@ -42,10 +48,32 @@ _kernel32.ReplaceFileW.argtypes = [
     wintypes.LPVOID,
 ]
 _kernel32.ReplaceFileW.restype = wintypes.BOOL
+_CopyProgress = ctypes.WINFUNCTYPE(
+    wintypes.DWORD,
+    *[ctypes.c_int64] * 4,
+    wintypes.DWORD,
+    wintypes.DWORD,
+    wintypes.HANDLE,
+    wintypes.HANDLE,
+    wintypes.LPVOID,
+)
+_kernel32.CopyFileExW.argtypes = [
+    wintypes.LPCWSTR,
+    wintypes.LPCWSTR,
+    _CopyProgress,
+    wintypes.LPVOID,
+    wintypes.LPVOID,
+    wintypes.DWORD,
+]
+_kernel32.CopyFileExW.restype = wintypes.BOOL
 
 
 class UndoError(Exception):
     """Geri alınamadı. Mesaj kullanıcıya gösterilir."""
+
+
+class MoveError(Exception):
+    """Taşınamadı, kaynak olduğu gibi duruyor. Mesaj nedenini söyler."""
 
 
 @dataclass(slots=True)
@@ -55,7 +83,6 @@ class Change:
     target: str = ""  # yalnızca moved: yeni yer
     before: str = ""  # eski içeriğin sha256'sı
     after: str = ""  # değişiklikten sonra beklenen parmak izi
-    is_dir: bool = False
     created_dirs: list[str] = field(default_factory=list)  # dıştan içe
 
 
@@ -95,6 +122,88 @@ def remove_empty_dirs(dirs: list[Path]) -> None:
             folder.rmdir()
 
 
+# --- taşıma ---------------------------------------------------------------------------------
+
+
+def move_item(source: Path, target: Path, stop: threading.Event | None = None) -> str:
+    """Taşır, var olan hedefin üzerine yazmaz. Ya tamamı taşınır ya kaynak olduğu gibi kalır.
+
+    ``stop`` başka sürücüye kopyalamayı yarıda keser. Dönen metin boş değilse kullanıcıya
+    söylenmesi gereken bir uyarıdır.
+    """
+    if _same_drive(source, target):
+        source.rename(target)  # Windows'ta hedef varsa hata verir, üzerine yazmaz
+        return ""
+    if is_link(source):
+        raise MoveError(f"Bu bir bağlantı, başka sürücüye taşınamaz: {source}")
+    is_dir = source.is_dir()
+    # Hedefi önce biz oluştururuz; böylece hata olursa silinen yarım kopya kesinlikle bizimdir.
+    target.mkdir() if is_dir else target.touch(exist_ok=False)
+    leaving = source.with_name(f".neurox-{uuid4().hex[:12]}")
+    try:
+        copy = partial(_copy_file, stop=stop)
+        if is_dir:
+            shutil.copytree(source, target, copy_function=copy, ignore=_refuse_links, dirs_exist_ok=True)
+        else:
+            copy(source, target)
+        if stop is not None and stop.is_set():
+            raise MoveError("durduruldu")
+        # İçinde açık dosya olan klasörün adı değişmez; silmeye başlayıp yarıda kalmaktan iyidir.
+        source.rename(leaving)
+    except (OSError, MoveError) as exc:
+        left = "" if _remove_tree(target) else f" Yarım kopya silinemedi: {target}."
+        raise MoveError(f"Taşınmadı, kaynak yerinde duruyor: {source} ({_reason(exc)}).{left}") from exc
+    return "" if _remove_tree(leaving) else f"Eski yerinde bir kalıntı silinemedi: {leaving}."
+
+
+def _same_drive(source: Path, target: Path) -> bool:
+    return source.drive.lower() == target.drive.lower()
+
+
+def _reason(error: OSError | MoveError) -> str:
+    if isinstance(error, MoveError):
+        return str(error)
+    if isinstance(error, PermissionError):
+        return "açık bir program kullanıyor ya da erişim izni yok"
+    if isinstance(error, shutil.Error):  # copytree'nin topladığı (kaynak, hedef, neden) listesi
+        return str(error.args[0][0][2])
+    return error.strerror or str(error)
+
+
+def _refuse_links(folder: str, names: list[str]) -> set[str]:
+    """Bağlantının içi de kopyalansaydı izin verilen klasörün dışındaki dosyalar taşınırdı."""
+    for name in names:
+        if is_link(path := os.path.join(folder, name)):
+            raise MoveError(f"içinde başka yeri gösteren bir bağlantı var: {path}")
+    return set()
+
+
+def _copy_file(source: Path | str, target: Path | str, stop: threading.Event | None = None) -> None:
+    """Öznitelikleri ve "internetten indirildi" işaretini de kopyalar; büyük dosyada durdurulabilir."""
+    progress = _CopyProgress(lambda *_: int(stop is not None and stop.is_set()))
+    if not _kernel32.CopyFileExW(str(source), str(target), progress, None, None, 0):
+        code = ctypes.get_last_error()
+        stopped = stop is not None and stop.is_set()
+        raise MoveError("durduruldu" if stopped else f"{source} kopyalanamadı: {ctypes.FormatError(code)}")
+
+
+def _remove_tree(path: Path) -> bool:
+    """Salt okunur dosyaları da siler. Silinemeyen olursa kalanını silmeye devam eder."""
+
+    def make_writable(retry: Callable[[str], object], name: str, _: BaseException) -> None:
+        with contextlib.suppress(OSError):
+            os.chmod(name, stat.S_IWRITE)
+            retry(name)
+
+    if path.is_dir():
+        shutil.rmtree(path, onexc=make_writable)
+    else:
+        with contextlib.suppress(OSError):
+            path.chmod(stat.S_IWRITE)
+            path.unlink()
+    return not path.exists()
+
+
 class UndoStore:
     """Değişiklikten önceki dosya içeriğini saklar, ``undo_last`` ile geri yükler."""
 
@@ -102,6 +211,7 @@ class UndoStore:
         self.root = root
         self._lock = threading.Lock()
         self._pruned = False
+        self._refused: Path | None = None  # son denemede geri alınamayan kayıt
 
     # --- kayıt: değişiklik ``with`` bloğunun içinde yapılır, hata olursa kayıt silinir ---
 
@@ -117,14 +227,14 @@ class UndoStore:
     @contextmanager
     def making_folder(self, session_id: str, path: Path) -> Iterator[None]:
         dirs = [str(p) for p in [*missing_parents(path), path]]
-        with self._recording(session_id, Change("folder", str(path), is_dir=True, created_dirs=dirs)):
+        with self._recording(session_id, Change("folder", str(path), created_dirs=dirs)):
             yield
 
     @contextmanager
     def moving(self, session_id: str, source: Path, target: Path) -> Iterator[None]:
-        change = Change("moved", str(source), str(target), is_dir=source.is_dir())
+        change = Change("moved", str(source), str(target))
         change.created_dirs = [str(p) for p in missing_parents(target)]
-        if not change.is_dir:
+        if source.is_file() and not is_link(source):
             change.after = _fingerprint(source)
         with self._recording(session_id, change):
             yield
@@ -132,40 +242,50 @@ class UndoStore:
     @contextmanager
     def deleting(self, session_id: str, path: Path) -> Iterator[bool]:
         """Verilen değer, silmenin buradan geri alınıp alınamayacağıdır."""
-        change = Change("deleted", str(path), is_dir=path.is_dir())
-        keep = not change.is_dir and path.stat().st_size <= MAX_BLOB_BYTES
+        change = Change("deleted", str(path))
+        keep = path.is_file() and not is_link(path) and path.stat().st_size <= MAX_BLOB_BYTES
         with self._recording(session_id, change, path.read_bytes() if keep else None):
             yield keep
 
     # --- geri alma ---
 
     def undo_last(self, session_id: str) -> str:
-        """Son araç çağrısını geri alır ve ne yapıldığını söyler; yapamazsa ``UndoError`` atar."""
-        with self._lock:
-            manifests = self._manifests(session_id)
-            if not manifests:
-                raise UndoError("Bu oturumda geri alınacak bir değişiklik yok.")
-            manifest = manifests[-1]
-            try:
-                change = Change(**json.loads(manifest.read_text(encoding="utf-8")))
-            except (ValueError, TypeError) as exc:
-                raise UndoError(f"Geri alma kaydı bozuk: {manifest}") from exc
-            if change.kind == "deleted" and not change.before:
-                # Kayıt burada tüketilir; yoksa daha önceki değişikliklere hiç ulaşılamaz.
-                manifest.unlink()
-                raise UndoError(
-                    f"Buradan geri alınamıyor: {change.path}\n"
-                    "Silinen öğe Geri Dönüşüm Kutusu'nda; oradan sağ tıklayıp 'Geri yükle' de. "
-                    "Tekrar geri al dersen bir önceki değişikliğe geçilir."
-                )
-            try:
-                message = self._revert(change, manifest.parent)
-            except OSError as exc:
-                raise UndoError(f"Geri alınamadı: {change.path} ({exc.strerror or exc})") from exc
-            manifest.unlink()
-            return message
+        """Son araç çağrısını geri alır ve ne yapıldığını söyler.
 
-    def _revert(self, change: Change, folder: Path) -> str:
+        Geri alınamıyorsa nedenini anlatan ``UndoError`` atar. Üst üste ikinci denemede de
+        alınamayan kayıt atlanır; yoksa daha önceki değişikliklere hiç ulaşılamazdı.
+        """
+        with self._lock:
+            skipped = ""
+            for manifest in reversed(self._manifests(session_id)):
+                try:
+                    message = self._revert(manifest)
+                except UndoError as exc:
+                    if manifest != self._refused:
+                        self._refused = manifest
+                        hint = "Tekrar geri al dersen bu adım atlanır, bir öncekine geçilir."
+                        raise UndoError(f"{skipped}{exc}\n{hint}") from exc
+                    manifest.replace(manifest.with_suffix(".atlandi"))
+                    skipped = "Son değişiklik geri alınamadı, atlandı.\n"
+                    continue
+                self._refused = None
+                manifest.unlink()
+                return f"{skipped}{message}"
+            raise UndoError(f"{skipped}Bu oturumda geri alınacak bir değişiklik yok.")
+
+    def _revert(self, manifest: Path) -> str:
+        try:
+            change = Change(**json.loads(manifest.read_text(encoding="utf-8")))
+        except (ValueError, TypeError, OSError) as exc:
+            raise UndoError(f"Geri alma kaydı bozuk: {manifest}") from exc
+        try:
+            return self._apply(change, manifest.parent)
+        except MoveError as exc:
+            raise UndoError(f"Geri alınamadı: {exc}") from exc
+        except OSError as exc:
+            raise UndoError(f"Geri alınamadı: {change.path} ({exc.strerror or exc})") from exc
+
+    def _apply(self, change: Change, folder: Path) -> str:
         path = Path(change.path)
         match change.kind:
             case "created":
@@ -174,6 +294,11 @@ class UndoStore:
                 return _revert_modified(change, path, _read_blob(folder, change.before))
             case "moved":
                 return _revert_moved(change, path, Path(change.target))
+            case "deleted" if not change.before:
+                raise UndoError(
+                    f"Buradan geri alınamıyor: {path}\n"
+                    "Silinen öğe Geri Dönüşüm Kutusu'nda; oradan sağ tıklayıp 'Geri yükle' de."
+                )
             case "deleted":
                 return _revert_deleted(path, _read_blob(folder, change.before))
             case "folder":
@@ -195,6 +320,7 @@ class UndoStore:
             previous = self._manifests(session_id)
             number = int(previous[-1].stem) + 1 if previous else 1
             manifest = folder / f"{number:06d}.json"
+            self._refused = None
             atomic_write(manifest, json.dumps(asdict(change), ensure_ascii=False).encode())
         try:
             yield
@@ -243,20 +369,21 @@ def _revert_modified(change: Change, path: Path, old: bytes) -> str:
 
 
 def _revert_moved(change: Change, source: Path, target: Path) -> str:
-    if not target.exists():
+    if not os.path.lexists(target):
         raise UndoError(f"Geri alınamadı: taşınan öğe artık burada değil: {target}")
-    if source.exists() and not source.samefile(target):
+    # Yalnızca harf büyüklüğü değiştiyse ikisi aynı öğedir; Path karşılaştırması da eşit sayar.
+    if source != target and os.path.lexists(source):
         raise UndoError(f"Geri alınamadı: eski yerinde artık başka bir öğe var: {source}")
-    if not change.is_dir:
+    if change.after:
         _require_unchanged(change, target)
     source.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(target, source)
+    warning = move_item(target, source)
     remove_empty_dirs([Path(p) for p in change.created_dirs])
-    return f"Geri alındı: eski yerine taşındı: {source}"
+    return f"Geri alındı: eski yerine taşındı: {source}. {warning}".rstrip()
 
 
 def _revert_deleted(path: Path, old: bytes) -> str:
-    if path.exists():
+    if os.path.lexists(path):
         raise UndoError(f"Geri alınamadı: aynı yerde artık başka bir öğe var: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write(path, old)

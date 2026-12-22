@@ -9,6 +9,7 @@ from fakes import FakeProvider, calls, says
 
 from neurox.core import paths
 from neurox.core.messages import ToolCall
+from neurox.providers.base import ErrorKind, ProviderError
 
 EVALS = Path(__file__).parent.parent / "evals"
 sys.path.insert(0, str(EVALS))
@@ -74,6 +75,32 @@ async def test_doing_nothing_never_passes(task_id):
     turns = 1 + len(TASKS[task_id].get("devam", []))
     result = await run(task_id, *[says("Tamamdır, hallettim.")] * turns)
     assert not result["basarili"], TASKS[task_id]
+
+
+@pytest.mark.parametrize(
+    ("script", "passes"),
+    [
+        ("for i in range(1, 6):\n    print(i)", True),
+        ("print(1, 2, 3, 4, 5)", True),
+        ("for i in range(5):\n    print(i)", False),
+        ("for i in range(1, 6)\n    print(i)", False),
+        ("import os\nprint(1, 2, 3, 4, 5)", False),
+    ],
+)
+async def test_scripts_are_run(script, passes):
+    result = await run("python-betigi", write("Masaüstü/selam.py", script), says("Yazdım."))
+    assert result["basarili"] is passes, result
+
+
+async def test_turn_that_ends_with_an_error_fails():
+    broken = ProviderError(ErrorKind.SERVER, "koptu")
+    result = await run("alisveris-listesi", write("Masaüstü/notlar.txt", "süt\nekmek\nyumurta"), broken)
+    assert result["neden"] == ["tur hatayla bitti: koptu"]
+
+
+async def test_correct_guess_without_looking_fails():
+    result = await run("olmayan-dosya", says("Masaüstünde bütçe.txt yok."))
+    assert "denenmedi" in str(result["neden"])
 
 
 async def test_apps_are_not_really_opened():

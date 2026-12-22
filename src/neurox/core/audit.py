@@ -20,7 +20,7 @@ def record(tool: str, actions: Sequence[Action], outcome: str) -> None:
     }
     try:
         logs_dir().mkdir(parents=True, exist_ok=True)
-        with (logs_dir() / "islemler.jsonl").open("a", encoding="utf-8") as file:
+        with (logs_dir() / "islemler.jsonl").open("a", encoding="utf-8", errors="backslashreplace") as file:
             file.write(json.dumps(entry, ensure_ascii=False) + "\n")
     except OSError:
         pass

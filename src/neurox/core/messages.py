@@ -9,6 +9,17 @@ from typing import Any, Literal
 Role = Literal["system", "user", "assistant", "tool"]
 
 
+def scrub(value: Any) -> Any:
+    """Eşi olmayan vekil karakterleri (``\\ud800``) atar; UTF-8'e çevrilemedikleri için isteği düşürürler."""
+    if isinstance(value, str):
+        return value.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    if isinstance(value, dict):
+        return {scrub(k): scrub(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [scrub(v) for v in value]
+    return value
+
+
 def new_call_id() -> str:
     return f"call_{uuid.uuid4().hex[:16]}"
 
@@ -38,7 +49,7 @@ class ToolCall:
 class ProviderState:
     """Sağlayıcının aynen geri istediği parçalar (düşünme imzası, reasoning öğesi...).
 
-    Yalnızca aynı ``provider`` ve ``model`` ile geri gönderilir; model değişince yok sayılır.
+    Yalnızca aynı ``provider``'a geri gönderilir. Model değişince ne olacağına sağlayıcı karar verir.
     """
 
     provider: str

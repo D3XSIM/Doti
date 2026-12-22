@@ -38,6 +38,15 @@ def test_describe_shows_whole_command(ctx: ToolContext) -> None:
             TOOL.describe(bad, ctx)
 
 
+async def test_unreadable_folder_is_not_revealed_before_the_decision(ctx: ToolContext) -> None:
+    ctx.may_read = lambda _: False
+    args = CommandArgs(komut="Get-Date", klasor="yok")
+    (action,) = TOOL.describe(args, ctx)
+    assert action.cwd == ctx.cwd / "yok"
+    with pytest.raises(ToolError, match="Çalışma klasörü yok"):
+        await TOOL.run(args, ctx)
+
+
 async def test_turkish_text_survives_both_ways(ctx: ToolContext) -> None:
     folder = ctx.cwd / "Işık Ğ"
     folder.mkdir()
@@ -135,8 +144,9 @@ async def test_cancel_kills_whole_tree(ctx: ToolContext) -> None:
         await asyncio.sleep(0.1)
     await asyncio.sleep(0.2)
     task.cancel()
-    with pytest.raises(asyncio.CancelledError):
+    with pytest.raises(asyncio.CancelledError) as cancelled:
         await task
+    assert "durduruldu" in cancelled.value.__notes__[0]
     assert_all_dead(tree_pids(ctx))
 
 

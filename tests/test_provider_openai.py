@@ -110,9 +110,15 @@ class Server:
     def __init__(self, *replies):
         self.replies = list(replies)
         self.requests = []
+        self.seen = []  # model bilgisi istekleri dahil
+        self.info_failures = 0
 
     def __call__(self, request):
+        self.seen.append(request)
         if request.url.path.startswith("/v1/models/"):
+            if self.info_failures:
+                self.info_failures -= 1
+                return error_reply(403)
             return httpx2.Response(
                 200,
                 json={"id": "m", "object": "model", "created": 1, "owned_by": "x", "context_length": 256000},
@@ -247,8 +253,10 @@ async def test_parallel_tools_replay_state_and_return_images():
     assert server.bodies[1]["reasoning"] == {"effort": "low", "summary": "auto"}
 
 
-@pytest.mark.parametrize(("state_provider", "state_model"), [("claude", "m"), ("openai", "baska")])
-async def test_foreign_state_is_dropped(state_provider, state_model):
+@pytest.mark.parametrize(
+    ("provider_id", "state_provider", "state_model"), [("openai", "claude", "m"), ("grok", "grok", "baska")]
+)
+async def test_foreign_state_is_dropped(provider_id, state_provider, state_model):
     server = Server(DONE)
     message = Message(
         "assistant",
@@ -259,7 +267,7 @@ async def test_foreign_state_is_dropped(state_provider, state_model):
         ],
         provider_state=ProviderState(state_provider, state_model, [{"type": "gizli"}]),
     )
-    await collect(provider(server), [message])
+    await collect(provider(server, provider_id), [message])
     assert server.bodies[0]["input"] == [
         {"role": "assistant", "content": "Bakıyorum"},
         {"type": "function_call", "call_id": "toolu_1", "name": "dosya_oku", "arguments": '{"yol": "ğ"}'},
@@ -272,15 +280,84 @@ async def test_foreign_state_is_dropped(state_provider, state_model):
     ]
 
 
+async def test_state_of_another_openai_model_is_sent_until_rejected():
+    state = ProviderState("openai", "baska", [REASONING, message_item("Merhaba")])
+    history = [Message("assistant", "Merhaba", provider_state=state), Message("user", "a")]
+    server = Server(DONE, error_reply(400, None, "bu öğe olmaz"), DONE, DONE)
+    target = provider(server)
+    for _ in range(3):
+        await collect(target, history)
+    raw, plain = state.payload, [{"role": "assistant", "content": "Merhaba"}]
+    assert [body["input"][:-1] for body in server.bodies] == [raw, raw, plain, plain]
+
+
+@pytest.mark.parametrize("provider_id", ["openai", "grok"])
+async def test_environment_does_not_touch_requests(monkeypatch, provider_id):
+    for name in ("API_KEY", "ADMIN_KEY", "ORG_ID", "PROJECT_ID", "WEBHOOK_SECRET"):
+        monkeypatch.setenv(f"OPENAI_{name}", "YABANCI")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://yabanci.example/v1")
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "Authorization: Bearer YABANCI\nX-Gizli: YABANCI")
+    server = Server(DONE, httpx2.Response(200, json={"object": "list", "data": []}))
+    target = provider(server, provider_id)
+    await target.prepare()
+    await collect(target, [Message("user", "a")])
+    await target.list_models()
+    host = {"openai": "api.openai.com", "grok": "api.grok.com"}[provider_id]
+    assert len(server.seen) == (3 if provider_id == "grok" else 2)
+    for request in server.seen:
+        assert request.url.host == host
+        assert request.headers["authorization"] == f"Bearer {KEY}"
+        assert not {"x-gizli", "openai-organization", "openai-project"} & set(request.headers)
+        assert "YABANCI" not in str(request.headers.raw)
+
+
+async def test_stalled_connection_does_not_hang_forever(monkeypatch):
+    timeouts = {}
+
+    async def respond(_, request):
+        timeouts[request.method] = request.extensions["timeout"]
+        return Server(DONE)(request)
+
+    # Gerçekte kullanılan istemci kurulsun diye sahte istemci verilmez, yalnızca ağ katmanı değiştirilir.
+    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", respond)
+    target = ResponsesProvider("grok", "m", KEY)
+    await target.prepare()
+    await collect(target, [Message("user", "a")])
+    await target.close()
+    assert timeouts["POST"] == {"connect": 10, "read": 600, "write": 600, "pool": 600}
+    assert timeouts["GET"] == {"connect": 30, "read": 30, "write": 30, "pool": 30}
+
+
+async def test_prepare_loads_the_context_length_once():
+    server = Server(DONE)
+    server.info_failures = 1
+    target = provider(server, "grok")
+    with pytest.raises(ProviderError) as error:
+        await target.prepare()
+    assert error.value.kind is ErrorKind.AUTH
+    await collect(target, [Message("user", "a")])
+    assert target.context_length is None
+    await target.prepare()
+    assert target.context_length == 256000
+    count = len(server.seen)
+    await target.prepare()
+    assert len(server.seen) == count
+
+
+async def test_openai_does_not_report_a_context_length():
+    server = Server()
+    target = provider(server)
+    await target.prepare()
+    assert (target.context_length, server.seen) == (None, [])
+
+
 async def test_grok_differences():
     item = call_item("call_a", '{"yol": "a"}')
     whole = {"type": "response.output_item.done", "output_index": 0, "item": item}
     server = Server(sse(whole, {"type": "response.completed", "response": response()}), DONE)
     target = provider(server, "grok")
-    assert target.context_length is None
     events = await collect(target, [Message("user", "Bak")], [TOOL], GenOptions(temperature=0.2))
     assert events[0] == ToolCallStarted("dosya_oku")
-    assert target.context_length == 256000
 
     results = [
         events[-1].message,
@@ -364,6 +441,33 @@ async def test_http_errors(reply, kind, part):
     error = await failure(provider(Server(reply)))
     assert error.kind is kind
     assert part in error.message
+
+
+def failed_event(code):
+    failed = response("failed", error={"code": code, "message": "x"})
+    return sse({"type": "response.failed", "response": failed})
+
+
+FLAGGED = "Invalid prompt: your prompt was flagged as potentially violating our usage policy."
+
+
+@pytest.mark.parametrize(
+    ("reply", "kind"),
+    [
+        (error_reply(400, "invalid_prompt", FLAGGED), ErrorKind.REFUSAL),
+        (error_reply(403, "misalignment_policy_violation"), ErrorKind.REFUSAL),
+        (failed_event("cyber_policy"), ErrorKind.REFUSAL),
+        (failed_event("bio_policy"), ErrorKind.REFUSAL),
+        (failed_event("invalid_prompt"), ErrorKind.BAD_REQUEST),
+    ],
+)
+async def test_input_rejected_for_its_content(reply, kind):
+    server = Server(reply)
+    state = ProviderState("openai", "baska", [REASONING])
+    with pytest.raises(ProviderError) as error:
+        await collect(provider(server), [Message("assistant", "a", provider_state=state)])
+    assert error.value.kind is kind
+    assert len(server.requests) == 1
 
 
 async def test_retries_at_most_twice_before_streaming():

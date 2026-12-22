@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import re
+import unicodedata
 from collections.abc import Awaitable, Callable
 
 from rich.console import Console
-from rich.markup import escape
 from rich.panel import Panel
 from rich.syntax import Syntax
+from rich.text import Text
 
 from neurox.core.events import (
     AgentEvent,
@@ -45,6 +46,19 @@ def clean(text: str) -> str:
     return _BIDI.sub("", _CONTROL.sub("", text.replace("\r\n", "\n")))
 
 
+def visible(text: str) -> str:
+    """Onay penceresi için: hiçbir karakter silinmez, görünmeyenler ``\\x1b`` gibi yazılır.
+
+    ``clean`` burada kullanılamaz; sildiği parça yine de çalışırdı.
+    """
+    lines = text.replace("\r\n", "\n").replace("\r", "␍\n")
+    return "".join(
+        c if c in "\n\t" or unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co", "Zl", "Zp")
+        else c.encode("unicode_escape", "surrogatepass").decode("ascii")
+        for c in lines
+    )  # fmt: skip
+
+
 class View:
     def __init__(self, console: Console, ask: Ask, show_thinking: bool = False) -> None:
         self.console = console
@@ -56,14 +70,16 @@ class View:
     # --- olaylar ----------------------------------------------------------------------------
 
     def _write(self, text: str, style: str = "") -> None:
-        self.console.print(text, style=style, end="", markup=False, highlight=False, soft_wrap=True)
+        self.console.print(
+            text, style=style, end="", markup=False, highlight=False, emoji=False, soft_wrap=True
+        )
         self._mid_line = not text.endswith("\n")
 
     def _line(self, text: str, style: str = "") -> None:
         if self._mid_line:
             self.console.print()
             self._mid_line = False
-        self.console.print(text, style=style, markup=False, highlight=False)
+        self.console.print(text, style=style, markup=False, highlight=False, emoji=False)
 
     def show(self, event: AgentEvent) -> None:
         match event:
@@ -106,7 +122,7 @@ class View:
         options = "[1] Bir kez izin ver"
         choices = {"1": Answer.ONCE, "e": Answer.ONCE}
         if request.rules:
-            names = ", ".join(clean(str(r)) for r in request.rules)
+            names = ", ".join(visible(str(r)) for r in request.rules)
             options += f"\n[2] Bu oturumda hep  ({names})\n[3] Her zaman  ({names})"
             choices |= {"2": Answer.SESSION, "3": Answer.ALWAYS}
         self._line(f"{options}\n[4] Reddet  (nedenini de yazabilirsin)")
@@ -127,14 +143,16 @@ class View:
         for summary in dict.fromkeys(a.summary for a in request.actions):
             actions = [a for a in request.actions if a.summary == summary]
             title = "İzin gerekiyor: " + ", ".join(dict.fromkeys(a.kind.value for a in actions))
-            targets = "\n".join(dict.fromkeys(escape(clean(a.target)) for a in actions))
-            body = f"{escape(clean(summary))}\n[dim]{targets}[/dim]"
+            targets = "\n".join(dict.fromkeys(visible(a.target) for a in actions))
+            body = Text.assemble(visible(summary), "\n", (targets, "dim"))
+            if folder := next((a.cwd for a in actions if a.kind is ActionKind.COMMAND and a.cwd), None):
+                body.append(f"\nKlasör: {visible(str(folder))}", "dim")
             self.console.print(Panel(body, title=title, border_style="yellow", title_align="left"))
             for action in actions:
                 if action.detail and action.kind is not ActionKind.COMMAND:
                     lexer = "diff" if action.detail.startswith(("---", "@@")) else "text"
                     self.console.print(
-                        Syntax(clean(action.detail), lexer, word_wrap=True, background_color="default")
+                        Syntax(visible(action.detail), lexer, word_wrap=True, background_color="default")
                     )
         if request.reason:
             self._line(clean(request.reason), "yellow")

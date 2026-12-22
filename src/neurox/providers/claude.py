@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import AsyncIterator, Sequence
-from dataclasses import dataclass, field
+from contextlib import suppress
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from neurox.core.messages import Image, Message, ProviderState, ToolCall, Usage
@@ -16,6 +17,7 @@ from neurox.providers.base import (
     Completed,
     GenOptions,
     ModelInfo,
+    ProviderError,
     StopReason,
     StreamEvent,
     TextDelta,
@@ -25,6 +27,7 @@ from neurox.providers.base import (
 )
 from neurox.providers.cloud import (
     CONNECTION,
+    INFO_TIMEOUT,
     SDK_RETRIES,
     CloudProvider,
     Failure,
@@ -34,6 +37,7 @@ from neurox.providers.cloud import (
     parse_arguments,
     sent_arguments,
     split_system,
+    stream_timeout,
 )
 
 _MAX_PAUSES = 5
@@ -55,9 +59,9 @@ _DISCARD_CALLS = ("refusal", "schema_enforcement_failed")
 
 @dataclass(frozen=True, slots=True)
 class _Limits:
-    max_output: int | None
-    adaptive: bool
-    low_effort: bool
+    max_output: int | None = None
+    adaptive: bool = False
+    low_effort: bool = False
 
 
 @dataclass(slots=True)
@@ -67,21 +71,27 @@ class _Answer:
     offset: int = 0  # duraklayıp süren cevapta yeni blokların başladığı yer
     stop: str = ""
     finished: bool = False
-    usage: Usage = field(default_factory=Usage)
+    current: Usage = field(default_factory=Usage)  # süren isteğin sayımı
+    usage: Usage = field(default_factory=Usage)  # biten isteklerin toplamı
 
 
 class ClaudeProvider(CloudProvider):
+    # Yeni modelin okuyamadığı düşünme bloklarını API hatasız ve ücretsiz atar.
+    # https://platform.claude.com/docs/en/build-with-claude/preserved-thinking#switch-models-and-back
+    _shares_state = True
+
     def __init__(self, model: str, api_key: str, *, http_client: Any = None) -> None:
         super().__init__("claude", model, api_key, http_client)
         self._client: Any = None
-        self._limits: _Limits | None = None
+        self._limits = _Limits()  # bilinmezken modele bağlı hiçbir alan gönderilmez
         self._drop_unbound = False
 
     async def stream(
         self, messages: Sequence[Message], tools: Sequence[ToolSpec], options: GenOptions
     ) -> AsyncIterator[StreamEvent]:
-        limits = await self._load_limits()
-        body = self._body(messages, tools, options, limits)
+        with suppress(ProviderError):  # gerçek bir sorun varsa asıl istek de aynı hatayı verir
+            await self.prepare()
+        body = self._body(messages, tools, options)
         answer = _Answer()
         with self._translated():
             request = body
@@ -103,7 +113,7 @@ class ClaudeProvider(CloudProvider):
     async def list_models(self) -> list[ModelInfo]:
         client = await self._connect()
         with self._translated():
-            return [_model_info(m) async for m in client.models.list(limit=100)]
+            return [_model_info(m) async for m in client.models.list(limit=100, timeout=INFO_TIMEOUT)]
 
     async def close(self) -> None:
         if self._client is not None:
@@ -118,24 +128,24 @@ class ClaudeProvider(CloudProvider):
                 api_key=self._key,
                 base_url="https://api.anthropic.com",  # ortam değişkeni anahtarı başka adrese yollatmasın
                 max_retries=SDK_RETRIES,
+                timeout=stream_timeout(),
                 http_client=self._http_client,
             )
+            # ANTHROPIC_CUSTOM_HEADERS içindeki bir Authorization kullanıcının anahtarını ezmesin.
+            self._client._custom_headers = {}
         return self._client
 
-    async def _load_limits(self) -> _Limits:
+    async def _load_info(self) -> None:
         """Hangi alanların gönderilebileceği modele bağlı; Models API ücretsiz söylüyor."""
-        if self._limits is None:
-            client = await self._connect()
-            with self._translated():
-                model = await client.models.retrieve(self.model)
-            abilities = model.capabilities
-            self._context_length = model.max_input_tokens or None
-            self._limits = _Limits(
-                model.max_tokens or None,
-                bool(abilities and abilities.thinking.types.adaptive.supported),
-                bool(abilities and abilities.effort.low.supported),
-            )
-        return self._limits
+        client = await self._connect()
+        model = await client.models.retrieve(self.model, timeout=INFO_TIMEOUT)
+        abilities = model.capabilities
+        self._context_length = model.max_input_tokens or None
+        self._limits = _Limits(
+            model.max_tokens or None,
+            bool(abilities and abilities.thinking.types.adaptive.supported),
+            bool(abilities and abilities.effort.low.supported),
+        )
 
     async def _open(self, body: dict[str, Any]) -> Any:
         import anthropic
@@ -155,12 +165,9 @@ class ClaudeProvider(CloudProvider):
             return await self._open(body)
 
     def _body(
-        self,
-        messages: Sequence[Message],
-        tools: Sequence[ToolSpec],
-        options: GenOptions,
-        limits: _Limits,
+        self, messages: Sequence[Message], tools: Sequence[ToolSpec], options: GenOptions
     ) -> dict[str, Any]:
+        limits = self._limits
         system, conversation = split_system(messages)
         body: dict[str, Any] = {
             "model": self.model,
@@ -281,7 +288,7 @@ def _safe_id(call_id: str) -> str:
 def _handle(event: Any, answer: _Answer) -> list[StreamEvent]:
     match event.type:
         case "message_start":
-            answer.usage += _input_usage(event.message.usage)
+            answer.current = _input_usage(event.message.usage)
         case "content_block_start":
             answer.blocks.append(event.content_block.to_dict())
             if event.content_block.type == "tool_use":
@@ -290,9 +297,11 @@ def _handle(event: Any, answer: _Answer) -> list[StreamEvent]:
         case "content_block_delta":
             return _extend(event.delta, answer.offset + event.index, answer)
         case "message_delta":
-            answer.stop = event.delta.stop_reason or ""
-            answer.usage += Usage(output_tokens=event.usage.output_tokens or 0)
+            # Birden çok gelebilir; sayım o ana kadarki toplamdır, üstüne yazılır.
+            answer.stop = event.delta.stop_reason or answer.stop
+            answer.current = replace(answer.current, output_tokens=event.usage.output_tokens)
         case "message_stop":
+            answer.usage += answer.current
             answer.finished = True
     return []
 

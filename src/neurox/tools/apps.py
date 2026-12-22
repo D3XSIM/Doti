@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import ctypes
 import difflib
@@ -10,6 +9,8 @@ import json
 import os
 import re
 import subprocess
+import sys
+import tempfile
 import threading
 import time
 import winreg
@@ -22,21 +23,31 @@ from urllib.parse import urlsplit
 import psutil
 from pydantic import BaseModel, Field
 
-from neurox.core.paths import alias_folder, fold, known_folder, resolve_path
+from neurox.core.paths import alias_folder, fold, known_folder, resolve_existing
+from neurox.tools._job import finish_in_thread
 from neurox.tools.base import Action, ActionKind, Tool, ToolContext, ToolError, ToolResult
 from neurox.tools.shell import child_environment
 
 CACHE_SECONDS = 300
 WINDOW_WAIT_SECONDS = 5.0
+LAUNCH_WAIT_SECONDS = 30.0
 MAX_CANDIDATES = 8
 TYPO_RATIO = 0.8
 
-# Açılınca kod çalıştırabilen ya da sistem ayarı değiştirebilen biçimler.
-_EXECUTABLE_SUFFIXES = frozenset(
-    ".exe .com .scr .pif .bat .cmd .ps1 .psm1 .psd1 .vbs .vbe .js .jse .wsf .wsh .hta .msi .msp .msix "  # noqa: SIM905
-    ".msixbundle .appx .appxbundle .appinstaller .application .appref-ms .msc .cpl .reg .inf .lnk .url "
-    ".website .scf .jar .py .pyw .pyz .rb .pl .sh .chm .gadget .settingcontent-ms .library-ms .search-ms "
-    ".searchconnector-ms .rdp .xll .wll .diagcab .iso .img .vhd .vhdx".split()
+# Açılınca kod çalıştırmayan biçimler. Çalıştıranları saymak yetmiyor: hangi uzantının neyle
+# açılacağını kurulu programlar belirler. Makro taşıyabilen .doc ve .xls ile betik taşıyabilen
+# .html, .svg ve .xml bu yüzden burada yok.
+_DOCUMENT_SUFFIXES = frozenset(
+    ".txt .md .log .csv .tsv .json .srt .rtf .pdf .epub .docx .xlsx .pptx .odt .ods .odp "  # noqa: SIM905
+    ".png .jpg .jpeg .jfif .gif .webp .bmp .ico .tif .tiff .heic .avif "
+    ".mp3 .wav .flac .ogg .opus .m4a .aac .wma .mp4 .m4v .mkv .avi .mov .webm .wmv .mpg .mpeg "
+    ".zip .7z .rar".split()
+)
+# Ayrı süreç: os.startfile, açılan programa çağıranın ortamını (API anahtarları dahil) verir.
+_LAUNCHER = (
+    "import os, sys\n"
+    "try: os.startfile(sys.argv[1], cwd=sys.argv[2])\n"
+    "except OSError as error: sys.exit(error.strerror or str(error))"
 )
 _SCHEME = re.compile(r"([A-Za-z][A-Za-z0-9+.-]+):")
 _BARE_DOMAIN = re.compile(
@@ -77,6 +88,7 @@ class _Target:
     kind: ActionKind
     label: str
     launch: str
+    path: Path | None = None  # hedef diskteki bir öğeyse
 
 
 class OpenArgs(BaseModel):
@@ -91,25 +103,34 @@ class OpenTool(Tool[OpenArgs]):
     args_model = OpenArgs
 
     def describe(self, args: OpenArgs, ctx: ToolContext) -> list[Action]:
-        target = _find_target(args.hedef, ctx.cwd)
-        if target.kind is ActionKind.COMMAND:
-            summary, cwd = f"Program ya da betik çalıştır: {target.label}", Path(target.launch).parent
+        target = _find_target(args.hedef, ctx)
+        if target.path and ctx.may_read(target.path):  # yoksa hata, yasak dosyanın varlığını söylerdi
+            _require_exists(target.path)
+        if target.kind is ActionKind.COMMAND and target.path:
+            summary, cwd = f"Aç (açılınca kod çalıştırabilir): {target.label}", target.path.parent
         else:
             summary, cwd = f"Aç: {target.label}", None
         return [Action(target.kind, target.label, summary, target.launch, cwd=cwd)]
 
     async def run(self, args: OpenArgs, ctx: ToolContext) -> ToolResult:
-        return ToolResult(await asyncio.to_thread(self._open, args.hedef, ctx.cwd))
+        text = await finish_in_thread(
+            lambda stop: self._open(args.hedef, ctx, stop), lambda text: f"İptal geldiğinde açılmıştı. {text}"
+        )
+        return ToolResult(text)
 
-    def _open(self, text: str, cwd: Path) -> str:
-        target = _find_target(text, cwd)
+    def _open(self, text: str, ctx: ToolContext, stop: threading.Event) -> str:
+        target = _find_target(text, ctx)
+        if target.path:
+            _require_exists(target.path)
+        if stop.is_set():
+            raise ToolError("durduruldu, hiçbir şey açılmadı")
         before = visible_windows()
         front = foreground_window()
         try:
             launch(target.launch)
         except OSError as exc:
             raise ToolError(f"Açılamadı: {target.label} ({exc.strerror or exc})") from exc
-        window = _wait_for_window(before, front)
+        window = _wait_for_window(before, front, stop)
         if window is None:
             return (
                 f"Açma isteği Windows'a iletildi: {target.label}. Yeni bir pencere görülmedi; "
@@ -121,7 +142,8 @@ class OpenTool(Tool[OpenArgs]):
 # --- hedefi bulma ---------------------------------------------------------------------------
 
 
-def _find_target(text: str, cwd: Path) -> _Target:
+def _find_target(text: str, ctx: ToolContext) -> _Target:
+    """Ne açılacağı. Yolu yazılan dosyanın var olup olmadığına bakmaz."""
     wanted = text.strip().strip("\"'“”").strip()
     if not wanted:
         raise ToolError("hedef boş olamaz. Örnek: hesap makinesi")
@@ -136,7 +158,7 @@ def _find_target(text: str, cwd: Path) -> _Target:
         return _Target(ActionKind.APP, app.name, app.launch)
     if not re.match(r"[A-Za-z]:", wanted) and (scheme := _SCHEME.match(wanted)):
         return _url_target(wanted, scheme[1].lower())
-    if (path := _existing_path(wanted, cwd)) is not None:
+    if (path := _named_path(wanted, ctx)) is not None:
         return _path_target(path)
     if _BARE_DOMAIN.fullmatch(wanted):
         return _url_target(f"https://{wanted}", "https")
@@ -168,28 +190,27 @@ def _url_target(url: str, scheme: str) -> _Target:
     return _Target(ActionKind.APP, url, url)
 
 
-def _existing_path(text: str, cwd: Path) -> Path | None:
-    """Metin yol gibi yazıldıysa var olmak zorunda; yalın bir adsa dosya yoksa uygulama aranır."""
+def _require_exists(path: Path) -> None:
+    if not path.exists():
+        raise ToolError(f"Bulunamadı: {path}. Yerini bilmiyorsan dosya_ara kullan.")
+
+
+def _named_path(text: str, ctx: ToolContext) -> Path | None:
+    """Yol gibi yazılan metin dosyadır; yalın bir ad, ancak öyle bir dosya varsa ve okunabiliyorsa."""
     first = re.split(r"[\\/]", text)[0]
     explicit = first != text or re.match(r"[A-Za-z]:", text) or alias_folder(text) is not None
     if explicit:
-        path = resolve_path(text, cwd)
-        if not path.exists():
-            raise ToolError(f"Bulunamadı: {path}. Yerini bilmiyorsan dosya_ara kullan.")
-        return path
+        return resolve_existing(text, ctx.cwd, ctx.may_read)
     with contextlib.suppress(ToolError):
-        path = resolve_path(text, cwd)
-        if path.is_file() or (path.is_dir() and not Path(text).suffix):
+        path = resolve_existing(text, ctx.cwd, ctx.may_read)
+        if ctx.may_read(path) and (path.is_file() or (path.is_dir() and not Path(text).suffix)):
             return path
     return None
 
 
 def _path_target(path: Path) -> _Target:
-    if path.is_dir():
-        return _Target(ActionKind.APP, str(path), str(path))
-    runnable = _EXECUTABLE_SUFFIXES | set(os.environ.get("PATHEXT", "").lower().split(";"))
-    kind = ActionKind.COMMAND if path.suffix.lower() in runnable else ActionKind.APP
-    return _Target(kind, str(path), str(path))
+    harmless = path.is_dir() or path.suffix.lower() in _DOCUMENT_SUFFIXES
+    return _Target(ActionKind.APP if harmless else ActionKind.COMMAND, str(path), str(path), path)
 
 
 def find_app(query: str, apps: Iterable[App]) -> App:
@@ -211,7 +232,10 @@ def find_app(query: str, apps: Iterable[App]) -> App:
     if len(certain) == 1:
         return names[certain[0]]
     hint = f" Benzerleri: {_candidates(near)}." if near else ""
-    raise ToolError(f"Bu adda kurulu bir uygulama bulunamadı: {query}.{hint}")
+    raise ToolError(
+        f"Bu adda kurulu bir uygulama bulunamadı: {query}.{hint} "
+        r"Bir dosyayı açmak istiyorsan yolunu yaz, ör. .\rapor.pdf."
+    )
 
 
 def _all_words_start(words: list[str], name: str) -> bool:
@@ -305,8 +329,24 @@ _user32.GetForegroundWindow.restype = wintypes.HWND
 
 
 def launch(target: str) -> None:
+    """Windows'un "aç" işlemi. Açılamazsa ``OSError`` atar; izin penceresi bekliyorsa beklemez."""
     folder = Path(target).parent if Path(target).is_file() else known_folder("Belgeler")
-    os.startfile(target, cwd=str(folder))
+    # Sanal ortamın python.exe'si asıl yorumlayıcıyı başlatan bir ara programdır; doğrudan asıl olan.
+    python = getattr(sys, "_base_executable", None) or sys.executable
+    # Boru yerine dosya: açılan program boruyu devralırsa okuma o kapanana kadar bitmezdi.
+    with tempfile.TemporaryFile() as errors:
+        process = subprocess.Popen(
+            [python, "-I", "-S", "-X", "utf8", "-c", _LAUNCHER, target, str(folder)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=errors,
+            env=child_environment(),
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            if process.wait(LAUNCH_WAIT_SECONDS):
+                errors.seek(0)
+                raise OSError(errors.read().decode("utf-8", "replace").strip() or "bilinmeyen neden")
 
 
 def visible_windows() -> dict[int, str]:
@@ -328,10 +368,10 @@ def foreground_window() -> int:
     return _user32.GetForegroundWindow() or 0
 
 
-def _wait_for_window(before: dict[int, str], front: int) -> str | None:
+def _wait_for_window(before: dict[int, str], front: int, stop: threading.Event) -> str | None:
     """Yeni açılan ya da öne gelen pencere; açık bir tarayıcı yeni pencere açmayıp öne gelebilir."""
     deadline = time.monotonic() + WINDOW_WAIT_SECONDS
-    while time.monotonic() < deadline:
+    while time.monotonic() < deadline and not stop.is_set():
         windows = visible_windows()
         current = foreground_window()
         opened = [handle for handle in windows if handle not in before]

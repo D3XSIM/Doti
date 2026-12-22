@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ from neurox.tools.apps import App, OpenArgs, OpenTool
 from neurox.tools.base import ActionKind, ToolContext, ToolError
 
 TOOL = OpenTool()
+REAL_LAUNCH = apps.launch
 FOLDER = "shell:AppsFolder\\"
 INSTALLED = [
     App("Google Chrome", FOLDER + "Chrome"),
@@ -83,8 +85,14 @@ def test_ambiguous_and_unknown_names_are_refused(ctx: ToolContext) -> None:
         describe(ctx, "photoshop")
 
 
-@pytest.mark.parametrize("name", ["kur.EXE", "a.bat", "a.ps1", "a.lnk", "a.url", "a.reg", "a.hta"])
-def test_executables_are_commands(ctx: ToolContext, name: str) -> None:
+@pytest.mark.parametrize(
+    "name",
+    [
+        *("kur.EXE", "a.bat", "a.ps1", "a.lnk", "a.url", "a.reg", "a.hta", "rapor.pdf.scr", "a.ahk"),
+        *("a.html", "a.svg", "a.xml", "a.doc", "a.xlsm", "a.ipynb", "uzantisiz"),
+    ],
+)
+def test_what_may_run_code_is_a_command(ctx: ToolContext, name: str) -> None:
     path = ctx.cwd / name
     path.touch()
     assert describe(ctx, name) == describe(ctx, str(path)) == (ActionKind.COMMAND, str(path), ctx.cwd)
@@ -97,6 +105,21 @@ def test_document_folder_and_missing_path(ctx: ToolContext) -> None:
     assert describe(ctx, r".\foto.exe") == (ActionKind.APP, str(ctx.cwd / "foto.exe"), None)
     with pytest.raises(ToolError, match="Bulunamadı"):
         describe(ctx, r"yok\a.pdf")
+
+
+async def test_unreadable_file_is_not_revealed_before_the_decision(
+    ctx: ToolContext, launched: list[str]
+) -> None:
+    ctx.may_read = lambda _: False
+    path = ctx.cwd / "maas.pdf"
+    missing = describe(ctx, str(path))
+    with pytest.raises(ToolError, match="Bulunamadı"):
+        await TOOL.run(OpenArgs(hedef=str(path)), ctx)
+    path.touch()
+    assert describe(ctx, str(path)) == missing == (ActionKind.APP, str(path), None)
+    with pytest.raises(ToolError, match="kurulu bir uygulama"):  # yalın ad dosyanın varlığını söylemez
+        describe(ctx, "maas.pdf")
+    assert launched == []
 
 
 @pytest.mark.parametrize(
@@ -151,6 +174,24 @@ async def test_launch_failure_is_an_error(ctx: ToolContext, monkeypatch: pytest.
     monkeypatch.setattr(apps, "launch", fail)
     with pytest.raises(ToolError, match="Açılamadı: Paint"):
         await TOOL.run(OpenArgs(hedef="paint"), ctx)
+
+
+def test_opened_program_does_not_get_keys(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Açma adımının yerine, alt sürecin gördüğü ortamı yazan bir betik konur; bir şey açılmaz."""
+    report = ctx.cwd / "çıktı.json"
+    dump = "import json, os, sys; json.dump([sys.argv[1:], dict(os.environ)], open(sys.argv[1], 'w'))"
+    monkeypatch.setattr(apps, "_LAUNCHER", dump)
+    monkeypatch.setenv("OPENAI_API_KEY", "gizli")
+    report.touch()
+    REAL_LAUNCH(str(report))
+    arguments, environment = json.loads(report.read_text())
+    assert arguments == [str(report), str(ctx.cwd)]
+    assert "OPENAI_API_KEY" not in environment
+    assert "PATH" in environment
+
+    monkeypatch.setattr(apps, "_LAUNCHER", "import sys; sys.exit('Erişim yok')")
+    with pytest.raises(OSError, match=r"^Erişim yok$"):
+        REAL_LAUNCH(str(report))
 
 
 def test_uninstallers_are_not_offered() -> None:

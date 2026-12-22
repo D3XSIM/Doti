@@ -207,8 +207,9 @@ class ChatCompletionsProvider(Provider):
             payload["tools"] = [_tool_to_wire(tool) for tool in tools]
             if not options.allow_tools:
                 payload["tool_choice"] = "none"
-        if options.thinking is not None and self.id == "yerel":
-            payload["chat_template_kwargs"] = {"enable_thinking": options.thinking}
+        if self.id == "yerel":
+            # Varsayılan açık: görevlerde daha isabetli, bedeli birkaç saniye (docs/olcumler.md).
+            payload["chat_template_kwargs"] = {"enable_thinking": options.thinking is not False}
         return payload
 
     # --- diğer uçlar ---

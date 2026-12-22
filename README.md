@@ -7,6 +7,29 @@ kendi API anahtarınla kullanabilirsin.
 
 > **v3 geliştiriliyor.** Kullanıma hazır sürüm: [v2.1.0](https://github.com/D3XSIM/NEUROX/releases/tag/v2.1.0).
 
+## Kullanım
+
+```powershell
+uv sync
+uv run neurox
+```
+
+İlk açılışta ekran kartına uygun motoru ve modeli indirmek için sorar (yaklaşık 7 GB). Sonra yaz:
+"masaüstüne notlar.txt aç, içine alışveriş listesi yaz". Çalışırken Ctrl+C işi durdurur, `/geri-al` son dosya
+değişikliğini geri alır, `/yardım` öbür komutları gösterir. Tek bir istek için: `uv run neurox -p "isteğin"`.
+Bu kullanımda soru sorulamadığı için izin isteyen işler reddedilir.
+
+Bulut modeli kullanmak için (`openai`, `gemini`, `claude`, `grok`):
+
+```powershell
+uv run neurox anahtar ekle openai
+uv run neurox --saglayici openai
+```
+
+Anahtar Windows Kimlik Bilgileri Yöneticisi'nde saklanır. Bulut modelinde yazdıkların ve okunan dosyalar o
+şirkete gider, kullanım ayrıca ücretlendirilir. Yerel model hata verirse kendiliğinden buluta geçilmez.
+OpenAI uyumlu başka bir sunucu için: `uv run neurox adres http://127.0.0.1:1234/v1 model-adı`
+
 ## İzinler
 
 | Mod | Okuma | Dosya yazma, uygulama açma | Komut, silme |
@@ -43,12 +66,10 @@ Kalıcı kurallar `%LOCALAPPDATA%\NeuroX\v3\ayarlar.json` dosyasındadır:
 
 Windows 10/11 ve [uv](https://docs.astral.sh/uv/) gerekir.
 
-```powershell
-uv sync
-uv run neurox
-```
-
 Testler: `uv run ruff check .` ve `uv run pytest -q`
+
+Gerçek modelle ölçüm: `uv run python evals/calistir.py`. Sonuçlar ve bilinen zayıflıklar:
+[docs/olcumler.md](docs/olcumler.md)
 
 ## Lisans
 

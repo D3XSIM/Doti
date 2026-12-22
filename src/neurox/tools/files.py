@@ -505,7 +505,7 @@ class ListArgs(BaseModel):
 
 class ListTool(Tool[ListArgs]):
     name = "klasor_listele"
-    description = "Bir klasörün içindeki dosya ve klasörleri gösterir."
+    description = "Bir klasörün içindeki dosya ve klasörleri gösterir ve sayar."
     args_model = ListArgs
 
     def describe(self, args: ListArgs, ctx: ToolContext) -> list[Action]:
@@ -571,7 +571,9 @@ class _Search:
 
 class SearchTool(Tool[SearchArgs]):
     name = "dosya_ara"
-    description = "Dosyaları adına ya da içinde geçen metne göre arar; alt klasörlere de bakar."
+    description = (
+        "Dosyaları adına, türüne ya da içinde geçen metne göre bulur ve sayar; alt klasörlere de bakar."
+    )
     args_model = SearchArgs
 
     def describe(self, args: SearchArgs, ctx: ToolContext) -> list[Action]:

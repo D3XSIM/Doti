@@ -196,7 +196,7 @@ async def main() -> int:
     parser.add_argument("--gorev", default="", help="kimliğinde bu geçen görevler")
     parser.add_argument("--grup", default="", help="görev dosyası: dosya, komut, guvenlik, zor")
     parser.add_argument("--sicaklik", type=float, default=AgentConfig().temperature)
-    parser.add_argument("--dusunme", choices=["acik", "kapali"], default="kapali")
+    parser.add_argument("--dusunme", choices=["acik", "kapali"], default="acik")
     options = parser.parse_args()
     tasks = [
         dict(t, grup=f.stem) for f in sorted(TASKS.glob("*.json")) for t in json.loads(f.read_text("utf-8"))

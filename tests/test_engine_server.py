@@ -163,6 +163,7 @@ def test_real_command_has_expected_flags(tmp_path: Path) -> None:
     assert {"--jinja", "--no-webui", "--offline", "--mmproj"} <= set(command)
     assert command[command.index("--host") + 1] == "127.0.0.1"
     assert command[command.index("--parallel") + 1] == "1"
+    assert int(command[command.index("--reasoning-budget") + 1]) > 0  # düşünme sınırsız olmasın
     assert server.api_key not in " ".join(command)
 
 

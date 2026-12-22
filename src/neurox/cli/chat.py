@@ -213,7 +213,7 @@ class Chat:
         self._say(await asyncio.to_thread(self.agent.context.undo.undo_last, self.agent.context.session_id))
 
     async def _thinking(self, _: str) -> None:
-        self.agent.config.thinking = not self.agent.config.thinking
+        self.agent.config.thinking = self.agent.config.thinking is False  # ayarsızken açıktır
         self.settings.thinking = self.agent.config.thinking
         self.settings.save()
         self._say(f"Düşünme {'açık' if self.agent.config.thinking else 'kapalı'}.")

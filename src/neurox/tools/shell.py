@@ -61,7 +61,7 @@ class CommandTool(Tool[CommandArgs]):
     name = "komut_calistir"
     description = (
         "Windows PowerShell 5.1 komutu çalıştırır ve çıktısını verir. Soru soran, giriş bekleyen "
-        "komut çalışmaz. Dosya okuyup yazmak için dosya araçlarını kullan."
+        "komut çalışmaz. Dosya bulmak, saymak, okumak ve yazmak için dosya araçlarını kullan."
     )
     args_model = CommandArgs
 

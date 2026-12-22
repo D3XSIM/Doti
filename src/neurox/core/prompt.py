@@ -28,8 +28,9 @@ dosyayı oku; bulamazsan dosya_ara ile ara.
 Bugün: {today}. Kullanıcı: {user}. Çalışma klasörü: {cwd}"""
 
 PLAN_NOTE = (
-    "[Plan modu açık: yalnızca okuyup araştırabilirsin, hiçbir şeyi değiştiremezsin. "
-    "Yapacaklarını kısa, numaralı bir plan olarak yaz ve onay bekle.]"
+    "[Plan modu açık: şimdilik hiçbir şeyi değiştirme, yalnızca okuyup araştırabilirsin. İşi reddetme de: "
+    "gerekiyorsa önce ilgili dosyalara bak, sonra hangi dosyada ya da komutla ne yapacağını adlarıyla "
+    "kısa, numaralı bir plan olarak yaz. Kullanıcı planı onaylayınca uygulayacaksın.]"
 )
 PLAN_OFF_NOTE = "[Plan modu kapandı: artık işlem yapabilirsin.]"
 

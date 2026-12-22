@@ -293,7 +293,7 @@ async def test_engine_only_fields_are_not_sent_elsewhere() -> None:
     await collect(url_provider(script), options=GenOptions(thinking=True))
     assert "chat_template_kwargs" not in script.payload
     await collect(engine_provider(script))
-    assert "chat_template_kwargs" not in script.payload
+    assert script.payload["chat_template_kwargs"] == {"enable_thinking": True}  # varsayılan açık
     assert "tool_choice" not in script.payload
 
 

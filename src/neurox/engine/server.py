@@ -24,6 +24,8 @@ from neurox.core.config import logs_dir
 from neurox.engine.catalog import EngineError
 
 MIN_CONTEXT = 8192
+_THINKING_TOKENS = 2048
+_THINKING_ENDS = "\nYeterince düşündüm, şimdi yapıyorum.\n"
 _HOST = "127.0.0.1"
 _LOG_NAME = "llama-server.log"
 _LOG_TAIL_LINES = 12
@@ -320,6 +322,9 @@ class LlamaServer:
             *("--gpu-layers", "auto"),
             *("--fit", "on"),
             *("--cache-ram", str(_prompt_cache_mib())),
+            # Sınır olmazsa düşünme bazen cevap hakkının tamamını harcıyor.
+            *("--reasoning-budget", str(_THINKING_TOKENS)),
+            *("--reasoning-budget-message", _THINKING_ENDS),
             "--jinja",
             "--no-webui",
             "--offline",

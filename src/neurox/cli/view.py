@@ -81,8 +81,8 @@ class View:
             case ToolCallStarted():
                 self._thinking = False
             case ToolStarted(_, actions):
-                for action in actions[:3]:
-                    self._line(f"● {clean(action.summary)}", "cyan")
+                for summary in list(dict.fromkeys(a.summary for a in actions))[:3]:
+                    self._line(f"● {clean(summary)}", "cyan")
             case ToolFinished(call, result, denied):
                 first = clean(result.text).strip().split("\n", 1)[0][:160]
                 if denied or result.is_error:
@@ -123,15 +123,19 @@ class View:
 
     def _show_request(self, request: ApprovalRequest) -> None:
         self._line("")
-        for action in request.actions:
-            title = f"İzin gerekiyor: {action.kind.value}"
-            body = f"{escape(clean(action.summary))}\n[dim]{escape(clean(action.target))}[/dim]"
+        # Taşıma gibi tek bir iş birkaç etki bildirir; hepsi aynı kutuda gösterilir.
+        for summary in dict.fromkeys(a.summary for a in request.actions):
+            actions = [a for a in request.actions if a.summary == summary]
+            title = "İzin gerekiyor: " + ", ".join(dict.fromkeys(a.kind.value for a in actions))
+            targets = "\n".join(dict.fromkeys(escape(clean(a.target)) for a in actions))
+            body = f"{escape(clean(summary))}\n[dim]{targets}[/dim]"
             self.console.print(Panel(body, title=title, border_style="yellow", title_align="left"))
-            if action.detail and action.kind is not ActionKind.COMMAND:
-                lexer = "diff" if action.detail.startswith(("---", "@@")) else "text"
-                self.console.print(
-                    Syntax(clean(action.detail), lexer, word_wrap=True, background_color="default")
-                )
+            for action in actions:
+                if action.detail and action.kind is not ActionKind.COMMAND:
+                    lexer = "diff" if action.detail.startswith(("---", "@@")) else "text"
+                    self.console.print(
+                        Syntax(clean(action.detail), lexer, word_wrap=True, background_color="default")
+                    )
         if request.reason:
             self._line(clean(request.reason), "yellow")
 
@@ -159,7 +163,7 @@ class DenyAll:
 
     async def approve(self, request: ApprovalRequest) -> ApprovalAnswer:
         await asyncio.sleep(0)
-        summary = "; ".join(clean(a.summary) for a in request.actions)
+        summary = "; ".join(dict.fromkeys(clean(a.summary) for a in request.actions))
         self.view.show(Notice(f"İzin gerekiyordu, sorulamadığı için reddedildi: {summary}", "uyarı"))
         return ApprovalAnswer(Answer.DENY, "Etkileşimsiz çalışıyor, onay alınamıyor.")
 

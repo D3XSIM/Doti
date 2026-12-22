@@ -7,6 +7,7 @@ izin motoru buna bakıp karar verir, ancak izin çıkarsa ``run`` çalışır.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -46,6 +47,7 @@ class Action:
     detail: str = ""  # onay penceresinde gösterilecek içerik (fark, komut, metin)
     cwd: Path | None = None  # komutun çalışacağı klasör; göreli yollar buna göre denetlenir
     recursive: bool = False  # etki alt klasörleri de kapsıyor (arama, klasör taşıma/silme)
+    filtered: bool = False  # araç alt öğeleri tek tek ``ToolContext.may_read`` ile kendisi eliyor
 
 
 @dataclass(slots=True)
@@ -53,6 +55,8 @@ class ToolContext:
     cwd: Path
     undo: UndoStore
     session_id: str = ""
+    # Sorulmadan okunabilir mi? Ajan bunu izin motoruna bağlar.
+    may_read: Callable[[Path], bool] = lambda _path: True
 
 
 @dataclass(slots=True)

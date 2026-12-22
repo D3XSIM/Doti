@@ -82,7 +82,9 @@ async def summarize(provider: Provider, messages: Sequence[Message], budget: int
     """
     prompt = _SUMMARY_PROMPT.format(transcript=transcript(messages, budget * _CHARS_PER_TOKEN // 2))
     text, usage = "", Usage()
-    options = GenOptions(max_tokens=2048, thinking=False, allow_tools=False)
+    # Bulutta düşünme tamamen kapanmayabilir ve bu sınıra dahildir.
+    limit = 8192 if provider.is_cloud else 2048
+    options = GenOptions(max_tokens=limit, thinking=False, allow_tools=False)
     async for event in provider.stream([Message("user", prompt)], [], options):
         if isinstance(event, Completed):
             text, usage = event.message.text, event.usage

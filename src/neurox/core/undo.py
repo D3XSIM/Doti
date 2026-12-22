@@ -275,7 +275,8 @@ def _revert_folder(change: Change, path: Path) -> str:
 def _require_unchanged(change: Change, path: Path) -> None:
     if _fingerprint(path) != change.after:
         raise UndoError(
-            f"Geri alınmadı: dosya sonradan başka biri ya da başka bir program tarafından değiştirilmiş: {path}"
+            f"Geri alınmadı: dosya sonradan değişmiş (başka bir program ya da sen): {path}. "
+            "Yeni içerik kaybolmasın diye dokunulmadı."
         )
 
 

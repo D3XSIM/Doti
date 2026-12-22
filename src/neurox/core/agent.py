@@ -29,6 +29,7 @@ from neurox.providers.base import Completed, ErrorKind, GenOptions, Provider, Pr
 from neurox.tools.base import Action, ToolContext, ToolError, ToolRegistry, ToolResult
 
 _MAX_INVALID_CALLS = 3
+_ASSUMED_CLOUD_WINDOW = 128_000  # ChatGPT gibi bağlam boyutunu bildirmeyen servisler için temkinli
 _MAX_REPEATS = 3
 _STOPPED = "Kullanıcı durdurdu; bu işlem tamamlanmadı."
 
@@ -41,6 +42,7 @@ class LocalOnlyError(Exception):
 class AgentConfig:
     max_steps: int = 40
     max_tokens: int = 8192
+    cloud_max_tokens: int = 32_000  # bulutta düşünme de bu sınıra dahildir
     thinking: bool | None = None
     cloud_token_limit: int = 500_000
 
@@ -69,6 +71,7 @@ class Agent:
         self.tools = tools
         self.permissions = permissions
         self.context = context
+        context.may_read = lambda path: self.permissions.may_read(path, cloud=self.provider.is_cloud)
         self.approver = approver
         self.config = config or AgentConfig()
         self.session_usage = Usage()
@@ -178,13 +181,16 @@ class Agent:
 
     async def _ask_model(self, turn: _Turn, allow_tools: bool) -> AsyncIterator:
         messages = [self._system, *self.history]
-        options = GenOptions(self.config.max_tokens, self.config.thinking, allow_tools=allow_tools)
+        options = GenOptions(self._max_tokens(), self.config.thinking, allow_tools=allow_tools)
         async for event in self.provider.stream(messages, self.tools.specs(), options):
             if isinstance(event, Completed):
                 self._count(event.usage, turn)
                 self._known_tokens = event.usage.input_tokens + event.usage.output_tokens
                 self._known_length = len(self.history) + 1
             yield event
+
+    def _max_tokens(self) -> int:
+        return self.config.cloud_max_tokens if self.provider.is_cloud else self.config.max_tokens
 
     # --- bütçe ve bağlam --------------------------------------------------------------------
 
@@ -209,10 +215,10 @@ class Agent:
         return estimate_tokens([self._system, *self.history]) + schemas // 3
 
     async def _make_room(self, turn: _Turn) -> AsyncIterator[AgentEvent]:
-        window = self.provider.context_length
+        window = self.provider.context_length or (_ASSUMED_CLOUD_WINDOW if self.provider.is_cloud else None)
         if not window:
             return
-        limit = max(window - self.config.max_tokens - 512, window // 2)
+        limit = max(window - self._max_tokens() - 512, window // 2)
         if self._tokens() <= limit:
             return
         if not self.provider.is_cloud:
@@ -275,9 +281,7 @@ class Agent:
                 f"{call.name!r} adında araç yok. Araçlar: {', '.join(self.tools.names())}", True
             )
         if call.parse_error:
-            return ToolResult(
-                f"Argümanlar geçerli JSON değil: {call.parse_error}. Düzeltip çağır.", True
-            )
+            return ToolResult(f"Argümanlar geçerli JSON değil: {call.parse_error}. Düzeltip çağır.", True)
         try:
             args = tool.args_model.model_validate(call.arguments)
             return args, await asyncio.to_thread(tool.describe, args, self.context)
@@ -315,7 +319,7 @@ class Agent:
     async def _execute(self, call: ToolCall, args, actions: list[Action]) -> ToolResult:
         tool = self.tools.get(call.name)
         assert tool is not None
-        self.permissions.note_executed(actions)
+        self.permissions.note_executed(actions, cloud=self.provider.is_cloud)
         outcome = "durduruldu"
         try:
             result = await tool.run(args, self.context)

@@ -1,0 +1,80 @@
+import io
+
+import pytest
+from rich.console import Console
+
+from neurox.cli.view import DenyAll, View, clean
+from neurox.core.events import Answer, ApprovalRequest, Notice, ToolFinished, TurnFinished
+from neurox.core.messages import ToolCall
+from neurox.core.permissions import Rule
+from neurox.providers.base import TextDelta
+from neurox.tools.base import Action, ActionKind, ToolResult
+
+
+def make(*answers):
+    console = Console(file=io.StringIO(), width=100, force_terminal=False)
+    replies = list(answers)
+
+    async def ask(_question: str) -> str:
+        return replies.pop(0)
+
+    return View(console, ask), console.file
+
+
+def request(rules=(), target="C:\\a.txt", summary="a.txt yazılacak", detail=""):
+    action = Action(ActionKind.WRITE, target, summary, detail)
+    return ApprovalRequest(ToolCall("dosya_yaz"), [action], "", list(rules))
+
+
+RULE = Rule(ActionKind.WRITE, "Masaüstü/**")
+
+
+@pytest.mark.parametrize(
+    ("typed", "answer"), [("1", Answer.ONCE), ("2", Answer.SESSION), ("3", Answer.ALWAYS), ("e", Answer.ONCE)]
+)
+async def test_approval_answers(typed, answer):
+    view, _ = make(typed)
+    assert (await view.approve(request([RULE]))).answer is answer
+
+
+async def test_rule_choices_need_a_rule():
+    view, out = make("2", "3", "1")
+    assert (await view.approve(request())).answer is Answer.ONCE
+    assert "Her zaman" not in out.getvalue()
+
+
+async def test_unclear_answer_is_never_consent():
+    view, _ = make("", "evet sil", "1 ama", "4 yanlış klasör")
+    reply = await view.approve(request([RULE]))
+    assert reply.answer is Answer.DENY and reply.note == "yanlış klasör"
+
+
+async def test_model_text_cannot_forge_the_screen():
+    view, out = make("4", "")
+    view.show(TextDelta("önce\x1b[2J\x1b[1;1H\x1b]0;baslik\x07sonra\r"))
+    await view.approve(request(target="C:\\x\x1b[8m.txt", summary="[bold]a[/bold]\u202etxt.exe"))
+    text = out.getvalue()
+    assert "\x1b" not in text and "\r" not in text and "\u202e" not in text
+    assert "öncesonra" in text and "[bold]a[/bold]" in text
+
+
+def test_clean_keeps_ordinary_text():
+    assert clean("ğüşıöç\tİ\r\nson 👍") == "ğüşıöç\tİ\nson 👍"
+
+
+def test_results_and_notices_are_printed():
+    view, out = make()
+    view.show(ToolFinished(ToolCall("dosya_yaz"), ToolResult("Yazıldı: C:\\a.txt\nayrıntı")))
+    view.show(ToolFinished(ToolCall("dosya_sil"), ToolResult("olmadı", True)))
+    view.show(Notice("dikkat", "uyarı"))
+    view.show(TurnFinished("döngü"))
+    text = out.getvalue()
+    assert "Yazıldı: C:\\a.txt" in text and "ayrıntı" not in text
+    assert "✗ dosya_sil: olmadı" in text and "dikkat" in text
+
+
+async def test_non_interactive_use_refuses():
+    view, out = make()
+    assert (await DenyAll(view).approve(request())).answer is Answer.DENY
+    assert not await DenyAll(view).exceed_budget(10, 5)
+    assert "a.txt yazılacak" in out.getvalue()

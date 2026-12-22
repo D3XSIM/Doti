@@ -138,8 +138,10 @@ def display_path(path: Path) -> str:
 
 def is_protected(path: Path) -> bool:
     """Taşınması ya da silinmesi hiçbir zaman istenmeyen kökler: sürücü, ev, Masaüstü..."""
+    if path == Path(path.anchor):
+        return True
     roots = [Path.home(), *(known_folder(name) for name in _KNOWN_FOLDERS)]
-    return any(Path(os.path.realpath(root)).is_relative_to(path) for root in roots) or path == Path(path.anchor)
+    return any(Path(os.path.realpath(root)).is_relative_to(path) for root in roots)
 
 
 def _expand_env(text: str) -> str:
@@ -192,7 +194,7 @@ def _localized_home_child(path: Path) -> Path:
         return path
     child, *tail = path.relative_to(home).parts or ("",)
     folder = alias_folder(child)
-    if folder is None or (home / child).exists():
+    if folder is None or folder == home or (home / child).exists():
         return path
     return folder.joinpath(*tail)
 

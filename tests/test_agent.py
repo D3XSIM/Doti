@@ -226,6 +226,21 @@ async def test_cloud_chat_is_summarized_without_editing_history(tmp_path):
     assert "ÖZET" in final[1].text and "asıl istek" in final[1].text
 
 
+async def test_cloud_without_a_known_window_is_still_summarized(tmp_path):
+    script = [calls(call(), usage=Usage(100_000, 10)), says("ÖZET"), says("bitti")]
+    agent, provider = make(tmp_path, script, [FakeTool()], cloud=True, window=None)
+    assert (await collect(agent))[-1] == TurnFinished("tamam")
+    assert "ÖZET" in provider.requests[-1][1].text
+
+
+async def test_tools_ask_the_permission_engine_about_each_file(tmp_path):
+    agent, _ = make(tmp_path, [], local_only=[str(tmp_path / "Ozel")])
+    assert agent.context.may_read(tmp_path / "Ozel" / "a.txt")
+    assert not agent.context.may_read(tmp_path / ".env")
+    agent.set_provider(FakeProvider([], cloud=True))
+    assert not agent.context.may_read(tmp_path / "Ozel" / "a.txt")
+
+
 async def test_actions_are_logged_without_content(tmp_path):
     agent, _ = make(tmp_path, [calls(call()), says("x")], [FakeTool(text="gizli içerik")])
     await collect(agent)

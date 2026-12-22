@@ -71,6 +71,18 @@ class Rule:
     def __str__(self) -> str:
         return f"{self.kind.value}({self.pattern})"
 
+    def may_match_under(self, folder: str, cwd: Path) -> bool:
+        """Kural, ``folder`` içindeki bir öğeyi hedefliyor olabilir mi? Emin olunamazsa evet."""
+        pattern = self.pattern.replace("/", "\\")
+        head = re.split(r"[*?]", pattern, maxsplit=1)[0]
+        base = pattern if head == pattern else head.rpartition("\\")[0]
+        try:
+            root = os.path.normcase(str(resolve_path(base, cwd) if base else cwd))
+        except ToolError:
+            return False
+        top = os.path.normcase(folder).rstrip("\\") + "\\"
+        return root.startswith(top) or ("**" in pattern and top.startswith(root.rstrip("\\") + "\\"))
+
     def matches_path(self, target: str, cwd: Path) -> bool:
         if self.pattern in ("*", "**"):
             return True
@@ -165,10 +177,14 @@ class PermissionEngine:
                     return decision
         return _ALLOW
 
+    def may_read(self, path: Path, *, cloud: bool = False) -> bool:
+        """Arama gibi toplu işler her öğeyi buradan geçirir; sorulması gereken de okunmaz."""
+        return self._decide_one(Action(ActionKind.READ, str(path), ""), cloud).verdict is Verdict.ALLOW
+
     def _decide_one(self, action: Action, cloud: bool) -> Decision:
         if why := self._hard_block(action):
             return Decision(Verdict.DENY, f"NeuroX bunu hiçbir modda yapmaz: {why}.")
-        if cloud and self._is_local_only(action):
+        if cloud and self._is_local_only(action, cloud=True):
             return Decision(Verdict.DENY, '"Yalnızca yerel" işaretli klasör bulut modeline açılamaz.')
         if any(self._matches(r, action, deny=True) for r in self._deny):
             return Decision(Verdict.DENY, "Kullanıcının reddetme kuralı bunu engelliyor.")
@@ -231,10 +247,12 @@ class PermissionEngine:
             return False
         return self._inside(target, [self.cwd, *self._main_dirs])
 
-    def _is_local_only(self, action: Action) -> bool:
+    def _is_local_only(self, action: Action, *, cloud: bool = False) -> bool:
         if action.kind in _FILE_KINDS or action.kind is ActionKind.APP:
             root = [Path(action.target)]
-            covers = action.recursive and any(self._inside(str(d), root) for d in self._local_only)
+            # Bulutta eleme yapan araç o klasörlere hiç girmez; yerelde girer.
+            enters = action.recursive and not (cloud and action.filtered)
+            covers = enters and any(self._inside(str(d), root) for d in self._local_only)
             return covers or self._inside(action.target, self._local_only)
         if action.kind is ActionKind.COMMAND and self._local_only:
             text = os.path.normcase(action.target.replace("/", "\\"))
@@ -242,8 +260,8 @@ class PermissionEngine:
             return here or any(os.path.normcase(d.name) in text for d in self._local_only)
         return False
 
-    def note_executed(self, actions: Sequence[Action]) -> None:
-        if any(self._is_local_only(a) for a in actions):
+    def note_executed(self, actions: Sequence[Action], *, cloud: bool = False) -> None:
+        if any(self._is_local_only(a, cloud=cloud) for a in actions):
             self.touched_local_only = True
 
     # --- kurallar ---------------------------------------------------------------------------
@@ -252,6 +270,13 @@ class PermissionEngine:
         if rule.kind is not action.kind:
             return False
         if action.kind in _FILE_KINDS:
+            if (
+                deny
+                and action.recursive
+                and not action.filtered
+                and rule.may_match_under(action.target, self.cwd)
+            ):
+                return True
             return rule.matches_path(action.target, self.cwd)
         if action.kind is ActionKind.COMMAND:
             return (_command_denied_by if deny else _command_allowed_by)(rule, action.target)

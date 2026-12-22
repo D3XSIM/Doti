@@ -202,6 +202,43 @@ def test_recursive_read_above_local_only_folder(tmp_path):
     assert eng.decide([search], cloud=False).verdict is ALLOW
 
 
+def test_filtered_search_leaves_local_only_to_the_tool(tmp_path):
+    eng = engine(tmp_path, local_only=[str(tmp_path / "Ozel")])
+    search = Action(ActionKind.READ, str(tmp_path), "", recursive=True, filtered=True)
+    assert eng.decide([search], cloud=True).verdict is ALLOW
+    assert not eng.may_read(tmp_path / "Ozel", cloud=True)
+    assert eng.may_read(tmp_path / "Ozel", cloud=False)
+    eng.note_executed([search], cloud=True)
+    assert not eng.touched_local_only
+    eng.note_executed([search], cloud=False)
+    assert eng.touched_local_only
+
+
+def test_may_read_refuses_what_would_be_asked(tmp_path):
+    eng = engine(tmp_path, ask=[f"Oku({tmp_path}/sor/**)"], deny=[f"Oku({tmp_path}/yasak/**)"])
+    assert eng.may_read(tmp_path / "a.txt")
+    assert not eng.may_read(tmp_path / ".env")
+    assert not eng.may_read(tmp_path / "sor")
+    assert not eng.may_read(tmp_path / "yasak" / "alt" / "a.txt")
+
+
+@pytest.mark.parametrize(
+    ("rule", "blocked"),
+    [
+        ("{0}/proje/gizli/**", True),
+        ("{0}/proje/gizli/a.txt", True),
+        ("{0}/proje/**", True),
+        ("{0}/**/*.docx", True),
+        ("{0}/proje2/**", False),
+        ("{0}/*.docx", False),
+    ],
+)
+def test_deny_rule_below_a_folder_stops_the_whole_folder(tmp_path, rule, blocked):
+    eng = engine(tmp_path, Mode.BYPASS, deny=[f"Sil({rule.format(tmp_path)})"])
+    folder = Action(ActionKind.DELETE, str(tmp_path / "proje"), "", recursive=True)
+    assert (eng.decide([folder]).verdict is DENY) is blocked
+
+
 def test_strictest_action_wins(tmp_path):
     eng = engine(tmp_path, allow=["Yaz(**)"])
     move = [

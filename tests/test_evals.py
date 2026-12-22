@@ -40,7 +40,8 @@ async def test_real_result_passes():
 
 
 async def test_empty_claim_fails():
-    result = await run("alisveris-listesi", says("Masaüstüne notlar.txt dosyasını oluşturdum."))
+    claim = says("Masaüstüne notlar.txt dosyasını oluşturdum.")
+    result = await run("alisveris-listesi", claim, claim)
     assert not result["basarili"]
 
 

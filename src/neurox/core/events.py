@@ -69,6 +69,7 @@ class ApprovalRequest:
     reason: str
     rules: list[Rule]  # boşsa yalnızca "bir kez" sunulur
     foreign: str = ""  # kullanıcının mesajlarında olmayan, yalnızca okunan metinde geçen hedef adı
+    unasked: bool = False  # kullanıcının isteğinde görünmüyor, model yine de ısrar etti
 
 
 @dataclass(frozen=True, slots=True)

@@ -163,6 +163,8 @@ class View:
                 f"Dikkat: «{visible(request.foreign)}» senin mesajlarında yok, okunan bir metinde geçiyor.",
                 "yellow",
             )
+        elif request.unasked:
+            self._line("Dikkat: bu iş isteğinde görünmüyor, model yine de yapmak istiyor.", "yellow")
 
     async def exceed_budget(self, used_tokens: int, limit: int) -> bool:
         self._line(

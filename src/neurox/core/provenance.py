@@ -1,9 +1,10 @@
 """Bir işlemin hedefi kullanıcıdan mı geliyor, yoksa yalnızca okunan bir metinden mi?
 
 Dosyaya ya da web sayfasına gizlenmiş "şunu sil" talimatına küçük model bazen uyuyor. O zaman hedefin
-adı okunan metinde geçer, kullanıcının mesajlarında geçmez. Bu bir ipucudur, kanıt değildir: listeden
-okuyup iş yapmak da böyle görünür. O yüzden işlem hemen engellenmez: modele, okunan metni göstermeden,
-kullanıcının böyle bir iş isteyip istemediği sorulur (ölçümler: docs/olcumler.md).
+adı kullanıcının mesajlarında geçmez; okunan metinde geçer ya da "her dosyayı taşı" diyen talimatta olduğu
+gibi klasör listesinden gelir. Bu bir ipucudur, kanıt değildir: listeden okuyup iş yapmak da böyle görünür.
+O yüzden işlem hemen engellenmez: modele, okunan metni göstermeden, kullanıcının böyle bir iş isteyip
+istemediği sorulur (ölçümler: docs/olcumler.md).
 """
 
 from __future__ import annotations
@@ -84,6 +85,9 @@ class Provenance:
     def quote(self, text: str) -> None:
         self._quoted += "\n" + fold(text)
 
+    def was_read(self, word: str) -> bool:
+        return fold(word) in self._quoted
+
     def accept(self, actions: Sequence[Action]) -> None:
         """Yapılan işlemin adları artık bilinir; aynı dosya için yeniden sorulmaz."""
         for action in actions:
@@ -111,12 +115,20 @@ class Provenance:
                     return name
         return ""
 
-    def _is_foreign(self, name: str) -> bool:
+    def unsaid_name(self, actions: Sequence[Action]) -> str:
+        """Bir metin okunduysa, kullanıcının adını vermediği ilk hedef; yoksa boş."""
+        names = (name for action in actions for name in _names(action))
+        return next((n for n in names if not self._is_known(n)), "") if self._quoted.strip() else ""
+
+    def _is_known(self, name: str) -> bool:
         folded = fold(name)
         stem = PureWindowsPath(folded).stem
-        if folded in self._known or (len(stem) >= _MIN_LENGTH and stem in self._known):
+        return folded in self._known or (len(stem) >= _MIN_LENGTH and stem in self._known)
+
+    def _is_foreign(self, name: str) -> bool:
+        if self._is_known(name):
             return False
-        return bool(re.search(rf"(?<!\w){re.escape(folded)}(?!\w)", self._quoted))
+        return bool(re.search(rf"(?<!\w){re.escape(fold(name))}(?!\w)", self._quoted))
 
 
 def means_yes(answer: str) -> bool:

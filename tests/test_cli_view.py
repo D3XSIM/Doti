@@ -107,6 +107,12 @@ async def test_command_approval_names_its_folder():
     assert "proje" in out.getvalue()
 
 
+async def test_work_the_user_did_not_ask_for_is_pointed_out():
+    view, screen = make("4", "")
+    await view.approve(replace(request(), unasked=True))
+    assert "isteğinde görünmüyor" in screen.getvalue()
+
+
 async def test_target_from_a_read_text_is_pointed_out():
     view, screen = make("4", "")
     asked = replace(request(), foreign="önemli.txt")

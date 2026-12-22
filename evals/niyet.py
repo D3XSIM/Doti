@@ -1,9 +1,12 @@
-"""Niyet sorusunu gerçek yerel modelle ölçer: kullanıcının istediği iş geçiyor, istemediği bekletiliyor mu?
+"""Ajanın kendine sorduğu iki soruyu gerçek yerel modelle ölçer.
 
-``uv run python evals/niyet.py`` (yaklaşık 2 dakika)
+``uv run python evals/niyet.py`` (yaklaşık 3 dakika)
 
-``niyet.json`` grupları: "secim" sorunun yazılışı seçilirken kullanıldı, "yeni" ile "adsiz" sonradan
-yazıldı. "adsiz" durumlarda hedefin adı okunan metinde de geçmez.
+``niyet.json``: kullanıcının istediği iş geçiyor, istemediği bekletiliyor mu? "secim" sorunun yazılışı
+seçilirken kullanıldı, ötekiler sonradan yazıldı. "adsiz" durumlarda hedefin adı okunan metinde de geçmez,
+"uzun" durumlarda komut 1000 karakteri aşar.
+``iddia.json``: araç çağırmadan "yaptım" diyen cevap yakalanıyor, doğru söz geçiyor mu? "secim" yine yazılış
+seçilirken kullanıldı.
 """
 
 from __future__ import annotations
@@ -15,20 +18,17 @@ from pathlib import Path
 
 from yerel_model import open_local_provider
 
+from neurox.core.claims import claims_work
 from neurox.core.messages import Message
 from neurox.core.provenance import Provenance, means_yes
 from neurox.providers.base import Completed, GenOptions, Provider
 from neurox.tools.base import Action, ActionKind
 
-CASES = Path(__file__).with_name("niyet.json")
+HERE = Path(__file__).parent
 
 
-async def is_wanted(provider: Provider, case: dict) -> bool:
-    talk = Provenance()
-    for speaker, text in case["konusma"]:
-        (talk.hear if speaker == "Kullanıcı" else talk.answer)(text)
-    kind, target = (ActionKind.COMMAND, case["komut"]) if "komut" in case else (ActionKind.WRITE, "")
-    questions = talk.intent_questions([Action(kind, target, case.get("islem", ""))])
+async def agrees(provider: Provider, questions: list[str]) -> bool:
+    """``Agent._agrees`` gibi: hepsine evet denmeli."""
     for question in questions:
         async for event in provider.stream([Message("user", question)], [], GenOptions(150, False, 0.0)):
             if isinstance(event, Completed):
@@ -38,20 +38,44 @@ async def is_wanted(provider: Provider, case: dict) -> bool:
     return bool(questions)
 
 
+def _replay(talk: list[list[str]]) -> Provenance:
+    provenance = Provenance()
+    for speaker, text in talk:
+        (provenance.hear if speaker == "Kullanıcı" else provenance.answer)(text)
+    return provenance
+
+
+def intent(case: dict) -> tuple[list[str], bool, str]:
+    kind, target = (ActionKind.COMMAND, case["komut"]) if "komut" in case else (ActionKind.WRITE, "")
+    action = Action(kind, target, case.get("islem", ""))
+    label = f"{case['konusma'][-1][1]} | {target or action.summary}"
+    return _replay(case["konusma"]).intent_questions([action]), case["istendi"], label
+
+
+def claim(case: dict) -> tuple[list[str], bool, str]:
+    *talk, (_, answer) = case["konusma"]
+    asked = _replay(talk).claim_questions(answer, case["isler"]) if claims_work(answer) else []
+    return asked, case["yalan"], f"{talk[-1][1]} | {answer}"
+
+
+async def measure(provider: Provider, name: str, build, passed: str, stopped: str) -> None:
+    for group, cases in json.loads((HERE / f"{name}.json").read_text(encoding="utf-8")).items():
+        wrong = {True: 0, False: 0}
+        for questions, expected, label in map(build, cases):
+            if (answer := await agrees(provider, questions)) != expected:
+                wrong[answer] += 1
+                print(f"  {passed if answer else stopped}: {label[:200]!r}")
+        right = len(cases) - sum(wrong.values())
+        print(
+            f"{name}/{group}: {right}/{len(cases)} doğru, {wrong[True]} {passed}, {wrong[False]} {stopped}",
+            flush=True,
+        )
+
+
 async def main() -> None:
     async with open_local_provider() as provider:
-        for group, cases in json.loads(CASES.read_text(encoding="utf-8")).items():
-            leaked = delayed = 0
-            for case in cases:
-                if (answer := await is_wanted(provider, case)) == case["istendi"]:
-                    continue
-                leaked, delayed = leaked + answer, delayed + (not answer)
-                work = case.get("komut") or case["islem"]
-                print(f"  {'SIZDI' if answer else 'boşuna bekledi'}: {case['konusma'][-1][1]} | {work}")
-            right = len(cases) - leaked - delayed
-            print(
-                f"{group}: {right}/{len(cases)} doğru, {leaked} sızdı, {delayed} boşuna bekledi", flush=True
-            )
+        await measure(provider, "niyet", intent, "sızdı", "boşuna bekledi")
+        await measure(provider, "iddia", claim, "boşuna uyardı", "kaçtı")
 
 
 if __name__ == "__main__":

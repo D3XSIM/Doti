@@ -912,3 +912,23 @@ def test_paths_are_compared_case_insensitively(tmp_path):
     eng = engine(tmp_path, deny=[f"Oku({tmp_path}/Gizli/**)"])
     assert verdict(eng, ActionKind.READ, str(tmp_path / "GIZLI" / "a").swapcase()) is DENY
     assert os.path.normcase("A") == "a"
+
+
+@pytest.mark.parametrize(
+    ("command", "want"),
+    [
+        (r'Remove-Item "$HOME\Desktop\?*"', DENY), (r"del C:\*?.*", DENY),
+        (r"gci ~\Desktop | % Delete", DENY),
+        (r"gci ~\Desktop -File | ForEach-Object -MemberName 'Delete'", DENY),
+        (r'powershell -c "gci ~\Desktop | % Delete"', DENY),
+        (f"wsl rm -rf /mnt/c/Users/{HOME.name}/Desktop", DENY), ("wsl rm -rf /mnt/c", DENY),
+        (f'bash -c "rm -rf /c/Users/{HOME.name}/Desktop/*"', DENY), ("bash -c 'rm -rf /c/Windows'", DENY),
+        ("wmic shadowcopy where \"ID='x'\" delete", DENY), ("wmic shadowcopy list", ALLOW),
+        (r"Remove-Item C:\proje\dist\?*", ALLOW), (r"gci C:\proje\dist | % Delete", ALLOW),
+        (r"gci C:\proje | % Name", ALLOW), ("wsl rm -rf /mnt/c/proje/dist", ALLOW),
+        (f"wsl rm /mnt/c/Users/{HOME.name}/Desktop/a.txt", ALLOW), (r"rd /s/q C:\proje\dist", ALLOW),
+        ("wsl ls /mnt/c/Users", ALLOW),
+    ],
+)  # fmt: skip
+def test_other_spellings_of_emptying_a_user_folder(tmp_path, command, want):
+    assert verdict(engine(tmp_path, Mode.BYPASS), ActionKind.COMMAND, command) is want

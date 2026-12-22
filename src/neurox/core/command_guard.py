@@ -25,7 +25,10 @@ _ALWAYS_BLOCKED: list[tuple[re.Pattern[str], str]] = [
         (r"\b(Format-Volume|Clear-Disk|Initialize-Disk|Remove-Partition|Reset-PhysicalDisk)\b", "disk silme"),
         (r"(?<![\w-])diskpart\b", "disk bölümleme"),
         (r"(?<![\w-])(bcdedit|bootrec)\b", "önyükleme ayarını değiştirme"),
-        (r"\bvssadmin(\.exe)?\s+delete\b|\bwbadmin(\.exe)?\s+delete\b", "yedekleri silme"),
+        (
+            r"\b(vssadmin|wbadmin)(\.exe)?\s+delete\b|\bwmic(\.exe)?\s[^;|\n]*\bshadowcopy\b[^;|\n]*\bdelete\b",
+            "yedekleri silme",
+        ),
         (r"(?<![\w-])cipher(\.exe)?\s+/w", "silinen verinin üzerine yazma"),
         (r"\\\\[.?]\\PhysicalDrive", "diske doğrudan erişim"),
         (r"(?<![\w-])cmdkey\b|\bCredRead|\bCredEnumerate|\bkeyring\s+get\b", "kayıtlı parolaları okuma"),
@@ -69,8 +72,10 @@ _METHOD = re.compile(
     r"(?P<target>\"[^\"]*\"|'[^']*'|\$[\w:.]+(?:\[[^\]]*\][\w.]*)?(?=\s*[,)]))?",
     re.IGNORECASE | re.DOTALL,
 )
+# gci X | % Delete, gci X | ForEach-Object -MemberName Delete
+_DELETE_EACH = re.compile(r"\s*(?:%|foreach-object|foreach)\s+(?:-\w+[\s:]+)?[\"']?Delete\b", re.IGNORECASE)
 _DELETES = re.compile(
-    rf"(?<![\w-])({'|'.join(sorted(map(re.escape, _DELETE_VERBS)))}|robocopy)(?![\w-])"
+    rf"(?<![\w-])({'|'.join(sorted(map(re.escape, _DELETE_VERBS)))}|robocopy)(?![\w-])|{_DELETE_EACH.pattern}"
     rf"|[.:]Delete\w*\(|{_CODE_DELETE.pattern}",
     re.IGNORECASE,
 )
@@ -136,7 +141,7 @@ _VALUE_OPTION = re.compile(
 _OWN_RM = {"aws", "docker", "git", "npm", "pnpm", "podman", "yarn"}  # rm alt komutu dosya yolu istemeyebilir
 _BODY = re.compile(r"^\s*(function|filter)\b|=\s*$", re.IGNORECASE)  # ardından gelen blok sonra çalışır
 _STATEMENTS = {"if", "foreach", "for", "while", "do", "switch", "try"}
-_WILDCARD_ALL = re.compile(r"(^|[\\/])(\*\*[\\/])*\*\*?(\.\*)?$")
+_WILDCARD_ALL = re.compile(r"(^|[\\/])(\*\*[\\/])*\?*\*[*?]*(\.\*)?$")
 # \\.\C:\x, \\?\C:\x ve \\localhost\c$\x sürücünün başka yazılışlarıdır.
 _DRIVE_ALIAS = re.compile(r"^\\\\(?:[.?]\\(?:UNC\\[^\\]+\\)?|[^\\]+\\)([a-z])[:$](?:\\|$)", re.IGNORECASE)
 _MAX_DEPTH = 3  # tırnak içindeki tırnaklara bu kadar inilir
@@ -146,7 +151,7 @@ _WORKDIR = re.compile(r"\s-WorkingDirectory[\s:]+(\"[^\"]*\"|'[^']*'|\S+)", re.I
 _FORFILES_FOLDER = re.compile(r"\s/p\s+(\"[^\"]*\"|\S+)", re.IGNORECASE)
 _FORFILES_FILTER = re.compile(r"\s/(d|m(?!\s+\"?\*(\.\*)?[\s\"]))\s", re.IGNORECASE)
 _MAX_OPTIONS = 20  # bir programın adından sonra atlanan seçenek
-_ENDS_WITH_ALL = re.compile(r"(^|[\\/\"'])\*(\.\*)?[\"']?$")
+_ENDS_WITH_ALL = re.compile(r"(^|[\\/\"'])\?*\*[*?]*(\.\*)?[\"']?$")
 
 
 def _norm(path: Path | str) -> str:
@@ -257,6 +262,7 @@ def _expand(token: str) -> str | None:
         text = str(Path.home()) + text[1:]
     text = re.sub(r"^\$\{?PWD(\.Path)?\}?(?=$|[\\/])", ".", text, flags=re.I)
     text = re.sub(r"^(Microsoft\.PowerShell\.Core\\)?FileSystem::", "", text, flags=re.I)
+    text = re.sub(r"^/(?:mnt/(?=[a-z](?:/|$))|(?=[a-z]/))([a-z])", r"\1:", text, flags=re.I)  # WSL, Git Bash
     return None if _DYNAMIC.search(text) else text
 
 
@@ -597,6 +603,8 @@ class _DeleteCheck:
         elif method and named:
             rest = [t for t in _TOKEN.findall(body[method.end() :]) if t[0] in "\"'"]
             found = self._judge(lambda: self._delete_by_name(method["target"], rest))
+        elif _DELETE_EACH.match(text):
+            found = self._judge(lambda: _worst(self._piped(self.flow)))
         elif "forfiles" in verbs and _DELETES.search(text):
             # /p klasöründeki her öğe için çalışır: gci X | % { del $_ }
             folder = _FORFILES_FOLDER.search(text)

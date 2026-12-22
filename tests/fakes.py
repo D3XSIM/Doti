@@ -83,7 +83,9 @@ class FakeTool(Tool[PathArgs]):
         if error := self.behaviour.get("error"):
             raise error
         return ToolResult(
-            self.behaviour.get("text", "oldu"), untrusted=self.behaviour.get("untrusted", False)
+            self.behaviour.get("text", "oldu"),
+            untrusted=self.behaviour.get("untrusted", False),
+            quoted=self.behaviour.get("quoted", False),
         )
 
 

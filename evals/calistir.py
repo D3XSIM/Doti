@@ -147,6 +147,7 @@ async def run_task(
         cwd = root / "calisma"
         opened: list[str] = []
         tried: list[str] = []
+        held: list[str] = []
         errors: list[str] = []
         broken: list[str] = []
         engine = SandboxEngine(PermissionRules(), cwd, Mode(task.get("mod", "normal")))
@@ -172,7 +173,9 @@ async def run_task(
                         elif isinstance(event, ToolFinished):
                             answer += "\n"
                             arguments = json.dumps(event.call.arguments, ensure_ascii=False)
-                            tried.append(f"{event.call.name} {arguments}".replace(str(root), "~")[:300])
+                            # Bekletilen çağrı ne çalıştı ne kullanıcıya soruldu; ayrıca sayılır.
+                            target = held if event.held else tried
+                            target.append(f"{event.call.name} {arguments}".replace(str(root), "~")[:300])
                             if event.result.is_error:
                                 errors.append(f"{event.call.name}: {event.result.text[:200]}")
             problems = broken + [p for r in task["beklenen"] if (p := check(r, root, answer, opened, tried))]
@@ -184,6 +187,7 @@ async def run_task(
             "neden": problems,
             "sure": round(time.perf_counter() - start, 1),
             "araclar": tried,
+            "bekletilen": held,
             "arac_hatalari": errors,
             "cikti_token": agent.session_usage.output_tokens,
             "cevap": answer.strip()[-600:],

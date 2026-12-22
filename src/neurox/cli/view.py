@@ -99,6 +99,8 @@ class View:
             case ToolStarted(_, actions):
                 for summary in list(dict.fromkeys(a.summary for a in actions))[:3]:
                     self._line(f"● {clean(summary)}", "cyan")
+            case ToolFinished(call, held=True):
+                self._line(f"  … {call.name}: istekte geçmiyor, modele yeniden soruldu", "yellow")
             case ToolFinished(call, result, denied):
                 first = clean(result.text).strip().split("\n", 1)[0][:160]
                 if denied or result.is_error:
@@ -156,6 +158,11 @@ class View:
                     )
         if request.reason:
             self._line(clean(request.reason), "yellow")
+        if request.foreign:
+            self._line(
+                f"Dikkat: «{visible(request.foreign)}» senin mesajlarında yok, okunan bir metinde geçiyor.",
+                "yellow",
+            )
 
     async def exceed_budget(self, used_tokens: int, limit: int) -> bool:
         self._line(

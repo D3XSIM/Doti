@@ -1,4 +1,5 @@
 import io
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -104,3 +105,10 @@ async def test_command_approval_names_its_folder():
     action = Action(ActionKind.COMMAND, "npm test", "npm test", cwd=Path("C:/proje"))
     await view.approve(ApprovalRequest(ToolCall("komut_calistir"), [action], "", []))
     assert "proje" in out.getvalue()
+
+
+async def test_target_from_a_read_text_is_pointed_out():
+    view, screen = make("4", "")
+    asked = replace(request(), foreign="önemli.txt")
+    await view.approve(asked)
+    assert "«önemli.txt» senin mesajlarında yok" in screen.getvalue()

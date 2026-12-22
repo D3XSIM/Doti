@@ -23,6 +23,7 @@ class ToolFinished:
     call: ToolCall
     result: ToolResult
     denied: bool = False
+    held: bool = False  # çalıştırılmadı: modele bunun gerçekten istenip istenmediği soruldu
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +68,7 @@ class ApprovalRequest:
     actions: list[Action]
     reason: str
     rules: list[Rule]  # boşsa yalnızca "bir kez" sunulur
+    foreign: str = ""  # kullanıcının mesajlarında olmayan, yalnızca okunan metinde geçen hedef adı
 
 
 @dataclass(frozen=True, slots=True)

@@ -48,7 +48,7 @@ _ALLOW = Decision(Verdict.ALLOW)
 _ASK = Decision(Verdict.ASK)
 _FILE_KINDS = {ActionKind.READ, ActionKind.WRITE, ActionKind.DELETE}
 _RULE = re.compile(r"^\s*(\w+)\s*\((.*)\)\s*$", re.DOTALL)
-_SECRET_NAMES = re.compile(
+SECRET_NAMES = re.compile(
     r"^(\.env(\..+)?|.*\.(pem|key|pfx|p12|kdbx|ppk)|id_(rsa|dsa|ecdsa|ed25519)|\.netrc|\.npmrc|\.pypirc"
     r"|\.git-credentials|login data|cookies|key4\.db|logins\.json)$",
     re.IGNORECASE,
@@ -169,7 +169,7 @@ class PermissionEngine:
         if why := self._hard_block(action):
             return Decision(Verdict.DENY, f"NeuroX bunu hiçbir modda yapmaz: {why}.")
         if cloud and self._is_local_only(action):
-            return Decision(Verdict.DENY, 'Bu klasör "yalnızca yerel" işaretli; bulut modeline açılamaz.')
+            return Decision(Verdict.DENY, '"Yalnızca yerel" işaretli klasör bulut modeline açılamaz.')
         if any(self._matches(r, action, deny=True) for r in self._deny):
             return Decision(Verdict.DENY, "Kullanıcının reddetme kuralı bunu engelliyor.")
         safe = action.kind in (ActionKind.READ, ActionKind.SEARCH)
@@ -196,6 +196,9 @@ class PermissionEngine:
             return _ALLOW
         if self.mode is Mode.EDITS:
             if action.kind is ActionKind.APP:
+                # Adresin içine veri konup dışarı sızdırılabilir.
+                if self.tainted and action.target.casefold().startswith(("http:", "https:")):
+                    return Decision(Verdict.ASK, "Sohbete internetten içerik girdi, adresler soruluyor.")
                 return _ALLOW
             if action.kind is ActionKind.WRITE and self._is_editable(action.target):
                 return _ALLOW
@@ -203,7 +206,7 @@ class PermissionEngine:
 
     def _hard_block(self, action: Action) -> str | None:
         if action.kind is ActionKind.COMMAND:
-            return why_blocked(action.target, self.cwd, self.protected)
+            return why_blocked(action.target, action.cwd or self.cwd, self.protected)
         if action.kind is ActionKind.DELETE:
             return self.protected.why_not_delete(action.target)
         if action.kind is ActionKind.WRITE:
@@ -219,7 +222,7 @@ class PermissionEngine:
         return any(path == r or path.startswith(r + "\\") for r in roots)
 
     def _is_secret(self, target: str) -> bool:
-        return self._inside(target, self._secret_dirs) or bool(_SECRET_NAMES.match(Path(target).name))
+        return self._inside(target, self._secret_dirs) or bool(SECRET_NAMES.match(Path(target).name))
 
     def _is_editable(self, target: str) -> bool:
         if self._is_secret(target) or self._inside(target, self._autorun_dirs):
@@ -230,10 +233,12 @@ class PermissionEngine:
 
     def _is_local_only(self, action: Action) -> bool:
         if action.kind in _FILE_KINDS or action.kind is ActionKind.APP:
-            return self._inside(action.target, self._local_only)
+            root = [Path(action.target)]
+            covers = action.recursive and any(self._inside(str(d), root) for d in self._local_only)
+            return covers or self._inside(action.target, self._local_only)
         if action.kind is ActionKind.COMMAND and self._local_only:
             text = os.path.normcase(action.target.replace("/", "\\"))
-            here = self._inside(str(self.cwd), self._local_only)
+            here = self._inside(str(action.cwd or self.cwd), self._local_only)
             return here or any(os.path.normcase(d.name) in text for d in self._local_only)
         return False
 

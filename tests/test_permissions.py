@@ -147,6 +147,24 @@ def test_ordinary_commands_are_not_blocked(tmp_path, command):
         assert got.verdict is ALLOW, got.reason
 
 
+def test_command_folder_is_part_of_the_check(tmp_path):
+    eng = engine(tmp_path, Mode.BYPASS, local_only=[str(tmp_path / "Ozel")])
+    for folder in ("C:\\", r"C:\Windows", HOME, DESKTOP):
+        action = Action(ActionKind.COMMAND, "Remove-Item * -Recurse", "", cwd=Path(folder))
+        assert eng.decide([action]).verdict is DENY, folder
+    assert eng.decide([Action(ActionKind.COMMAND, "rm *", "", cwd=tmp_path)]).verdict is ALLOW
+    read = Action(ActionKind.COMMAND, "type a.txt", "", cwd=tmp_path / "Ozel")
+    assert eng.decide([read], cloud=True).verdict is DENY
+
+
+def test_urls_are_asked_after_web_content(tmp_path):
+    eng = engine(tmp_path, Mode.EDITS)
+    assert verdict(eng, ActionKind.APP, "https://ornek.com/?q=1") is ALLOW
+    eng.tainted = True
+    assert verdict(eng, ActionKind.APP, "https://ornek.com/?q=1") is ASK
+    assert verdict(eng, ActionKind.APP, "Hesap Makinesi") is ALLOW
+
+
 def test_own_data_is_protected(tmp_path):
     eng = engine(tmp_path, Mode.BYPASS)
     settings = home_dir() / "ayarlar.json"
@@ -173,6 +191,15 @@ def test_local_only_folder_never_goes_to_cloud(tmp_path):
     assert not eng.touched_local_only
     eng.note_executed([read])
     assert eng.touched_local_only
+
+
+def test_recursive_read_above_local_only_folder(tmp_path):
+    eng = engine(tmp_path, local_only=[str(tmp_path / "Ozel")])
+    listing = Action(ActionKind.READ, str(tmp_path), "")
+    search = Action(ActionKind.READ, str(tmp_path), "", recursive=True)
+    assert eng.decide([listing], cloud=True).verdict is ALLOW
+    assert eng.decide([search], cloud=True).verdict is DENY
+    assert eng.decide([search], cloud=False).verdict is ALLOW
 
 
 def test_strictest_action_wins(tmp_path):

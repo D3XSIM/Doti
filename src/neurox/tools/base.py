@@ -44,6 +44,8 @@ class Action:
     target: str
     summary: str  # onay penceresinde tek satır, Türkçe
     detail: str = ""  # onay penceresinde gösterilecek içerik (fark, komut, metin)
+    cwd: Path | None = None  # komutun çalışacağı klasör; göreli yollar buna göre denetlenir
+    recursive: bool = False  # etki alt klasörleri de kapsıyor (arama, klasör taşıma/silme)
 
 
 @dataclass(slots=True)

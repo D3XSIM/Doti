@@ -17,6 +17,7 @@ from neurox.core.command_guard import (
     ProtectedPaths,
     check_command,
     is_compound,
+    may_meet,
     mentioned_paths,
     spellings,
 )
@@ -59,6 +60,11 @@ _FILE_KINDS = {ActionKind.READ, ActionKind.WRITE, ActionKind.DELETE}
 _RULE = re.compile(r"^\s*(\w+)\s*(?:\[(.+?)\])?\s*\((.*)\)\s*$", re.DOTALL)
 _WEB_PAGES = (".html", ".htm", ".xhtml", ".mht", ".mhtml", ".svg", ".url")
 _DOWNLOADS = re.compile(r"https?://|\b(curl|wget|iwr|irm|invoke-(webrequest|restmethod))\b", re.IGNORECASE)
+_WILDCARD = re.compile(r"[*?\[]")
+# Windows programları seçenekleri bitişik de alır: findstr /si, dir/b/s
+_RECURSES = re.compile(
+    r"(?<![^\s\"'])(-r(e|ec\w*)?|-depth|(dir)?(/[a-z]+)*/[a-z]{0,3}[se][a-z]{0,3})(?![\w-])", re.IGNORECASE
+)
 _MAX_SILENT_URL = 60  # daha uzun bir adresin içine veri konmuş olabilir
 SECRET_NAMES = re.compile(
     r"^(.*\.env|\.env\..+|.*\.(pem|key|pfx|p12|kdbx|ppk)|id_(rsa|dsa|ecdsa|ed25519)|[._]netrc|\.npmrc"
@@ -104,6 +110,9 @@ class PathPattern:
         head = re.split(r"[*?]", text, maxsplit=1)[0]
         base = text if head == text else head.rpartition("\\")[0]
         rest = text[len(base) :].strip("\\")
+        for name in re.findall(r"%([^%\\]+)%", rest):
+            if name in os.environ:  # açılmadan kalırsa kural sessizce hiçbir şeye uymazdı
+                raise ToolError(f"Ortam değişkeni ilk * işaretinden önce yazılmalı: %{name}%")
         root = "" if anywhere else os.path.normcase(str(resolve_path(base, cwd) if base else cwd))
         parts: list[re.Pattern[str] | None] = [None] if anywhere else []
         parts += [re.compile(re.escape(p)) for p in root.split("\\") if p]
@@ -115,6 +124,8 @@ class PathPattern:
         if strict:
             parts.append(None)
         self._parts = parts  # None: sıfır ya da daha çok klasör
+        self.anywhere = anywhere
+        self.folder = root if rest in ("", "**") else ""  # kural tek bir dosya ya da klasör içinse yolu
 
     def _skip(self, states: set[int]) -> set[int]:
         for i in sorted(states):
@@ -267,8 +278,11 @@ class PermissionEngine:
             return Decision(Verdict.DENY, f"NeuroX bunu hiçbir modda yapmaz: {block.reason}.")
         if cloud and self._is_local_only(action, cloud=True):
             return Decision(Verdict.DENY, '"Yalnızca yerel" işaretli klasör bulut modeline açılamaz.')
-        named = self._denied_paths_in(action)
-        if ActionKind.READ in named or any(self._matches(r, action, strict=True) for r in self._deny):
+        named = self._named_paths(action)
+        denied = [r for r in self._deny if self._matches(r, action, strict=True)]
+        # **/.env her klasörün içinde eşleşebilir; klasörün kendisi yasak değilse karar kullanıcının.
+        inside = [r for r in denied if r.paths and r.paths.anywhere and not r.paths.matches(action.target)]
+        if named is Verdict.DENY or len(denied) > len(inside):
             return Decision(Verdict.DENY, "Kullanıcının reddetme kuralı bunu engelliyor.")
         safe = action.kind in (ActionKind.READ, ActionKind.SEARCH)
         if self.mode is Mode.PLAN and not safe:
@@ -277,14 +291,17 @@ class PermissionEngine:
             )
         # Buradakiler "İzinleri atla" modunda da sorulur.
         if block:
-            return Decision(Verdict.ASK, "Kişisel bir klasörden toplu silme. Neyin silineceğini kontrol et.")
-        if named:
+            return Decision(Verdict.ASK, f"Riskli komut: {block.reason}. Neyin silineceğini kontrol et.")
+        if named is Verdict.ASK:
             return Decision(Verdict.ASK, "Komut, reddetme kuralın olan bir yola dokunuyor.")
+        if inside:
+            return Decision(
+                Verdict.ASK, f"Klasörün içinde reddetme kuralına uyan dosya olabilir: {inside[0].rule}."
+            )
         if cloud and self._reaches_local_only(action):
             return Decision(
                 Verdict.ASK,
-                'Komut, içinde "yalnızca yerel" klasör bulunan bir yerde çalışacak. '
-                "Çıktısı bulut modeline gider.",
+                'Komut "yalnızca yerel" bir klasöre uzanıyor olabilir. Çıktısı bulut modeline gider.',
             )
         if self.mode is Mode.BYPASS:
             return _ALLOW
@@ -383,10 +400,7 @@ class PermissionEngine:
             covers = enters and any(self._inside(str(d), root) for d in self._local_only)
             return covers or self._inside(action.target, self._local_only)
         if action.kind is ActionKind.COMMAND and self._local_only:
-            text = os.path.normcase(action.target)
-            here = self._inside(str(action.cwd or self.cwd), self._local_only)
-            names = (re.escape(os.path.normcase(d.name)) for d in self._local_only)
-            return here or any(re.search(rf"(?<!\w){name}(?!\w)", text) for name in names)
+            return any(self._inside(p, self._local_only) for p in self._paths_in(action))
         return False
 
     def _paths_in(self, action: Action) -> list[str]:
@@ -394,19 +408,30 @@ class PermissionEngine:
         return [str(cwd), *mentioned_paths(action.target, cwd)]
 
     def _reaches_local_only(self, action: Action) -> bool:
-        """Komut, "yalnızca yerel" bir klasörün üstündeki bir klasörle mi çalışıyor?"""
+        """Komut "yalnızca yerel" bir klasörün üstüne, jokerle içine ya da yalnızca adına değiniyor mu?"""
         if action.kind is not ActionKind.COMMAND or not self._local_only:
             return False
-        above = [Path(p) for p in self._paths_in(action)]
-        return any(self._inside(str(d), above) for d in self._local_only)
+        paths = self._paths_in(action)
+        if _RECURSES.search(action.target):  # Belgeler\*.txt -Recurse alt klasörlere de bakar
+            paths += [os.path.dirname(p[: m.start()]) for p in paths if (m := _WILDCARD.search(p))]
+        if any(may_meet(p, str(d)) for d in self._local_only for p in paths):
+            return True
+        text = os.path.normcase(action.target)
+        names = (re.escape(os.path.normcase(d.name)) for d in self._local_only if d.name)
+        return any(re.search(rf"(?<!\w){name}(?!\w)", text) for name in names)
 
-    def _denied_paths_in(self, action: Action) -> set[ActionKind]:
-        """Komutta adı geçen yollar hangi tür dosya kurallarıyla yasaklanmış?"""
+    def _named_paths(self, action: Action) -> Verdict:
+        """Komuttaki yollar dosya reddetme kurallarına giriyor mu? Joker, girebileceği için sorulur."""
         rules = [r for r in self._deny if r.paths]
         if action.kind is not ActionKind.COMMAND or not rules:
-            return set()
+            return Verdict.ALLOW
         paths = self._paths_in(action)
-        return {r.rule.kind for r in rules if r.paths and any(r.paths.matches(p) for p in paths)}
+        named = {r.rule.kind for r in rules if r.paths and any(r.paths.matches(p) for p in paths)}
+        if ActionKind.READ in named:
+            return Verdict.DENY
+        folders = [r.paths.folder for r in rules if r.paths and r.paths.folder]
+        wild = [p for p in paths if _WILDCARD.search(p)]
+        return Verdict.ASK if named or any(may_meet(p, f) for p in wild for f in folders) else Verdict.ALLOW
 
     def note_executed(self, actions: Sequence[Action], *, cloud: bool = False) -> None:
         for action in actions:

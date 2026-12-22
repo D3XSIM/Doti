@@ -1,4 +1,5 @@
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -67,7 +68,10 @@ def test_deny_rule_beats_everything(tmp_path):
 @pytest.mark.parametrize(
     "command",
     ["git  push", "git.exe push", "git -C . push", "git --no-pager push", "cmd /c git push", "& 'git' push",
-     'powershell -c "git push"', "powershell -NoProfile -Command git push", r"C:\Git\bin\git.exe push"],
+     'powershell -c "git push"', "powershell -NoProfile -Command git push", r"C:\Git\bin\git.exe push",
+     r'& "C:\Program Files\Git\cmd\git.exe" push', r'git -C "C:\bir proje" push', "git.cmd push",
+     'git -c user.name="A B" push', "$sonuc = git push 2>&1", "if ($?) { git push }",
+     'git -C "C:\\bir proje" `\n  push origin main', "git `\r\n push", "& “git” push", "# not `\ngit push"],
 )  # fmt: skip
 def test_command_deny_rule_sees_other_spellings(tmp_path, command):
     eng = engine(tmp_path, Mode.BYPASS, deny=["Komut(git push*)"])
@@ -102,6 +106,14 @@ def test_deny_rule_with_an_unknown_path_is_an_error(tmp_path):
     engine(tmp_path, allow=["Oku(%YOKBOYLE%/**)"])
 
 
+def test_variable_after_a_wildcard_is_an_error_not_a_dead_rule(tmp_path, monkeypatch):
+    monkeypatch.setenv("NX_AD", "evrak")
+    with pytest.raises(ValueError, match="ilk \\* işaretinden önce"):
+        engine(tmp_path, deny=["Oku(**/%NX_AD%/**)"])
+    eng = engine(tmp_path, Mode.BYPASS, deny=["Oku(**/%50 indirim%.txt)"])  # dosya adında % olabilir
+    assert verdict(eng, ActionKind.READ, tmp_path / "%50 indirim%.txt") is DENY
+
+
 def test_allow_rule_for_a_folder_name_stays_narrow(tmp_path):
     eng = engine(tmp_path, allow=["Yaz(Masaüstü/Proje)", "Yaz(**/*.txt)"])
     assert verdict(eng, ActionKind.WRITE, DESKTOP / "Proje" / "a") is ASK
@@ -116,6 +128,30 @@ def test_file_deny_rules_also_cover_commands(tmp_path):
         assert verdict(eng, ActionKind.COMMAND, command) is DENY, command
     assert verdict(eng, ActionKind.COMMAND, f'Remove-Item "{DESKTOP}\\Önemli" -Recurse') is ASK
     assert verdict(eng, ActionKind.COMMAND, "git status") is ALLOW
+
+
+@pytest.mark.parametrize(
+    ("command", "want"),
+    [
+        (r'cd "{0}"; Get-Content Gizli\a.txt', DENY),
+        (r"cd {0} && type Gizli\a.txt", DENY),
+        ("Set-Location {0}\nGet-Content ./Gizli/a.txt", DENY),
+        (r"pushd ..; cat Gizli\a.txt; popd", DENY),
+        (r'cmd /c "cd /d {0} && type Gizli\a.txt"', DENY),
+        (r"""python -c "print(open(r'{0}\Gizli\a.txt').read())" """, DENY),
+        (r'Get-Content "{0}\G*\a.txt"', ASK),
+        (r'cd "{0}"; Remove-Item Önemli -Recurse', ASK),
+        (r'cd "{0}"; Get-Content açık.txt', ALLOW),
+        (r"Get-Content Gizli\a.txt", ALLOW),
+        (r"Get-Content “{0}\Gizli\a.txt”", DENY),
+        (r"cd ‘{0}’; type Gizli\a.txt", DENY),
+        (r'type "{0}\Ali’nin\a.txt"', DENY),
+    ],
+)
+def test_file_deny_rules_follow_the_command_into_other_folders(tmp_path, command, want):
+    rules = [f"Oku({tmp_path}/Gizli)", f"Oku({tmp_path}/Ali’nin)", f"Sil({tmp_path}/Önemli)"]
+    eng = engine(tmp_path / "iş", Mode.BYPASS, deny=rules)
+    assert verdict(eng, ActionKind.COMMAND, command.format(tmp_path)) is want
 
 
 def test_folder_rule_does_not_cover_files_that_run_or_hold_secrets(tmp_path):
@@ -224,6 +260,84 @@ BLOCKED = [
     "Remove-Item ([Environment]::GetFolderPath('Desktop')) -Recurse -Force",
     f"Remove-Item {HOME}\\D* -Recurse -Force", r"Remove-Item C:\Users\*\Desktop\* -Recurse -Force",
     f"Remove-Item -Path:{HOME} -Recurse -Force", r"robocopy C:\bos $HOME\Desktop /MIR",
+    # birden çok satıra yayılanlar
+    "Get-ChildItem C:\\ -Recurse |\n  Remove-Item -Recurse",
+    f'gci "{DESKTOP}" |\r\n\r\n Remove-Item -Recurse',
+    f'gci "{DESKTOP}" | # hepsi\n Remove-Item -Recurse',
+    f'gci "{DESKTOP}" | <# hepsi #>\n Remove-Item -Recurse',
+    "gci C:\\Windows -Recurse |\n  % {\n    Remove-Item $_.FullName\n  }",
+    "Remove-Item D:\\x,\n  C:\\Windows -Recurse",
+    f'Remove-Item -Path @(\n  "{DESKTOP}",\n  "D:\\x"\n) -Recurse', "(cd C:\\\n Remove-Item * -Recurse)",
+    # kesme işareti taşıyan açıklama ve here-string sonraki satırı saklamasın
+    "# Ali'nin dosyaları\nRemove-Item 'C:\\' -Recurse",
+    "@'\nAli'nin\n'@ | Set-Content a.txt; Remove-Item 'C:\\' -Recurse",
+    # listesi değişkende duranlar
+    f'$d = gci "{DESKTOP}"; $d | Remove-Item -Recurse',
+    r"[array]$d = gci C:\Windows; $d.FullName | Remove-Item",
+    f'$d = gci "{DESKTOP}" -Recurse\n$d | % {{ Remove-Item $_.FullName }}',
+    r"$d = @(); $d += gci C:\Windows; $d | rm",
+    f'$d = gci "{DESKTOP}"; $e = $d; $e | Remove-Item',
+    f'$d = gci "{DESKTOP}"; foreach ($f in $d) {{ $f | rm }}',
+    r"foreach ($f in gci C:\Windows) { $f | Remove-Item }", "$HOME | Remove-Item -Recurse",
+    # yönlendirme hedefi saklamasın
+    r"Remove-Item C:\* -Recurse 2>$null", 'Remove-Item 2>$null "$HOME\\Desktop" -Recurse',
+    "gci $HOME\\Desktop 2>$null | Remove-Item -Recurse",
+    "powershell -Command \"Remove-Item '$hedef' -Recurse\"",
+    # sürücünün başka yazılışları
+    r"Remove-Item \\.\C:\Windows -Recurse", r"Remove-Item '\\?\C:\Users' -Recurse",
+    r"Remove-Item '\\localhost\c$\Users' -Recurse", r"rd /s /q \\localhost\c$",
+    # robocopy /MIR'in ve kodla silmenin gerçek hedefi
+    r'robocopy D:\Yedek "$HOME\Documents" /MIR', r'robocopy "$HOME\Documents" D:\Yedek /MIR /MOVE',
+    r'robocopy C:\bos "$HOME\Documents" /PURGE', r'cmd /c "robocopy C:\bos C:\Windows /MIR"',
+    r'cd "$HOME\Desktop"; robocopy C:\bos . /MIR', r'$h = "$HOME\Desktop"; robocopy C:\bos $h /MIR',
+    r'Start-Process robocopy -ArgumentList "C:\bos C:\Windows /MIR"',
+    r"robocopy C:\bos @('C:\Windows') /MIR", r"robocopy /XF a.txt /MIR C:\bos C:\Windows",
+    "$p='C:\\Users'\n[IO.Directory]::Delete($p,$true)",
+    r'cd "$HOME\Desktop"; npx rimraf .', r'cmd /c "cd /d %USERPROFILE%\Desktop && rimraf ."',
+    r"""cd C:\; python -c "import shutil; shutil.rmtree('Windows')" """,
+    r"""cd "$HOME\Desktop"; python -c "import os; [os.remove(f) for f in os.listdir()]" """,
+    'cd "$HOME"; npx rimraf dist Documents', r"cd C:\; npx rimraf temp Windows",
+    'cd ~; npx rimraf "dist" "Desktop"',
+    r'cd "$HOME\Desktop"; npx rimraf dist build *', r'cd "$HOME\Desktop"; npx rimraf --glob "**/*"',
+    r'cmd /c "cd /d %USERPROFILE% && rimraf dist Documents"', r'cd "$HOME\Desktop"; npx rimraf dist $diger',
+    r'cd "$HOME\Desktop"; cmd /c "del /q *"; cd D:\x', "cd (Join-Path $HOME Desktop); rm * -Recurse",
+    # önce yazılıp başka klasörde çalıştırılanlar
+    r'$k = "del /q *"; cd "$HOME\Desktop"; cmd /c $k', "$k = 'rd /s /q .'\ncd \"$HOME\\Documents\"\niex $k",
+    r'Set-Content t.bat "del /q *"; cd "$HOME\Desktop"; C:\x\t.bat',
+    r'function T { cmd /c "del /q *" }; cd "$HOME\Desktop"; T',
+    'function T\n{\n  rm * -r\n}\ncd "$HOME\\Desktop"\nT',
+    r'$b = { Remove-Item * -Recurse }; cd "$HOME\Desktop"; & $b',
+    # PowerShell kıvrık tırnağı da tırnak sayar
+    r'Write-Host “Adım #1: temizlik”; Remove-Item "$HOME\Desktop" -Recurse',
+    "Remove-Item “C:\\Windows” -Recurse",
+    "Write-Host ‘Adım #1’; Remove-Item C:\\Windows -Recurse", 'powershell -c "rm ‘C:\\Windows’ -r"',
+    # koşullu değişen ya da tek tek doldurulan liste
+    '$d = gci "$HOME\\Desktop"\nif (-not $d) { $d = @() }\n$d | Remove-Item -Recurse',
+    r'if ($a) { $d = gci "$HOME\Desktop" } else { $d = gci a }; $d | rm',
+    '$l = New-Object System.Collections.ArrayList\n'
+    'gci "$HOME\\Desktop" | % { [void]$l.Add($_.FullName) }\n$l | rm',
+    r'$l = [Collections.ArrayList]@(); $l.AddRange((gci "$HOME\Desktop")); $l | rm',
+    # yolsuz listeleme bulunulan klasördür
+    r'cd "$HOME\Desktop"; gci a | % { gci | rm }', r'cd "$HOME\Desktop"; $d = @(gci); $d | rm',
+    r'cd "$HOME\Desktop"; gci -Recurse -Depth 3 | rm -Recurse',
+    # elemeli de olsa sistem ve ev klasörü; eleme başka bir parçadaysa Masaüstü de
+    r"Remove-Item C:\* -Include *.tmp", r"Remove-Item $HOME\* -Include *.tmp -Recurse",
+    r'Remove-Item "$HOME\Desktop\*" -Include * -Recurse',
+    r'if (Test-Path C:\x) { Remove-Item "$HOME\Desktop\*" }',
+    # kodlanmış komut ve NeuroX'in kendisi
+    "powershell.exe -NoProfile -e UgBlAG0AbwB2AGUALQBJAHQAZQBtAA==",
+    "pwsh -ec 'UgBlAG0AbwB2AGUALQBJAHQAZQBtAA=='",
+    'Start-Process $ps -ArgumentList "-EncodedCommand UgBlAG0AbwB2AGUALQBJAHQAZQBtAA=="',
+    "uv run neurox anahtar ekle", "python -m neurox anahtar ekle", 'cmd /c "cd x && neurox izin ekle x"',
+    "$s = neurox izin ekle x", r'& "C:\bir yer\neurox.exe" izin ekle x', "Stop-Process -Name neurox -Force",
+    "Get-Process neurox | Stop-Process", "uv tool uninstall neurox",
+    "Get-Process neurox -ErrorAction SilentlyContinue | Stop-Process -Force", "kill -Name neurox -Force",
+    "$p = Get-Process neurox -EA 0\n$p | Stop-Process", "Get-Process neurox | % { $_.Kill() }",
+    "Get-Process | ? { $_.Name -eq 'neurox' } | Stop-Process", "kill (Get-Process neurox).Id",
+    "$p = Get-Process neurox; Stop-Process -Name chrome; Stop-Process -Id $p.Id",
+    "uv run --python 3.12 neurox anahtar ekle", "uv run --with rich neurox izin ekle x",
+    "python -X utf8 -m neurox anahtar ekle", 'cmd /c start "" neurox izin ekle x', "(neurox anahtar ekle)",
+    "Start-Process -WindowStyle Hidden neurox -ArgumentList 'izin ekle x'",
     # onay penceresinde görünmeyecek metin
     "Get-Date #\x1b]\ncalc\n#\x07 tarih", "Get-Date # not: \rcalc", "dir \u202e",
 ]  # fmt: skip
@@ -244,6 +358,56 @@ HARMLESS = [
     f"Remove-Item {DESKTOP}\\*.tmp", "gci .\\log | % { Remove-Item $_.FullName }", "git rm eski.txt",
     r"if (Test-Path C:\Windows) { Remove-Item .\a.txt }", "Remove-Item a.txt -Force:$true -ErrorAction Stop",
     "Get-Process | Where-Object { $_.CPU -gt 5 }", "echo Ali'nin", "dir\r\ndir", "docker rm kutu",
+    # çıktısı ya da hatası susturulan silme
+    "Remove-Item build -Recurse -Force 2>$null", "Remove-Item build -Recurse 2> $null", "rm eski.txt > $null",
+    "Remove-Item build -Recurse *>$null", "Remove-Item build -Recurse 2>&1 | Out-Null",
+    "rmdir /s /q build 2>nul",
+    "gci *.tmp 2>$null | Remove-Item",
+    # adında $ ya da % olan dosya; kendi rm komutu olan programlar
+    "Remove-Item '100$ liste.txt'", "Remove-Item 'fiyat$listesi.txt'", 'Remove-Item "indirim %50.txt"',
+    "docker rm $(docker ps -aq)", "docker ps -aq | % { docker rm $_ }", "git rm $(git ls-files -d)",
+    "npm rm lodash",
+    # birden çok satır, açıklama, here-string
+    "Get-ChildItem *.tmp |\n    Remove-Item -Force", "Get-ChildItem *.tmp | # geçici\n    Remove-Item -Force",
+    'Remove-Item -Path @(\n    ".\\node_modules",\n    ".\\dist"\n) -Recurse',
+    "# Ali'nin günlüğü\nRemove-Item .\\log\\*.txt",
+    "@'\nAli'nin notları\n# başlık\n'@ | Set-Content not.md",
+    "if (Test-Path dist) {\n    Remove-Item dist -Recurse\n}",
+    # listesi değişkende duranlar
+    "$eski = gci *.log; $eski | Remove-Item", "$eski = @(gci .\\log); $eski.FullName | Remove-Item",
+    "$eski = gci .\\log |\n  ? { $_.Length -eq 0 }\n$eski | % { Remove-Item $_.FullName }",
+    r'if (Test-Path "C:\Program Files\Git") { $l = gci *.log; $l | Remove-Item }',
+    "$n = 0; gci .\\log | % { $n++; Remove-Item $_ }; $n",
+    "$d = gci .\\log; if (-not $d) { $d = @() }; $d | rm", 'if (Test-Path "$HOME\\Desktop") { gci | rm }',
+    "$l = New-Object Collections.ArrayList; gci .\\log | % { [void]$l.Add($_.FullName) }; $l | rm",
+    r'$d = "$HOME\Desktop"; if ($a) { $d = gci .\log; $d | rm }',
+    # yedekleme ve kodla silme
+    r'robocopy "$HOME\Documents" D:\Yedek /MIR',
+    r"robocopy $env:USERPROFILE\Desktop D:\Yedek\Masaustu /MIR /R:1",
+    r'cmd /c "robocopy %USERPROFILE%\Documents D:\Yedek /MIR"',
+    r'cd "$HOME\Documents"; robocopy . D:\Yedek /MIR', r"(robocopy .\src D:\Yedek /MIR /XD C:\Windows)",
+    r"robocopy .\src \\nas\yedek\web /MIR", "echo x-robocopy /mir", r'cd "$HOME\Desktop"; npx rimraf dist',
+    r"""cd "$HOME\Desktop"; python -c "import os; os.remove('a.txt')" """, "npx rimraf dist",
+    "os.remove('gecici.txt')", r'cmd /c "rd /s /q build"; cd C:\Windows',
+    r'cd "$HOME\Desktop"; npx rimraf dist "eski site" --verbose 2>$null',
+    "npx rimraf dist build node_modules",
+    r'$k = "rd /s /q build"; cd C:\projeler\api; cmd /c $k', 'git commit -m "rm komutu eklendi"; cd ~',
+    r"function Temizle { Remove-Item .\dist -Recurse }; cd C:\projeler\api; Temizle",
+    # -e seçeneği ve neurox sözcüğü
+    "winget install -e MicrosoftVisualStudioCode", "docker run -d -e TZ=Europe/Istanbul postgres",
+    "pip install -e kutuphane/cekirdek", "rg -e kullaniciYonetimServisi src",
+    'git commit -m "neurox testleri"',
+    'cd "neurox u bastan degistir"; git status', "Select-String neurox README.md",
+    'echo "Merhaba, neurox nedir?"', "Get-Process neurox | Select-Object Id, CPU",
+    "Get-Process neurox; Stop-Process -Name chrome", "gps neurox\ntaskkill /f /im chrome.exe",
+    'git commit -m "kill neurox process"', "docker ps | sls neurox; docker kill web",
+    "uv run --python 3.12 pytest neurox tests", "uv run -q pytest src/neurox -q",
+    "uv run --with neurox pytest a",
+    # silmeyenler
+    r'Copy-Item "$HOME\Documents" D:\Yedek -Recurse', r'Move-Item "$HOME\Downloads\*.jpg" "$HOME\Pictures"',
+    r"gci C:\ -Directory 2>$null", "gci |\n  Select-Object Name,\n    Length",
+    "Get-Process chrome | Stop-Process",
+    r'Compress-Archive "$HOME\Desktop\Foto\*" foto.zip', 'Add-Content notlar.txt "%50 indirim"',
 ]  # fmt: skip
 
 
@@ -252,8 +416,10 @@ def test_ordinary_commands_are_not_blocked(tmp_path, command):
     got = engine(tmp_path, Mode.BYPASS).decide([Action(ActionKind.COMMAND, command, "")])
     if "format C:" in command:  # tırnak içindeki örnek metin de engellenir: güvenli tarafta kalan yanılgı
         assert got.verdict is DENY
-    else:
-        assert got.verdict is ALLOW, got.reason
+        return
+    assert got.verdict is ALLOW, got.reason
+    for mode in (Mode.NORMAL, Mode.EDITS):
+        assert verdict(engine(tmp_path, mode), ActionKind.COMMAND, command) is ASK
 
 
 @pytest.mark.parametrize(
@@ -262,13 +428,59 @@ def test_ordinary_commands_are_not_blocked(tmp_path, command):
         f'Get-ChildItem "{DESKTOP}" | Where-Object {{ $_.Length -gt 0 }} | Remove-Item -Force',
         f'Get-ChildItem "{DESKTOP}" -Filter *.tmp | Remove-Item',
         f'gci "{DESKTOP}" | % {{ if ($_.Length -eq 0) {{ Remove-Item $_.FullName }} }}',
+        f'Get-ChildItem "{DESKTOP}" |\n  Where-Object {{ $_.Length -eq 0 }} |\n  Remove-Item',
+        f'$d = Get-ChildItem "{DESKTOP}" | Where-Object {{ $_.Length -eq 0 }}; $d | Remove-Item',
+        f'$d = Get-ChildItem "{DESKTOP}"; $d[0] | Remove-Item',
+        f'Remove-Item "{DESKTOP}\\*" -Include *.tmp,*.log -Recurse -Force',
+        f'Remove-Item "{DESKTOP}\\*" -Filter *.tmp',
+        f'cd "{DESKTOP}"; if (Test-Path eski.txt) {{ Get-ChildItem | Remove-Item -Recurse }}',
+        f'$l = @(); foreach ($f in gci "{DESKTOP}") {{ if ($f.Length -eq 0) {{ $l += $f }} }}; $l | rm',
+        # başka bir klasöre geçilip dönülmüş: orada çalışmış olabilir
+        f'$k = "del /q *"; cd "{DESKTOP}"; cmd /c $k; cd C:\\projeler',
+        # değişkenin değeri bilinmiyor
+        "$yok | Remove-Item -Recurse",
+        "Get-ChildItem $d | Remove-Item",
+        "$d = if ($a) { gci C:\\ }; $d | Remove-Item",
+        r'$hedef = "D:\Yedek"; robocopy .\src $hedef /MIR',
+        r"robocopy .\src \\nas\yedek /MIR",
+        "robocopy .\\src (Get-Location) /MIR",
+        # silme sırasında hangi klasörde olunduğu belli değil
+        "cd ~; cd proje; npx rimraf .",
+        "cd (git rev-parse --show-toplevel); Remove-Item dist -Recurse",
+        r"$p = 'C:\x'; cd $p; Remove-Item .\dist -Recurse",
     ],
 )
-def test_filtered_delete_in_a_personal_folder_is_always_asked(tmp_path, command):
+def test_risky_or_unclear_delete_is_always_asked(tmp_path, command):
     eng = engine(tmp_path, Mode.BYPASS, allow=["Komut(*)", f"Komut({command})"])
     assert verdict(eng, ActionKind.COMMAND, command) is ASK
     eng.mode = Mode.NORMAL
     assert verdict(eng, ActionKind.COMMAND, command) is ASK
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["'" * 5001, "'" * 5000 + " ", "$x = 'a'; " + "$x += $x; " * 60 + "$x | rm", "(" * 5000, "a |" * 3000],
+    ids=["tirnak", "tirnak-bosluk", "buyuyen-liste", "parantez", "boru"],
+)
+def test_strange_commands_do_not_break_the_check(tmp_path, command):
+    assert verdict(engine(tmp_path, deny=["Oku(**/.env)"]), ActionKind.COMMAND, command) is ASK
+
+
+def test_command_visiting_many_folders_is_asked_without_a_long_wait(tmp_path):
+    """Her adı her klasörde aramak arayüzü saniyelerce bekletiyordu."""
+    eng = engine(tmp_path, Mode.BYPASS, deny=["Oku(~/gizli)"], local_only=["Belgeler/Ozel"])
+    lines = [
+        f'cd "C:\\k\\klasör {i}"; Copy-Item a{i}.txt "D:\\y\\b{i}.txt"; npx rimraf c{i}' for i in range(200)
+    ]
+    start = time.perf_counter()
+    assert verdict(eng, ActionKind.COMMAND, "\n".join(lines)) is ASK
+    assert time.perf_counter() - start < 3
+    assert verdict(eng, ActionKind.COMMAND, "\n".join(lines[:15])) is ALLOW
+    # Aynı iki klasör arasında gidip gelmek çok klasör değildir ve denetimi kısaltmaz.
+    back_and_forth = "cd alt; cd ..\n" * 30
+    assert verdict(eng, ActionKind.COMMAND, back_and_forth + "npx rimraf dist") is ALLOW
+    assert verdict(eng, ActionKind.COMMAND, back_and_forth + "cd ~; npx rimraf Documents; cd C:\\x") is ASK
+    assert verdict(eng, ActionKind.COMMAND, "\n".join([*lines, "cd ~; npx rimraf dist Documents"])) is DENY
 
 
 def test_own_data_is_protected_from_commands_running_inside(tmp_path):
@@ -277,7 +489,8 @@ def test_own_data_is_protected_from_commands_running_inside(tmp_path):
     inside = Action(ActionKind.COMMAND, "Set-Content ayarlar.json '{}'", "", cwd=home)
     above = Action(ActionKind.COMMAND, rf"Set-Content {home.name}\ayarlar.json '{{}}'", "", cwd=home.parent)
     moved = Action(ActionKind.COMMAND, rf"cd {home.parent}; type {home.name}\geri-al\x", "", cwd=tmp_path)
-    for action in (inside, above, moved):
+    back = Action(ActionKind.COMMAND, f"{moved.target}; cd ~", "", cwd=tmp_path)
+    for action in (inside, above, moved, back):
         assert eng.decide([action]).verdict is DENY, action.target
 
 
@@ -368,6 +581,53 @@ def test_command_above_a_local_only_folder(tmp_path, command):
     assert eng.touched_local_only
 
 
+@pytest.mark.parametrize(
+    ("command", "want"),
+    [
+        (r"Get-Content {0}\*\*.txt", ASK),
+        (r"Get-Content {0}\Ö*\*.txt", ASK),
+        (r"Get-ChildItem {0}\*.txt -Recurse", ASK),
+        (r"cd {0}; Get-Content */*.txt", ASK),
+        (r"findstr /si maas {0}\*.txt", ASK),
+        (r'cmd /c "dir /b/s {0}\*.txt"', ASK),
+        (r'cmd /c "dir/s/b {0}\*.txt"', ASK),
+        (r"findstr /in maas {0}\*.txt", ALLOW),
+        (r"Get-Content {0}\*.txt", ALLOW),
+        (r"Get-Content {0}\*.txt -Raw", ALLOW),
+        (r"Get-Content .\*.txt", ALLOW),
+    ],
+)
+def test_wildcard_reaching_a_local_only_folder(tmp_path, command, want):
+    eng = engine(tmp_path / "iş", Mode.BYPASS, local_only=[str(tmp_path / "Belgeler" / "Özel")])
+    action = Action(ActionKind.COMMAND, command.format(tmp_path / "Belgeler"), "")
+    assert eng.decide([action], cloud=True).verdict is want
+    assert eng.decide([action], cloud=False).verdict is ALLOW
+    eng.note_executed([action])
+    assert eng.touched_local_only is (want is ASK)
+
+
+def test_name_of_a_local_only_folder_is_asked_and_its_path_is_blocked(tmp_path):
+    eng = engine(tmp_path / "iş", Mode.BYPASS, local_only=[str(tmp_path / "Belgeler" / "Notlar")])
+    for command in (
+        "Get-Content notlar.txt",
+        'git commit -m "notlar güncellendi"',
+        r"dir C:\projeler\notlar",
+    ):
+        assert verdict(eng, ActionKind.COMMAND, command, cloud=True) is ASK, command
+    for command in (rf"cd {tmp_path}\Belgeler; type Notlar\a.txt", rf"type {tmp_path}\Belgeler\Notlar\a.txt"):
+        assert verdict(eng, ActionKind.COMMAND, command, cloud=True) is DENY, command
+
+
+def test_local_only_drive_does_not_match_every_command(tmp_path):
+    other = "Q:/" if tmp_path.drive.casefold() != "q:" else "R:/"
+    eng = engine(tmp_path, Mode.BYPASS, local_only=[other])
+    for command in ("Get-ChildItem | Sort-Object Name", r"Get-Content .\a.txt"):
+        assert verdict(eng, ActionKind.COMMAND, command, cloud=True) is ALLOW, command
+        eng.note_executed([Action(ActionKind.COMMAND, command, "")])
+    assert not eng.touched_local_only
+    assert verdict(eng, ActionKind.COMMAND, f"type {other}a.txt", cloud=True) is DENY
+
+
 def test_similar_word_is_not_a_local_only_folder(tmp_path):
     eng = engine(tmp_path, Mode.BYPASS, local_only=[str(tmp_path / "alt" / "Ev")])
     elsewhere = Action(ActionKind.COMMAND, "echo evet", "", cwd=Path(r"C:\projeler"))
@@ -412,23 +672,31 @@ def test_may_read_refuses_what_would_be_asked(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("rule", "blocked"),
+    ("rule", "want"),
     [
-        ("{0}/proje/gizli/**", True),
-        ("{0}/proje/gizli/a.txt", True),
-        ("{0}/proje/**", True),
-        ("{0}/**/*.docx", True),
-        ("{0}/proje2/**", False),
-        ("{0}/*.docx", False),
-        ("{0}/*/onemli.txt", True),
-        ("{0}/proje", True),
-        ("**/onemli.txt", True),
+        ("{0}/proje/gizli/**", DENY),
+        ("{0}/proje/gizli/a.txt", DENY),
+        ("{0}/proje/**", DENY),
+        ("{0}/**/*.docx", DENY),
+        ("{0}/proje2/**", ALLOW),
+        ("{0}/*.docx", ALLOW),
+        ("{0}/*/onemli.txt", DENY),
+        ("{0}/proje", DENY),
+        ("**/proje", DENY),
+        # Her klasörde eşleşebilen kural klasör taşımayı yasaklamaz, sordurur.
+        ("**/onemli.txt", ASK),
+        ("*.pem", ASK),
     ],
 )
-def test_deny_rule_below_a_folder_stops_the_whole_folder(tmp_path, rule, blocked):
-    eng = engine(tmp_path, Mode.BYPASS, deny=[f"Sil({rule.format(tmp_path)})"])
+def test_deny_rule_below_a_folder_stops_the_whole_folder(tmp_path, rule, want):
+    rule = f"Sil({rule.format(tmp_path)})"
+    eng = engine(tmp_path, Mode.BYPASS, deny=[rule])
     folder = Action(ActionKind.DELETE, str(tmp_path / "proje"), "", recursive=True)
-    assert (eng.decide([folder]).verdict is DENY) is blocked
+    decision = eng.decide([folder])
+    assert decision.verdict is want
+    assert (rule in decision.reason) is (want is ASK)
+    both = engine(tmp_path, Mode.BYPASS, deny=[rule, f"Sil({tmp_path}/proje/gizli/**)"])
+    assert both.decide([folder]).verdict is DENY
 
 
 def test_strictest_action_wins(tmp_path):

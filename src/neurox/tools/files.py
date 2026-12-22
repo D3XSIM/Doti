@@ -226,7 +226,8 @@ class ReadTool(Tool[ReadArgs]):
         return [Action(ActionKind.READ, str(path), f"Dosyayı oku: {path}")]
 
     async def run(self, args: ReadArgs, ctx: ToolContext) -> ToolResult:
-        return ToolResult(await asyncio.to_thread(self._read, args, resolve_path(args.yol, ctx.cwd)))
+        text = await asyncio.to_thread(self._read, args, resolve_path(args.yol, ctx.cwd))
+        return ToolResult(text, quoted=True)
 
     def _read(self, args: ReadArgs, path: Path) -> str:
         with _os_errors(path):
@@ -462,7 +463,7 @@ def _entry_line(entry: os.DirEntry[str]) -> str:
 class SearchArgs(BaseModel):
     ad: str = Field("*", description="Dosya adı ya da kalıbı. Örnek: *.pdf ya da fatura")
     klasor: str = Field(".", description="Aranacak klasör. Örnek: Belgeler")
-    icerik: str = Field("", description="Dosyanın içinde geçen metin (isteğe bağlı)")
+    icerik: str = Field("", description="Dosyanın içinde geçen metin (isteğe bağlı). Ad arıyorsan boş bırak")
 
 
 @dataclass(slots=True)
@@ -492,7 +493,7 @@ class SearchTool(Tool[SearchArgs]):
     async def run(self, args: SearchArgs, ctx: ToolContext) -> ToolResult:
         root = resolve_path(args.klasor, ctx.cwd)
         search = _Search(root, _name_pattern(args.ad), fold(args.icerik), ctx.may_read)
-        return ToolResult(await asyncio.to_thread(self._search, search))
+        return ToolResult(await asyncio.to_thread(self._search, search), quoted=bool(args.icerik))
 
     def _search(self, search: _Search) -> str:
         _require_folder(search.root)
@@ -554,7 +555,8 @@ def _walk(search: _Search) -> Iterator[os.DirEntry[str]]:
 def _matches(entry: os.DirEntry[str], search: _Search) -> list[str]:
     if not fnmatch.fnmatchcase(fold(entry.name), search.pattern):
         return []
-    if not search.needle:
+    # Model aradığı adı içerik alanına yazabiliyor; adında geçen de sonuçtur.
+    if not search.needle or search.needle in fold(entry.name):
         return [f"{'[klasör] ' if entry.is_dir() else ''}{entry.path}"]
     try:
         # Bağlantı izin verilen klasörün dışını gösterebilir.

@@ -87,7 +87,9 @@ class CommandTool(Tool[CommandArgs]):
             raise
         except OSError as exc:
             raise ToolError(f"Komut başlatılamadı: {exc.strerror or exc}") from exc
-        return ToolResult(_report(outcome, folder), is_error=outcome.exit_code != 0)
+        return ToolResult(
+            _report(outcome, folder), is_error=outcome.exit_code != 0, quoted=bool(outcome.output)
+        )
 
 
 def _working_dir(args: CommandArgs, ctx: ToolContext) -> Path:

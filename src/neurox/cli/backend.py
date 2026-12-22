@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from urllib.parse import urlsplit
+
 from rich.progress import BarColumn, DownloadColumn, Progress, TextColumn, TransferSpeedColumn
 
 from neurox.cli.view import View
@@ -15,6 +17,12 @@ from neurox.providers import keys
 from neurox.providers.base import ModelInfo, Provider
 from neurox.providers.cloud import CLOUD_SERVICES, create_cloud_provider, default_model
 from neurox.providers.local import ChatCompletionsProvider
+
+
+def server_of(url: str) -> str:
+    """Onay ve anahtar bu sunucuya aittir: ``https://openrouter.ai``."""
+    parts = urlsplit(url if "://" in url else f"http://{url}")
+    return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}".casefold()
 
 
 class BackendError(Exception):
@@ -113,7 +121,7 @@ class Backend:
             raise BackendError("Önce adresi ve modeli ayarla: `neurox adres http://127.0.0.1:1234/v1 MODEL`")
         provider = ChatCompletionsProvider.for_url(url, model, keys.get_key("uyumlu") or "")
         if provider.is_cloud:
-            await self._warn_once("uyumlu", url, True)
+            await self._warn_once(f"uyumlu {server_of(url)}", server_of(url), True)
         return provider
 
     async def _warn_once(self, provider_id: str, name: str, interactive: bool) -> None:

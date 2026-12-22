@@ -414,9 +414,14 @@ async def test_other_text_is_left_alone(text: str) -> None:
     assert done.stop_reason == "end"
 
 
-async def test_no_recovery_without_permission_to_call() -> None:
+async def test_unknown_calls_stay_visible_as_text() -> None:
     assert (await leak(HERMES, tools=[]))[0] == HERMES
-    assert (await leak(HERMES, allow_tools=False))[0] == HERMES
+
+
+async def test_forbidden_call_is_hidden_but_reported() -> None:
+    shown, done = await leak(HERMES, allow_tools=False)
+    assert shown == ""
+    assert [call.name for call in done.message.tool_calls] == ["dosya_yaz"]
 
 
 async def test_leaked_copy_of_real_call_is_dropped() -> None:

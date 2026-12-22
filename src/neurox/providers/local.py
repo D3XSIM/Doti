@@ -138,7 +138,8 @@ class ChatCompletionsProvider(Provider):
         self, messages: Sequence[Message], tools: Sequence[ToolSpec], options: GenOptions
     ) -> AsyncIterator[StreamEvent]:
         payload = self._build_payload(messages, tools, options)
-        recoverable = {tool.name: tool.parameters for tool in tools} if options.allow_tools else {}
+        # Araçlar kapalıyken de ayıklanır: ham <tool_call> metni kullanıcıya görünmesin.
+        recoverable = {tool.name: tool.parameters for tool in tools}
         for attempt in range(1, _MAX_ATTEMPTS + 1):
             started = False
             try:

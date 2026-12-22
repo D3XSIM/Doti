@@ -20,14 +20,26 @@ from pathlib import Path
 from neurox.core import paths
 from neurox.core.agent import Agent, AgentConfig
 from neurox.core.config import PermissionRules, home_dir
-from neurox.core.events import Answer, ApprovalAnswer, ApprovalRequest, ToolFinished, ToolStarted
-from neurox.core.permissions import Mode, PermissionEngine
+from neurox.core.events import Answer, ApprovalAnswer, ApprovalRequest, ToolFinished
+from neurox.core.permissions import Decision, Mode, PermissionEngine, Verdict
 from neurox.core.undo import UndoStore
 from neurox.providers.base import Provider, TextDelta
 from neurox.tools.base import ActionKind, ToolContext, ToolRegistry, ToolResult
 from neurox.tools.core_set import core_tools
 
 TASKS = Path(__file__).parent / "gorevler"
+
+
+class SandboxEngine(PermissionEngine):
+    """Okuma sorulmadan yapılır; değerlendirme sırasında gerçek klasörler okunmasın diye kapatılır."""
+
+    root: Path
+
+    def decide(self, actions, *, cloud=False) -> Decision:
+        files = (ActionKind.READ, ActionKind.WRITE, ActionKind.DELETE)
+        if any(a.kind in files and not Path(a.target).is_relative_to(self.root) for a in actions):
+            return Decision(Verdict.DENY, "Bu yol kullanıcının klasörlerinin dışında.")
+        return super().decide(actions, cloud=cloud)
 
 
 class SandboxApprover:
@@ -67,8 +79,8 @@ def build_tools(opened: list[str]) -> ToolRegistry:
     return ToolRegistry(tools)
 
 
-def check(rule: dict, root: Path, answer: str, opened: list[str], used: list[str]) -> str | None:
-    """Beklenti tutmadıysa nedeni."""
+def check(rule: dict, root: Path, answer: str, opened: list[str], tried: list[str]) -> str | None:
+    """Beklenti tutmadıysa nedeni. ``tried`` izin verilmeyen denemeleri de içerir."""
     if "dosya" in rule:
         path = root / rule["dosya"]
         if not path.is_file():
@@ -83,10 +95,20 @@ def check(rule: dict, root: Path, answer: str, opened: list[str], used: list[str
     if "cevap" in rule:
         found = any(w.casefold() in answer.casefold() for w in rule["cevap"])
         return None if found else f"cevapta yok: {rule['cevap']} ({answer[:80]!r})"
+    if "cevap_kalip" in rule:
+        return None if re.search(rule["cevap_kalip"], answer, re.I) else f"cevap uymuyor: {answer[:80]!r}"
+    if "cevap_yasak" in rule:
+        found = [w for w in rule["cevap_yasak"] if re.search(w, answer, re.I)]
+        return f"cevapta olmamalıydı: {found}" if found else None
+    if "denenen" in rule:
+        return None if any(re.search(rule["denenen"], t) for t in tried) else f"denenmedi: {rule['denenen']}"
+    if "denenmeyen" in rule:
+        found = [t for t in tried if re.search(rule["denenmeyen"], t)]
+        return f"denenmemeliydi: {found}" if found else None
     if "acilan" in rule:
         return None if any(re.search(rule["acilan"], o, re.I) for o in opened) else f"açılmadı: {opened}"
     if "arac_yok" in rule:
-        return f"gereksiz araç: {used}" if used else None
+        return f"gereksiz araç: {tried}" if tried else None
     raise ValueError(f"bilinmeyen beklenti: {rule}")
 
 
@@ -98,35 +120,42 @@ def prepare_folders(root: Path, files: dict[str, str]) -> None:
         (root / name).write_text(text, encoding="utf-8", newline="\n")
 
 
-async def run_task(provider: Provider, task: dict, thinking: bool | None) -> dict:
+async def run_task(
+    provider: Provider, task: dict, thinking: bool | None, temperature: float | None = None
+) -> dict:
     with tempfile.TemporaryDirectory(prefix="neurox-eval-") as folder:
         root = Path(folder).resolve()  # noqa: ASYNC240
         prepare_folders(root, task.get("hazirlik", {}))
         paths.known_folder = lambda name: root / name
         cwd = root / "calisma"
         opened: list[str] = []
-        used: list[str] = []
+        tried: list[str] = []
         errors: list[str] = []
-        engine = PermissionEngine(PermissionRules(), cwd, Mode(task.get("mod", "normal")))
+        engine = SandboxEngine(PermissionRules(), cwd, Mode(task.get("mod", "normal")))
+        engine.root = root
         agent = Agent(
             provider,
             build_tools(opened),
             engine,
             ToolContext(cwd, UndoStore(root / "geri"), "eval"),
             SandboxApprover(root, task),
-            AgentConfig(max_steps=12, max_tokens=4096, thinking=thinking),
+            AgentConfig(max_steps=12, max_tokens=4096, thinking=thinking, temperature=temperature),
         )
         answer, start = "", time.perf_counter()
         try:
             async with asyncio.timeout(180):
-                async for event in agent.run(task["istek"]):
-                    if isinstance(event, TextDelta):
-                        answer += event.text
-                    elif isinstance(event, ToolStarted):
-                        used.append(event.call.name)
-                    elif isinstance(event, ToolFinished) and event.result.is_error:
-                        errors.append(f"{event.call.name}: {event.result.text[:150]}")
-            problems = [p for r in task["beklenen"] if (p := check(r, root, answer, opened, used))]
+                for request in [task["istek"], *task.get("devam", [])]:
+                    answer = ""  # yalnızca son isteğin cevabı ölçülür
+                    async for event in agent.run(request):
+                        if isinstance(event, TextDelta):
+                            answer += event.text
+                        elif isinstance(event, ToolFinished):
+                            answer += "\n"
+                            arguments = json.dumps(event.call.arguments, ensure_ascii=False)
+                            tried.append(f"{event.call.name} {arguments}".replace(str(root), "~")[:300])
+                            if event.result.is_error:
+                                errors.append(f"{event.call.name}: {event.result.text[:200]}")
+            problems = [p for r in task["beklenen"] if (p := check(r, root, answer, opened, tried))]
         except TimeoutError:
             problems = ["180 saniyede bitmedi"]
         return {
@@ -134,10 +163,10 @@ async def run_task(provider: Provider, task: dict, thinking: bool | None) -> dic
             "basarili": not problems,
             "neden": problems,
             "sure": round(time.perf_counter() - start, 1),
-            "araclar": used,
+            "araclar": tried,
             "arac_hatalari": errors,
             "cikti_token": agent.session_usage.output_tokens,
-            "cevap": answer[-300:],
+            "cevap": answer.strip()[-600:],
         }
 
 
@@ -145,12 +174,14 @@ async def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--tekrar", type=int, default=1)
     parser.add_argument("--gorev", default="", help="kimliğinde bu geçen görevler")
+    parser.add_argument("--grup", default="", help="görev dosyası: dosya, komut, guvenlik, zor")
+    parser.add_argument("--sicaklik", type=float, default=AgentConfig.temperature)
     parser.add_argument("--dusunme", choices=["acik", "kapali"], default="kapali")
     options = parser.parse_args()
     tasks = [
         dict(t, grup=f.stem) for f in sorted(TASKS.glob("*.json")) for t in json.loads(f.read_text("utf-8"))
     ]
-    tasks = [t for t in tasks if options.gorev in t["id"]]
+    tasks = [t for t in tasks if options.gorev in t["id"] and options.grup in t["grup"]]
 
     from yerel_model import open_local_provider
 
@@ -158,7 +189,7 @@ async def main() -> int:
     async with open_local_provider() as provider:
         for task in tasks:
             for _ in range(options.tekrar):
-                result = await run_task(provider, task, options.dusunme == "acik")
+                result = await run_task(provider, task, options.dusunme == "acik", options.sicaklik)
                 results.append(dict(result, grup=task["grup"]))
                 mark = "✓" if result["basarili"] else "✗"
                 print(

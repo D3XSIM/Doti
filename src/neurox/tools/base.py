@@ -65,6 +65,7 @@ class ToolResult:
     is_error: bool = False
     images: list[Image] = field(default_factory=list)
     untrusted: bool = False  # web gibi dış kaynaktan gelen içerik
+    quoted: bool = False  # metin, dosya ya da komut çıktısı gibi başkasının yazdığı içerik taşıyor
 
 
 class ToolError(Exception):

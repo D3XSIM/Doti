@@ -183,6 +183,7 @@ async def test_search_by_name_and_content(ctx: ToolContext) -> None:
     assert "1 sonuç" in found
     assert "Bakılmayan klasörler: node_modules" in found
     assert "Fatura-1.TXT, satır 2: Toplam IŞIK" in await run(ctx, "dosya_ara", ad="**/*.txt", icerik="ışık")
+    assert "Fatura-1.TXT" in await run(ctx, "dosya_ara", icerik="fatura-1")  # adında geçen de bulunur
     assert "bulunamadı" in await run(ctx, "dosya_ara", ad="*.pdf")
     with pytest.raises(ToolError, match="klasor alanına"):
         await run(ctx, "dosya_ara", ad="Belgeler/*.pdf")

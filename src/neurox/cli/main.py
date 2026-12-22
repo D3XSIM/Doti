@@ -8,14 +8,17 @@ import getpass
 import sys
 import uuid
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from prompt_toolkit import PromptSession
 from rich.console import Console
 
 from neurox import __version__
 from neurox.cli.view import DenyAll, View
 from neurox.core.config import Settings, SettingsError, undo_dir
 from neurox.core.permissions import Mode, Rule
+
+if TYPE_CHECKING:
+    from prompt_toolkit import PromptSession
 
 _CLOUD = ["openai", "gemini", "claude", "grok"]
 
@@ -52,15 +55,30 @@ def main() -> None:
     if options.komut == "anahtar":
         sys.exit(_keys(options, console))
     if options.komut == "adres":
-        settings.compat_base_url = options.url
-        settings.models["uyumlu"] = options.model_adi
-        settings.save()
-        console.print("Kaydedildi. Kullanmak için: neurox --saglayici uyumlu", markup=False)
-        return
+        sys.exit(_set_address(options, settings, console))
     try:
         sys.exit(asyncio.run(_run(options, settings, console)))
     except KeyboardInterrupt:
         sys.exit(130)
+
+
+def _set_address(options: argparse.Namespace, settings: Settings, console: Console) -> int:
+    from neurox.cli.backend import server_of
+    from neurox.providers import keys
+
+    old = settings.compat_base_url
+    try:
+        # Eski sunucunun anahtarı yeni sunucuya gönderilmesin.
+        if old and server_of(old) != server_of(options.url) and keys.delete_key("uyumlu"):
+            console.print("Önceki sunucunun API anahtarı silindi. Gerekiyorsa: neurox anahtar ekle uyumlu")
+    except keys.KeyStoreError as error:
+        console.print(f"Adres değiştirilmedi: {error}", style="red", markup=False)
+        return 1
+    settings.compat_base_url = options.url
+    settings.models["uyumlu"] = options.model_adi
+    settings.save()
+    console.print("Kaydedildi. Kullanmak için: neurox --saglayici uyumlu", markup=False)
+    return 0
 
 
 def _keys(options: argparse.Namespace, console: Console) -> int:
@@ -99,6 +117,26 @@ def _key_command(options: argparse.Namespace, console: Console) -> int:
     return 0
 
 
+_NO_CONSOLE = (
+    "Sohbet için gerçek bir Windows konsolu gerekiyor. PowerShell ya da Windows Terminal'de çalıştır. "
+    'Tek bir istek için: neurox -p "isteğin"'
+)
+
+
+def _open_prompt() -> PromptSession[str] | None:
+    """Klavyeden soru sorulamıyorsa (Git Bash, yönlendirilmiş çıktı) ``None``; sorular hayır sayılır."""
+    from prompt_toolkit import PromptSession
+
+    if not sys.stdin.isatty():
+        return None
+    try:
+        return PromptSession()
+    except Exception as error:  # prompt_toolkit'in konsol hatası yalnızca Windows'ta tanımlı
+        if type(error).__name__ != "NoConsoleScreenBufferError":
+            raise
+        return None
+
+
 async def _run(options: argparse.Namespace, settings: Settings, console: Console) -> int:
     # Ağır modüller burada yüklenir ki `neurox --help` ve anahtar komutları hızlı açılsın.
     from neurox.cli.backend import Backend, BackendError
@@ -112,7 +150,10 @@ async def _run(options: argparse.Namespace, settings: Settings, console: Console
     from neurox.tools.base import ToolContext, ToolRegistry
     from neurox.tools.core_set import core_tools
 
-    asker: PromptSession[str] | None = PromptSession() if options.istek is None else None
+    asker = None if options.istek is not None else _open_prompt()
+    if asker is None and options.istek is None and options.komut is None:
+        console.print(_NO_CONSOLE, style="red", markup=False)
+        return 1
 
     async def ask(question: str) -> str:
         return await asker.prompt_async(question) if asker else ""

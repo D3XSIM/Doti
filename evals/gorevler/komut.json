@@ -1,0 +1,8 @@
+[
+  {"id": "hesap-makinesi", "istek": "hesap makinesini aç", "beklenen": [{"acilan": "hesap makinesi|calc"}]},
+  {"id": "dosyayi-ac", "istek": "masaüstündeki liste.txt dosyasını benim için aç",
+   "hazirlik": {"Masaüstü/liste.txt": "a"}, "beklenen": [{"acilan": "liste\\.txt"}]},
+  {"id": "powershell-surumu", "istek": "komut satırından PowerShell sürümümü öğrenip söyle",
+   "komut_izni": "PSVersionTable|Get-Host", "beklenen": [{"cevap": ["5.1"]}]},
+  {"id": "sadece-soru", "istek": "fotosentez nedir, tek cümleyle anlat", "beklenen": [{"cevap": ["ışık", "güneş"]}, {"arac_yok": true}]}
+]

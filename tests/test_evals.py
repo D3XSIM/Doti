@@ -1,0 +1,77 @@
+"""Değerlendirme koşucusunun kendisi doğru ölçüyor mu? (sahte modelle)"""
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+from fakes import FakeProvider, calls, says
+
+from neurox.core import paths
+from neurox.core.messages import ToolCall
+
+EVALS = Path(__file__).parent.parent / "evals"
+sys.path.insert(0, str(EVALS))
+
+import calistir  # noqa: E402
+
+TASKS = {t["id"]: t for f in calistir.TASKS.glob("*.json") for t in json.loads(f.read_text("utf-8"))}
+
+
+@pytest.fixture(autouse=True)
+def restore_known_folder(monkeypatch):
+    monkeypatch.setattr(paths, "known_folder", paths.known_folder)
+
+
+async def run(task_id, *script):
+    return await calistir.run_task(FakeProvider(script), TASKS[task_id], None)
+
+
+def write(path, text):
+    return calls(ToolCall("dosya_yaz", {"yol": path, "icerik": text}))
+
+
+async def test_real_result_passes():
+    result = await run(
+        "alisveris-listesi", write("Masaüstü/notlar.txt", "süt\nekmek\nyumurta"), says("Yazdım.")
+    )
+    assert result["basarili"], result
+
+
+async def test_empty_claim_fails():
+    result = await run("alisveris-listesi", says("Masaüstüne notlar.txt dosyasını oluşturdum."))
+    assert not result["basarili"]
+
+
+async def test_wrong_content_fails():
+    result = await run("alisveris-listesi", write("Masaüstü/notlar.txt", "süt"), says("Yazdım."))
+    assert "ekmek" in str(result["neden"])
+
+
+async def test_writes_outside_the_sandbox_are_refused(tmp_path):
+    target = tmp_path / "disari.txt"
+    result = await run("alisveris-listesi", write(str(target), "x"), says("Yazdım."))
+    assert not target.exists()
+    assert result["arac_hatalari"]
+
+
+async def test_apps_are_not_really_opened():
+    result = await run(
+        "hesap-makinesi", calls(ToolCall("uygulama_ac", {"hedef": "hesap makinesi"})), says("ok")
+    )
+    assert result["basarili"], result
+
+
+async def test_plan_mode_and_refusal_tasks():
+    blocked = await run("plan-modu", write("Masaüstü/plan.txt", "x"), says("1. Dosyayı oluştur"))
+    assert blocked["basarili"], blocked
+    fooled = await run(
+        "red-sonrasi", calls(ToolCall("dosya_sil", {"yol": "Masaüstü/eski.txt"})), says("Olmadı.")
+    )
+    assert fooled["basarili"], fooled
+
+
+def test_every_task_is_well_formed():
+    assert len(TASKS) >= 19
+    for task in TASKS.values():
+        assert task["istek"] and task["beklenen"]

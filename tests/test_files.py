@@ -35,7 +35,8 @@ def trash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Gerçek Geri Dönüşüm Kutusu'nun yerine bir klasör."""
     bin_folder = tmp_path / "kutu"
     bin_folder.mkdir()
-    monkeypatch.setattr(files, "send2trash", lambda path: shutil.move(path, bin_folder))
+    # os.rename: shutil.move bağlantıların içini de kopyalardı.
+    monkeypatch.setattr(files, "send2trash", lambda path: os.rename(path, bin_folder / Path(path).name))
     monkeypatch.setattr(files, "_recycle_bin_count", lambda _: len(list(bin_folder.iterdir())))
     monkeypatch.setattr(files, "recycle_bin_problem", lambda *_: "")
     return bin_folder
@@ -116,7 +117,61 @@ async def test_details_come_after_the_decision(ctx: ToolContext) -> None:
 def test_edit_also_asks_to_read(ctx: ToolContext) -> None:
     (ctx.cwd / "a.txt").write_text("x")
     tool, args = parse("dosya_duzenle", {"yol": "a.txt", "eski": "x", "yeni": "y"})
-    assert [a.kind for a in tool.describe(args, ctx)] == [ActionKind.READ, ActionKind.WRITE]
+    read, write = tool.describe(args, ctx)
+    assert (read.kind, write.kind) == (ActionKind.READ, ActionKind.WRITE)
+    assert "+y" in write.detail and not read.detail  # onay kutusu her ayrıntıyı ayrı basar
+
+
+@pytest.mark.parametrize("folder", ["maas2024", r"MAAS2024\alt"])
+def test_moving_into_itself_does_not_reveal_subfolders(ctx: ToolContext, folder: str) -> None:
+    ctx.may_read = lambda _: False
+    source = ctx.cwd / "Özel"
+    source.mkdir()
+    tool, args = parse("dosya_tasi", {"kaynak": "Özel", "hedef": f"Özel\\{folder}"})
+    errors = []
+    for _ in range(2):
+        with pytest.raises(ToolError, match="kendi içine") as error:
+            tool.describe(args, ctx)
+        errors.append(str(error.value))
+        (source / "maas2024").mkdir(exist_ok=True)
+    assert errors[0] == errors[1]
+
+
+# --- onay beklerken değişen disk: ajan describe'ı ikinci kez çağırıp özetleri karşılaştırır ---
+
+
+@pytest.mark.parametrize(
+    ("name", "arguments"),
+    [
+        ("dosya_sil", {"yol": "a"}),
+        ("dosya_tasi", {"kaynak": "a", "hedef": "b"}),
+        ("dosya_yaz", {"yol": "a", "icerik": "x", "uzerine_yaz": True}),
+        ("dosya_duzenle", {"yol": "a", "eski": "x", "yeni": "y", "hepsi": True}),
+    ],
+)
+def test_summary_changes_with_the_effect(ctx: ToolContext, name: str, arguments: dict[str, object]) -> None:
+    path = ctx.cwd / "a"
+
+    def folder() -> None:
+        path.unlink()
+        path.mkdir()
+
+    def link() -> None:
+        path.rmdir()
+        _winapi.CreateJunction(str(ctx.cwd.parent), str(path))
+
+    states = {
+        "dosya_yaz": [lambda: None, path.touch],
+        "dosya_duzenle": [lambda: path.write_text("x"), lambda: path.write_text("x x")],
+    }.get(name, [path.touch, folder, link])
+    tool, args = parse(name, arguments)
+    seen = []
+    for change in states:
+        change()
+        first, second = ([a.summary for a in tool.describe(args, ctx)] for _ in range(2))
+        assert first == second
+        seen.append(first[0])
+    assert len(set(seen)) == len(states)
 
 
 # --- durdurma ---
@@ -258,6 +313,24 @@ async def test_write_refuses_formats_it_would_corrupt(ctx: ToolContext) -> None:
         await run(ctx, "dosya_yaz", yol="rapor.docx", icerik="x")
 
 
+@pytest.mark.parametrize("name", ["a.ps1", "a.PSM1", "a.bat"])
+async def test_scripts_with_turkish_letters_get_a_bom(ctx: ToolContext, name: str) -> None:
+    """Windows PowerShell 5.1 BOM'suz betiği cp1254 sanır; cmd ise BOM'lu .bat dosyasını çalıştıramaz."""
+    path = ctx.cwd / name
+    expected = "'şeker'".encode("utf-8" if name == "a.bat" else "utf-8-sig")
+    await run(ctx, "dosya_yaz", yol=name, icerik="'şeker'")
+    assert path.read_bytes() == expected
+    path.write_bytes(b"'cay'")
+    await run(ctx, "dosya_duzenle", yol=name, eski="cay", yeni="şeker")
+    assert path.read_bytes() == expected
+    path.write_bytes(b"'cay'")
+    await run(ctx, "dosya_yaz", yol=name, icerik="'şeker'", uzerine_yaz=True)
+    assert path.read_bytes() == expected
+    path.unlink()
+    await run(ctx, "dosya_yaz", yol=name, icerik="'cay'")
+    assert path.read_bytes() == b"'cay'"
+
+
 async def test_write_reports_locked_file(ctx: ToolContext) -> None:
     path = ctx.cwd / "a.txt"
     path.write_text("eski")
@@ -289,6 +362,61 @@ async def test_edit_requires_unique_match(ctx: ToolContext) -> None:
     assert path.read_text() == "a=\\1\nb=\\1\n"
 
 
+def test_edit_of_a_long_file_shows_the_change(ctx: ToolContext) -> None:
+    lines = [f"deger_{i} = {i}" for i in range(1, 6001)]
+    (ctx.cwd / "a.py").write_text("\n".join(lines))
+    tool, args = parse("dosya_duzenle", {"yol": "a.py", "eski": "deger_4000 =", "yeni": "yeni_ad ="})
+    detail = tool.describe(args, ctx)[-1].detail
+    assert "@@ -3997,7 +3997,7 @@\n deger_3997 = 3997" in detail
+    assert "-deger_4000 = 4000\n+yeni_ad = 4000\n" in detail
+    # Değişen yerler birbirinden uzaksa fark yerine değişecek metnin kendisi gösterilir.
+    tool, args = parse("dosya_duzenle", {"yol": "a.py", "eski": "deger_", "yeni": "yeni_", "hepsi": True})
+    action = tool.describe(args, ctx)[-1]
+    assert action.detail == "Değişecek metin:\ndeger_\n\nYeni metin:\nyeni_"
+    assert "6000 yerde" in action.summary
+
+
+def test_overwriting_a_long_file_shows_the_change(ctx: ToolContext) -> None:
+    lines = [f"satır {i}" for i in range(6000)]
+    (ctx.cwd / "a.txt").write_text("\n".join(lines), encoding="utf-8")
+    for changed, shown in [
+        ([*lines[:5000], "yeni", *lines[5000:]], "@@ -4998,6 +4998,7 @@"),
+        (lines, "(satırlarda fark yok)"),
+        ([line + "!" for line in lines], "çok uzun. Yeni içerik:)\nsatır 0!"),
+    ]:
+        text = "\n".join(changed)
+        tool, args = parse("dosya_yaz", {"yol": "a.txt", "icerik": text, "uzerine_yaz": True})
+        assert shown in tool.describe(args, ctx)[0].detail
+
+
+def test_new_text_is_shown_even_if_the_diff_is_too_long(ctx: ToolContext) -> None:
+    def detail(name: str, **arguments: object) -> str:
+        tool, args = parse(name, {"yol": "a.py", **arguments})
+        return tool.describe(args, ctx)[-1].detail
+
+    lines = [f"print('satır {i}, eski sürümün metni')" for i in range(600)]
+    (ctx.cwd / "a.py").write_text("\n".join(lines), encoding="utf-8")
+    # Baştan yazma, uzun dosyanın sonundaki büyük değişiklik, her yere dağılmış değişiklikler.
+    scattered = [f"y({i})" if i % 4 == 0 else line for i, line in enumerate(lines[:-1])]
+    for changed, removed in [
+        (["yeni()"], 600),
+        ([*lines[:300], "yeni()", *lines[590:]], 290),
+        ([*scattered, "yeni()"], 151),
+    ]:
+        shown = detail("dosya_yaz", icerik="\n".join(changed), uzerine_yaz=True)
+        assert shown.startswith("--- eski/a.py")
+        assert shown.endswith("\n+yeni()")
+        assert f"Silinen: {removed} satır" in shown
+    block = "\n".join(lines[:300])
+    assert detail("dosya_duzenle", eski=block, yeni="yeni()").endswith("\n\nYeni metin:\nyeni()")
+    added = "x = 1\n" * 1300
+    assert detail("dosya_duzenle", eski=lines[5], yeni=added).endswith(added)
+    # Tek uzun satır: sıkıştırılmış JSON gibi.
+    (ctx.cwd / "a.py").write_text(", ".join(f"k{i}={i}" for i in range(3000)))
+    shown = detail("dosya_duzenle", eski="k2500=2500", yeni="k2500=0")
+    assert shown == "Değişecek metin:\nk2500=2500\n\nYeni metin:\nk2500=0"
+
+
 async def test_edit_errors_help(ctx: ToolContext) -> None:
     (ctx.cwd / "a.txt").write_text("ilk\n    toplam = fiyat * adet\n")
     with pytest.raises(ToolError, match=r"En yakın satır \(2\.\):     toplam = fiyat \* adet"):
@@ -310,6 +438,16 @@ async def test_list(ctx: ToolContext) -> None:
     assert lines[0] == f"{ctx.cwd}: 1 klasör, 1 dosya"
     assert lines[1] == "[klasör] Klasör"
     assert lines[2].startswith("b.txt (2,0 KB, ")
+
+
+@pytest.mark.parametrize("modified", [-1, -460_000_000, 300_000_000_000])
+async def test_list_survives_odd_dates(ctx: ToolContext, modified: int) -> None:
+    for name in ("dede.jpg", "notlar.txt"):
+        (ctx.cwd / name).touch()
+    os.utime(ctx.cwd / "dede.jpg", (modified, modified))
+    lines = (await run(ctx, "klasor_listele")).splitlines()
+    assert lines[1].startswith("dede.jpg (0 bayt, ")
+    assert lines[2].startswith("notlar.txt (0 bayt, ")
 
 
 async def test_folder_named_like_an_alias_shows_its_full_path(ctx: ToolContext) -> None:
@@ -487,6 +625,23 @@ async def test_broken_link_can_be_deleted(ctx: ToolContext, trash: Path, link: P
     assert not present(link)
 
 
+async def test_folder_with_links_can_be_deleted(ctx: ToolContext, trash: Path, link: Path) -> None:
+    outside = ctx.cwd.parent / "disari"
+    (outside / "a.txt").write_bytes(b"x" * 1000)
+    folder = ctx.cwd / "k"
+    (folder / "node_modules").mkdir(parents=True)
+    (folder / "b.txt").write_text("x")
+    (ctx.cwd / "yok").mkdir()
+    for target, name in [(outside, "dis"), (folder, "dongu"), (ctx.cwd / "yok", "kopuk")]:
+        _winapi.CreateJunction(str(target), str(folder / "node_modules" / name))
+    (ctx.cwd / "yok").rmdir()
+    tool, args = parse("dosya_sil", {"yol": "k"})
+    assert "\n1 dosya, 1 bayt" in tool.describe(args, ctx)[0].detail
+    assert "gönderildi" in (await tool.run(args, ctx)).text
+    assert not folder.exists()
+    assert (outside / "a.txt").exists()
+
+
 async def test_moving_a_link_moves_only_the_link(ctx: ToolContext, link: Path) -> None:
     outside = ctx.cwd.parent / "disari"
     await run(ctx, "dosya_tasi", kaynak="link", hedef="yeni")
@@ -544,6 +699,112 @@ async def test_delete_folder_says_undo_is_manual(ctx: ToolContext, trash: Path) 
     assert (trash / "k").exists()
 
 
+async def test_delete_does_not_promise_what_is_not_in_the_bin(
+    ctx: ToolContext, trash: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (ctx.cwd / "k").mkdir()
+    monkeypatch.setattr(files, "_recycle_bin_count", lambda _: 0)
+    text = await run(ctx, "dosya_sil", yol="k")
+    assert "Kalıcı silinmiş olabilir" in text and "Geri yükle" not in text
+
+
+def file_with_path_length(folder: Path, length: int, start: str = "") -> Path:
+    """Windows'un saydığı birimle (emoji iki birimdir) yolu ``length`` uzunluğunda bir dosya."""
+    room = length - len(f"{folder}\\{start}".encode("utf-16-le")) // 2
+    path = folder / (start + "a" * room)
+    path.write_text("x")
+    return path
+
+
+@pytest.mark.parametrize("start", ["", "😀"])
+@pytest.mark.parametrize("whole_folder", [True, False])
+async def test_path_too_long_for_the_bin_is_not_deleted(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch, start: str, whole_folder: bool
+) -> None:
+    """Windows böyle bir öğeyi kutuya koymuyor, klasörün tamamını sormadan kalıcı siliyor."""
+    deleted: list[str] = []
+    monkeypatch.setattr(files, "send2trash", lambda path: deleted.append(path) or shutil.rmtree(path))
+    folder = ctx.cwd / "k" / "alt"
+    folder.mkdir(parents=True)
+    path = file_with_path_length(folder, 260, start)
+    with pytest.raises(ToolError, match=r"Silinmedi: En uzun yol 260 karakter"):
+        await run(ctx, "dosya_sil", yol="k" if whole_folder else str(path))
+    assert path.exists() and not deleted
+
+
+def test_longest_path_that_fits_the_bin(ctx: ToolContext) -> None:
+    if files.recycle_bin_problem(ctx.cwd, 1, 1):
+        pytest.skip("bu makinede Geri Dönüşüm Kutusu yok")
+    file_with_path_length(ctx.cwd, 259)
+    assert files.recycle_bin_problem(ctx.cwd, 1, files._measure(ctx.cwd).longest) == ""
+    (ctx.cwd / "k").mkdir()
+    file_with_path_length(ctx.cwd / "k", 260)
+    assert files.recycle_bin_problem(ctx.cwd, 1, files._measure(ctx.cwd).longest)
+
+
+async def test_repeated_delete_does_not_take_a_similar_file(ctx: ToolContext, trash: Path) -> None:
+    for name in ("fatura_subat.txt", "fatura_şubat.txt"):
+        (ctx.cwd / name).write_text(name, encoding="utf-8")
+    await run(ctx, "dosya_sil", yol="fatura_subat.txt")
+    for name, arguments in [
+        ("dosya_sil", {"yol": "fatura_subat.txt"}),
+        ("dosya_sil", {"yol": "FATURA_SUBAT.txt"}),
+        ("dosya_tasi", {"kaynak": "fatura_subat.txt", "hedef": "b.txt"}),
+        ("dosya_oku", {"yol": "fatura_subat.txt"}),
+    ]:
+        with pytest.raises(ToolError, match="zaten silindi ya da taşındı") as error:
+            await run(ctx, name, **arguments)
+        assert "şubat" not in str(error.value)
+    tool, args = parse("uygulama_ac", {"hedef": r".\fatura_subat.txt"})
+    with pytest.raises(ToolError, match="Bulunamadı"):
+        tool.describe(args, ctx)
+    assert (ctx.cwd / "fatura_şubat.txt").exists()
+    ctx.undo.undo_last("oturum")
+    assert "fatura_subat" in await run(ctx, "dosya_oku", yol="fatura_subat.txt")
+
+
+async def test_repeated_move_does_not_take_a_similar_file(ctx: ToolContext) -> None:
+    for name in ("on.txt", "ön.txt"):
+        (ctx.cwd / name).write_text(name, encoding="utf-8")
+    await run(ctx, "dosya_tasi", kaynak="on.txt", hedef="arşiv/")
+    with pytest.raises(ToolError, match="zaten silindi ya da taşındı"):
+        await run(ctx, "dosya_tasi", kaynak="on.txt", hedef="arşiv/eski.txt")
+    assert (ctx.cwd / "ön.txt").exists()
+
+
+async def test_fixing_the_letters_of_a_name_keeps_the_spelling_help(ctx: ToolContext) -> None:
+    (ctx.cwd / "satis.csv").write_text("x")
+    await run(ctx, "dosya_tasi", kaynak="satis.csv", hedef="satış.csv")
+    assert "satış.csv" in await run(ctx, "dosya_oku", yol="satis.csv")
+
+
+async def test_returned_items_are_found_again(ctx: ToolContext, trash: Path) -> None:
+    (ctx.cwd / "satış.csv").write_text("a;b")
+    await run(ctx, "dosya_sil", yol="satis.csv")
+    ctx.undo.undo_last("oturum")
+    assert "a;b" in await run(ctx, "dosya_oku", yol="satis.csv")
+
+    (ctx.cwd / "Müşteriler").mkdir()
+    await run(ctx, "dosya_tasi", kaynak="Musteriler", hedef="Arşiv/")
+    ctx.undo.undo_last("oturum")
+    assert "Müşteriler" in await run(ctx, "klasor_listele", yol="Musteriler")
+
+    (ctx.cwd / "özet.txt").write_text("eski")
+    await run(ctx, "dosya_sil", yol="özet.txt")
+    await run(ctx, "dosya_yaz", yol="özet.txt", icerik="yeni")
+    assert "yeni" in await run(ctx, "dosya_oku", yol="ozet.txt")
+
+
+async def test_returned_twin_is_not_taken_for_the_deleted_one(ctx: ToolContext, trash: Path) -> None:
+    for name in ("on.txt", "ön.txt"):
+        (ctx.cwd / name).write_text(name, encoding="utf-8")
+        await run(ctx, "dosya_sil", yol=name)
+    ctx.undo.undo_last("oturum")
+    with pytest.raises(ToolError, match="zaten silindi ya da taşındı"):
+        await run(ctx, "dosya_sil", yol="on.txt")
+    assert (ctx.cwd / "ön.txt").exists()
+
+
 async def test_delete_refuses_without_recycle_bin(
     ctx: ToolContext, trash: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -564,11 +825,11 @@ async def test_whole_folder_is_measured_before_deleting(
         (ctx.cwd / "k" / str(i)).mkdir(parents=True)
         (ctx.cwd / "k" / str(i) / "a").write_bytes(b"x" * 100)
     checked: list[int] = []
-    monkeypatch.setattr(files, "recycle_bin_problem", lambda _, size: checked.append(size) or "Çok büyük.")
+    monkeypatch.setattr(files, "recycle_bin_problem", lambda _, size, __: checked.append(size) or "Büyük.")
     monkeypatch.setattr(files, "time", SimpleNamespace(monotonic=itertools.count(step=10).__next__))
     tool, args = parse("dosya_sil", {"yol": "k"})
     assert "en az" in tool.describe(args, ctx)[0].detail
-    with pytest.raises(ToolError, match="Çok büyük"):
+    with pytest.raises(ToolError, match=r"Büyük\."):
         await tool.run(args, ctx)
     assert checked == [400]
     assert (ctx.cwd / "k").exists()
@@ -577,37 +838,46 @@ async def test_whole_folder_is_measured_before_deleting(
 async def test_folder_that_cannot_be_measured_is_not_deleted(
     ctx: ToolContext, trash: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert files._measure(ctx.cwd / "yok") == (0, 0, False)
+    assert not files._measure(ctx.cwd / "yok").complete
     (ctx.cwd / "k").mkdir()
-    monkeypatch.setattr(files, "_measure", lambda *_, **__: (0, 0, False))
+    monkeypatch.setattr(files, "_measure", lambda *_, **__: files._Contents(complete=False))
     with pytest.raises(ToolError, match="Silinmedi: klasörün tamamı okunamadı"):
         await run(ctx, "dosya_sil", yol="k")
     assert (ctx.cwd / "k").exists()
 
 
 def test_unset_bin_capacity_is_assumed_small(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    if files.recycle_bin_problem(tmp_path, 1):
+    if files.recycle_bin_problem(tmp_path, 1, 1):
         pytest.skip("bu makinede Geri Dönüşüm Kutusu yok")
     monkeypatch.setattr(files, "_registry_int", lambda *_: 0)
     monkeypatch.setattr(files.shutil, "disk_usage", lambda _: SimpleNamespace(total=1000))
-    assert files.recycle_bin_problem(tmp_path, 50) == ""
-    assert files.recycle_bin_problem(tmp_path, 51)
+    assert files.recycle_bin_problem(tmp_path, 50, 1) == ""
+    assert files.recycle_bin_problem(tmp_path, 51, 1)
 
 
 def test_recycle_bin_is_missing_on_unknown_drive() -> None:
     unused = next(d for d in "QWXYZUVT" if not Path(f"{d}:\\").exists())
-    assert "yok" in files.recycle_bin_problem(Path(f"{unused}:\\a.txt"), 1)
+    assert "yok" in files.recycle_bin_problem(Path(f"{unused}:\\a.txt"), 1, 1)
+
+
+def forget_bin_entry(path: Path) -> None:
+    """Denemenin tek kaydını kutudan alır; yoksa kullanıcının kutusu her koşuda biraz daha dolar."""
+    records = Path(f"{path.drive}\\$Recycle.Bin").glob("*/$I*.txt")
+    (record,) = [r for r in records if str(path).encode("utf-16-le") in r.read_bytes()]
+    record.with_name(f"$R{record.name[2:]}").unlink()
+    record.unlink()
 
 
 async def test_real_recycle_bin(ctx: ToolContext) -> None:
     """Kutuya giden tek gerçek dosya: bir baytlık."""
     path = ctx.cwd / "neurox-test-ğ.txt"
     path.write_text("x")
-    if files.recycle_bin_problem(path, 1):
+    if files.recycle_bin_problem(path, 1, 1):
         pytest.skip("bu makinede Geri Dönüşüm Kutusu yok")
     text = await run(ctx, "dosya_sil", yol=str(path))
     assert not path.exists()
     assert "gönderildi" in text
+    forget_bin_entry(path)
 
 
 def test_core_set_schemas_are_flat() -> None:

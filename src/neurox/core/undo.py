@@ -297,7 +297,8 @@ class UndoStore:
             case "deleted" if not change.before:
                 raise UndoError(
                     f"Buradan geri alınamıyor: {path}\n"
-                    "Silinen öğe Geri Dönüşüm Kutusu'nda; oradan sağ tıklayıp 'Geri yükle' de."
+                    "Silinen öğe Geri Dönüşüm Kutusu'nda duruyorsa sağ tıklayıp 'Geri yükle' de; "
+                    "orada yoksa kalıcı silinmiştir."
                 )
             case "deleted":
                 return _revert_deleted(path, _read_blob(folder, change.before))
@@ -352,10 +353,16 @@ class UndoStore:
 
 
 def _revert_created(change: Change, path: Path) -> str:
-    if path.exists():
+    existed = path.exists()
+    if existed:
         _require_unchanged(change, path)
         path.unlink()
     remove_empty_dirs([Path(p) for p in change.created_dirs])
+    if not existed:
+        return (
+            f"Oluşturulan dosya zaten yerinde değildi, dosya silinmedi: {path}. "
+            "Adı değiştirildiyse ya da taşındıysa yeni yerinde duruyor."
+        )
     return f"Geri alındı: oluşturulan dosya kaldırıldı: {path}"
 
 
@@ -387,7 +394,7 @@ def _revert_deleted(path: Path, old: bytes) -> str:
         raise UndoError(f"Geri alınamadı: aynı yerde artık başka bir öğe var: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write(path, old)
-    return f"Geri alındı: silinen dosya geri yüklendi: {path} (Geri Dönüşüm Kutusu'ndaki kopyası da duruyor)"
+    return f"Geri alındı: silinen dosya geri yüklendi: {path} (Geri Dönüşüm Kutusu'nda kopyası da olabilir)"
 
 
 def _revert_folder(change: Change, path: Path) -> str:

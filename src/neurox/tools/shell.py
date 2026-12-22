@@ -37,8 +37,10 @@ _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _BOOTSTRAP = (
     "$ProgressPreference='SilentlyContinue';"
     "$OutputEncoding=[Console]::OutputEncoding=[Console]::InputEncoding=New-Object Text.UTF8Encoding $false;"
-    "$global:__nxOk=$false;"
+    "$global:__nxOk=$null;"
     ". ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{payload}'))));"
+    # Komut ``return`` ile bittiyse sonuna eklenen satır hiç çalışmamıştır.
+    "if($? -and $null -eq $global:__nxOk){{$global:__nxOk=-not $LASTEXITCODE}};"
     "if($global:__nxOk){{exit 0}};if($LASTEXITCODE){{exit $LASTEXITCODE}};exit 1"
 )
 

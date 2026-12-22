@@ -57,6 +57,7 @@ class ToolContext:
     session_id: str = ""
     # Sorulmadan okunabilir mi? Ajan bunu izin motoruna bağlar.
     may_read: Callable[[Path], bool] = lambda _path: True
+    removed: set[Path] = field(default_factory=set)  # bu oturumda silinen ve taşınan öğelerin eski yolları
 
 
 @dataclass(slots=True)

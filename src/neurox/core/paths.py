@@ -10,7 +10,7 @@ import ctypes
 import os
 import re
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from ctypes import wintypes
 from pathlib import Path
 from uuid import UUID
@@ -59,6 +59,9 @@ _DEVICE_NAMES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
 }
 _INVALID_CHARS = re.compile(r'[<>"|?*\x00-\x1f]')
 _QUOTES = "\"'“”‘’`"
+# ``C:``, ``C:\Users\Ali``, ``\Users\Ali`` (HOMEPATH); ``;`` ayrılmış liste ya da ayar demektir.
+_FOLDER_VALUE = re.compile(r"[A-Za-z]:([\\/][^;]*)?|\\[^\\;][^;]*")
+_NAME_VARIABLES = {"USERNAME", "COMPUTERNAME", "USERDOMAIN"}  # klasör değil, ama klasör adında geçer
 _KF_FLAG_DONT_VERIFY = 0x4000
 
 _shell32 = ctypes.WinDLL("shell32")
@@ -124,19 +127,22 @@ def resolve_entry(text: str, cwd: Path) -> Path:
     return _real_path(entry, text)
 
 
-def resolve_existing(text: str, cwd: Path, may_read: Callable[[Path], bool]) -> Path:
+def resolve_existing(
+    text: str, cwd: Path, may_read: Callable[[Path], bool], removed: Collection[Path] = ()
+) -> Path:
     """Okunacak ya da değiştirilecek öğenin yolu; bkz. ``existing_name``."""
     # Bulunan ad bir bağlantı olabilir; izin, gösterdiği asıl yere sorulmalı.
-    return _real_path(existing_name(resolve_path(text, cwd), may_read), text)
+    return _real_path(existing_name(resolve_path(text, cwd), may_read, removed), text)
 
 
-def existing_name(path: Path, may_read: Callable[[Path], bool]) -> Path:
+def existing_name(path: Path, may_read: Callable[[Path], bool], removed: Collection[Path] = ()) -> Path:
     """Öğe yoksa, aynı klasörde adı yalnızca Türkçe işaret ya da harf büyüklüğüyle ayrılan tek öğe.
 
     Küçük modeller ``satış.csv`` yerine ``satis.csv`` yazabiliyor ve düzeltmeleri istenince de
-    aynısını yazıyor. Eşleşme tek değilse ya da okunması yasaksa yol olduğu gibi döner.
+    aynısını yazıyor. Eşleşme tek değilse ya da okunması yasaksa yol olduğu gibi döner. Silinmiş
+    öğenin adı da tahmin edilmez: yinelenen silme çağrısı benzer adlı başka dosyayı silerdi.
     """
-    if os.path.lexists(path) or not may_read(path.parent):
+    if os.path.lexists(path) or is_gone(path, removed) or not may_read(path.parent):
         return path
     try:
         names = [name for name in os.listdir(path.parent) if fold(name) == fold(path.name)]
@@ -145,6 +151,12 @@ def existing_name(path: Path, may_read: Callable[[Path], bool]) -> Path:
     if len(names) == 1 and may_read(path.with_name(names[0])):
         return path.with_name(names[0])
     return path
+
+
+def is_gone(path: Path, removed: Collection[Path]) -> bool:
+    """Bu adla silinen ya da taşınan bir öğe var mı? Geri alınıp yerine dönen öğe sayılmaz."""
+    name = fold(str(path))
+    return any(fold(str(p)) == name and not os.path.lexists(p) for p in removed)
 
 
 def is_link(path: Path | str) -> bool:
@@ -189,8 +201,18 @@ def is_protected(path: Path) -> bool:
 
 
 def _expand_env(text: str) -> str:
+    """Yalnızca klasör gösteren değişkenleri açar; yoksa model API anahtarını yol diye sorup okurdu.
+
+    Ötekiler hatadır: olduğu gibi kalsalardı ayarlardaki reddetme kuralı sessizce hiçbir şeye uymazdı.
+    """
+
     def value(match: re.Match[str]) -> str:
-        return os.environ.get(match[1], match[0])
+        found = os.environ.get(match[1])
+        if found is None:
+            return match[0]
+        if not _FOLDER_VALUE.fullmatch(found) and match[1].upper() not in _NAME_VARIABLES:
+            raise ToolError(f"Ortam değişkeni bir klasör göstermiyor: {match[0]}")
+        return found
 
     expanded = re.sub(r"%([^%\\/]+)%", value, text)
     if unknown := re.match(r"%(\w+)%(?=[\\/]|$)", expanded):

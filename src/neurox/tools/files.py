@@ -29,6 +29,7 @@ from neurox.core.paths import (
     alias_folder,
     existing_name,
     fold,
+    is_gone,
     is_link,
     is_protected,
     resolve_entry,
@@ -45,8 +46,6 @@ from neurox.core.undo import (
 )
 from neurox.tools._job import finish_in_thread
 from neurox.tools.base import Action, ActionKind, Tool, ToolContext, ToolError, ToolResult
-
-type MayRead = Callable[[Path], bool]
 
 MAX_READ_CHARS = 16_000
 MAX_DETAIL_CHARS = 8_000
@@ -118,8 +117,8 @@ def decode_text(data: bytes) -> TextFile | None:
     return None if controls * 100 > len(text) else TextFile(text, "cp1254")
 
 
-def _load_text(path: Path, max_bytes: int, may_read: MayRead) -> tuple[bytes, TextFile]:
-    _require_file(path, may_read)
+def _load_text(path: Path, max_bytes: int, ctx: ToolContext) -> tuple[bytes, TextFile]:
+    _require_file(path, ctx)
     size = path.stat().st_size
     if size > max_bytes:
         raise ToolError(
@@ -183,17 +182,27 @@ async def _change(work: Callable[[threading.Event], str]) -> ToolResult:
 
 
 def _find(text: str, ctx: ToolContext) -> Path:
-    return resolve_existing(text, ctx.cwd, ctx.may_read)
+    return resolve_existing(text, ctx.cwd, ctx.may_read, ctx.removed)
 
 
-def _require_exists(path: Path, may_read: MayRead) -> None:
-    if not os.path.lexists(path):  # hedefi silinmiş bir bağlantının kendisi hâlâ vardır
-        similar = _similar_names(path, may_read)
-        hint = f" Benzer adlar: {', '.join(similar)}." if similar else ""
-        raise ToolError(f"Bulunamadı: {path}.{hint} Yerini bilmiyorsan dosya_ara kullan.")
+def _find_entry(text: str, ctx: ToolContext) -> Path:
+    """Silinecek ya da taşınacak öğe."""
+    path = existing_name(resolve_entry(text, ctx.cwd), ctx.may_read, ctx.removed)
+    _refuse_protected(path)
+    return path
 
 
-def _similar_names(path: Path, may_read: MayRead) -> list[str]:
+def _require_exists(path: Path, ctx: ToolContext) -> None:
+    if os.path.lexists(path):  # hedefi silinmiş bir bağlantının kendisi hâlâ vardır
+        return
+    if is_gone(path, ctx.removed):  # benzer adlar söylenseydi model onlardan birini silebilirdi
+        raise ToolError(f"Bu öğe bu oturumda zaten silindi ya da taşındı: {path}")
+    similar = _similar_names(path, ctx.may_read)
+    hint = f" Benzer adlar: {', '.join(similar)}." if similar else ""
+    raise ToolError(f"Bulunamadı: {path}.{hint} Yerini bilmiyorsan dosya_ara kullan.")
+
+
+def _similar_names(path: Path, may_read: Callable[[Path], bool]) -> list[str]:
     if not may_read(path.parent):
         return []
     try:
@@ -204,14 +213,14 @@ def _similar_names(path: Path, may_read: MayRead) -> list[str]:
     return [names[s] for s in similar if may_read(path.with_name(names[s]))]
 
 
-def _require_file(path: Path, may_read: MayRead) -> None:
-    _require_exists(path, may_read)
+def _require_file(path: Path, ctx: ToolContext) -> None:
+    _require_exists(path, ctx)
     if path.is_dir():
         raise ToolError(f"Bu bir klasör: {path}. İçini görmek için klasor_listele kullan.")
 
 
-def _require_folder(path: Path, may_read: MayRead) -> None:
-    _require_exists(path, may_read)
+def _require_folder(path: Path, ctx: ToolContext) -> None:
+    _require_exists(path, ctx)
     if not path.is_dir():
         raise ToolError(f"Bu bir klasör değil, dosya: {path}")
 
@@ -221,18 +230,53 @@ def _refuse_protected(path: Path) -> None:
         raise ToolError(f"Bu klasör taşınamaz ve silinemez: {path}")
 
 
+def _by_type(path: Path, file: str, folder: str, link: str) -> str:
+    """Onay metni öğenin türüne göre değişir; onay beklerken yerine başkası konduysa böyle anlaşılır."""
+    if is_link(path):
+        return link
+    return folder if path.is_dir() else file
+
+
 def _clip(text: str, limit: int = MAX_DETAIL_CHARS) -> str:
     if len(text) <= limit:
         return text
     return f"{text[:limit]}\n… ({len(text) - limit} karakter daha var, gösterilmedi)"
 
 
-def _diff(old: str, new: str, path: Path) -> str:
+def _diff(old: str, new: str, path: Path) -> list[str]:
+    """Farkın satırları. Değişen bölüm karşılaştırmak için çok uzunsa boş döner."""
     before, after = _lines(old), _lines(new)
+    # Uzun dosyadaki küçük değişiklik de görünsün: ortak baş ve son, üç komşu satır dışında atılır.
+    skipped = max(_same_lines(before, after) - 3, 0)
+    before, after = before[skipped:], after[skipped:]
+    if tail := max(_same_lines(before[::-1], after[::-1]) - 3, 0):
+        before, after = before[:-tail], after[:-tail]
     if len(before) + len(after) > MAX_DIFF_LINES:
-        return _clip(f"(Dosya fark göstermek için çok uzun. Yeni içerik:)\n{new}")
-    diff = difflib.unified_diff(before, after, f"eski/{path.name}", f"yeni/{path.name}", lineterm="")
-    return _clip("\n".join(diff) or "(satırlarda fark yok)")
+        return []
+    diff = [
+        re.sub(r"(?<=[-+])\d+", lambda m: str(int(m[0]) + skipped), line) if line.startswith("@@") else line
+        for line in difflib.unified_diff(before, after, f"eski/{path.name}", f"yeni/{path.name}", lineterm="")
+    ]
+    return diff or ["(satırlarda fark yok)"]
+
+
+def _overwrite_detail(old: str, new: str, path: Path) -> str:
+    diff = _diff(old, new, path)
+    if not diff:
+        return _clip(f"(Değişiklik fark göstermek için çok uzun. Yeni içerik:)\n{new}")
+    if len("\n".join(diff)) > MAX_DETAIL_CHARS:
+        # Farkta silinen satırlar önce gelir; onlar da kalsaydı yazılacak metin kesilip görünmezdi.
+        header, body = diff[:2], diff[2:]
+        removed = sum(line.startswith("-") for line in body)
+        note = f"(Fark çok uzun, yalnızca yeni satırlar gösteriliyor. Silinen: {removed} satır)"
+        diff = [*header, note, *(line for line in body if line.startswith(("+", "@@")))]
+    return _clip("\n".join(diff))
+
+
+def _same_lines(before: list[str], after: list[str]) -> int:
+    """Baştan kaç satır aynı?"""
+    pairs = enumerate(zip(before, after, strict=False))
+    return next((i for i, (old, new) in pairs if old != new), min(len(before), len(after)))
 
 
 def _write_verified(ctx: ToolContext, path: Path, old: bytes | None, new: bytes) -> None:
@@ -276,7 +320,7 @@ class ReadTool(Tool[ReadArgs]):
     def _read(self, args: ReadArgs, ctx: ToolContext) -> str:
         path = _find(args.yol, ctx)
         with _os_errors(path):
-            data, decoded = _load_text(path, MAX_BLOB_BYTES, ctx.may_read)
+            data, decoded = _load_text(path, MAX_BLOB_BYTES, ctx)
         lines = _lines(decoded.text)
         if not lines:
             return f"{path} boş ({human_size(len(data))})."
@@ -337,7 +381,8 @@ class WriteTool(Tool[WriteArgs]):
             if old is not None:
                 summary = f"Dosyanın bütün içeriğini değiştir: {path}"
                 if decoded := decode_text(old):
-                    detail = _diff(decoded.text, args.icerik, path) + _encode_like(old, args.icerik)[1]
+                    detail = _overwrite_detail(decoded.text, args.icerik, path)
+                    detail += _encode_like(old, args.icerik, path)[1]
         return [Action(ActionKind.WRITE, str(path), summary, detail)]
 
     async def run(self, args: WriteArgs, ctx: ToolContext) -> ToolResult:
@@ -348,7 +393,7 @@ class WriteTool(Tool[WriteArgs]):
         self._refuse_format(path)
         with _os_errors(path):
             old = self._current(args, path)
-        data, note = _encode_like(old or b"", args.icerik)
+        data, note = _encode_like(old or b"", args.icerik, path)
         _write_verified(ctx, path, old, data)
         verb = "Dosya oluşturuldu" if old is None else "Dosyanın içeriği değiştirildi"
         return _written_text(verb, path, data, len(_lines(args.icerik))) + note
@@ -378,22 +423,29 @@ class WriteTool(Tool[WriteArgs]):
         return path.read_bytes()
 
 
-def _encode_like(old: bytes, text: str) -> tuple[bytes, str]:
+def _encode_like(old: bytes, text: str, path: Path) -> tuple[bytes, str]:
     """Eski dosyanın kodlaması ve satır sonuyla (yeni içerik, varsa kodlama uyarısı).
 
-    Excel Türkçe harfleri, PowerShell 5.1 de betikleri BOM'a bakarak çözer; sessizce değişmemeli.
+    Excel Türkçe harfleri BOM'a bakarak çözer; sessizce değişmemeli.
     """
+    bom = _script_bom(old, text, path)
     current = decode_text(old) if old else None
     if current is None:
-        return _encode_utf8(text), ""
+        return bom + _encode_utf8(text), ""
     text = text.replace("\r\n", "\n").replace("\n", _dominant_newline(current.text))
     try:
-        return current.bom + text.encode(current.codec), ""
+        return bom + current.bom + text.encode(current.codec), ""
     except UnicodeEncodeError:
         note = (
             f"\nKodlama {current.label} yerine UTF-8 (BOM'lu) olur: yeni içerikteki bir harf eskisinde yok."
         )
         return codecs.BOM_UTF8 + _encode_utf8(text), note
+
+
+def _script_bom(old: bytes, text: str, path: Path) -> bytes:
+    """PowerShell 5.1, BOM'u olmayan betiği cp1254 sanar ve Türkçe harfleri bozar."""
+    is_script = path.suffix.lower() in (".ps1", ".psm1", ".psd1")
+    return codecs.BOM_UTF8 if is_script and old.isascii() and not text.isascii() else b""
 
 
 def _encode_utf8(text: str) -> bytes:
@@ -430,15 +482,20 @@ class EditTool(Tool[EditArgs]):
     def describe(self, args: EditArgs, ctx: ToolContext) -> list[Action]:
         path = _find(args.yol, ctx)
         self._check_args(args)
-        if ctx.may_read(path):
-            edit = self._plan(args, path, ctx.may_read)
-            detail = _diff(edit.old_text, edit.new_text, path)
-        else:
-            detail = _clip(f"Değişecek metin:\n{args.eski}\n\nYeni metin:\n{args.yeni}")
         summary = f"Dosyayı düzenle: {path}"
+        old = _clip(args.eski, MAX_DETAIL_CHARS // 2)
+        new = _clip(args.yeni, MAX_DETAIL_CHARS - len(old))
+        detail = f"Değişecek metin:\n{old}\n\nYeni metin:\n{new}"
+        if ctx.may_read(path):
+            edit = self._plan(args, path, ctx)
+            diff = "\n".join(_diff(edit.old_text, edit.new_text, path))
+            if 0 < len(diff) <= MAX_DETAIL_CHARS:  # kesilen farkta yeni metin görünmeyebilir
+                detail = diff
+            if edit.count > 1:
+                summary = f"Dosyayı {edit.count} yerde düzenle: {path}"
         return [
             # Hata metinleri dosyadan satır gösterir; okuması yasak dosya düzenlenemez de.
-            Action(ActionKind.READ, str(path), summary, detail),
+            Action(ActionKind.READ, str(path), summary),
             Action(ActionKind.WRITE, str(path), summary, detail),
         ]
 
@@ -448,7 +505,7 @@ class EditTool(Tool[EditArgs]):
     def _edit(self, args: EditArgs, ctx: ToolContext) -> str:
         path = _find(args.yol, ctx)
         self._check_args(args)
-        edit = self._plan(args, path, ctx.may_read)
+        edit = self._plan(args, path, ctx)
         _write_verified(ctx, path, edit.old_data, edit.new_data)
         verb = f"{edit.count} yerde değiştirildi"
         return _written_text(verb, path, edit.new_data, len(_lines(edit.new_text)))
@@ -461,9 +518,9 @@ class EditTool(Tool[EditArgs]):
             raise ToolError("eski ile yeni aynı; değişecek bir şey yok.")
 
     @staticmethod
-    def _plan(args: EditArgs, path: Path, may_read: MayRead) -> _Edit:
+    def _plan(args: EditArgs, path: Path, ctx: ToolContext) -> _Edit:
         with _os_errors(path):
-            data, decoded = _load_text(path, MAX_EDIT_BYTES, may_read)
+            data, decoded = _load_text(path, MAX_EDIT_BYTES, ctx)
         text = decoded.text
         pattern = _newline_tolerant(args.eski)
         starts = [m.start() for m in pattern.finditer(text)]
@@ -477,7 +534,8 @@ class EditTool(Tool[EditArgs]):
             )
         replacement = args.yeni.replace("\r\n", "\n").replace("\n", _dominant_newline(text))
         new_text = pattern.sub(lambda _: replacement, text)
-        return _Edit(data, decoded.encode(new_text), text, new_text, len(starts))
+        new_data = _script_bom(data, new_text, path) + decoded.encode(new_text)
+        return _Edit(data, new_data, text, new_text, len(starts))
 
 
 def _newline_tolerant(text: str) -> re.Pattern[str]:
@@ -517,7 +575,7 @@ class ListTool(Tool[ListArgs]):
 
     def _list(self, args: ListArgs, ctx: ToolContext) -> str:
         path = _find(args.yol, ctx)
-        _require_folder(path, ctx.may_read)
+        _require_folder(path, ctx)
         with _os_errors(path), os.scandir(path) as scan:
             entries = sorted(scan, key=lambda e: (not e.is_dir(), fold(e.name)))
         visible = [e for e in entries if not _is_hidden(e)]
@@ -546,8 +604,11 @@ def _entry_line(entry: os.DirEntry[str]) -> str:
         stat = entry.stat()
     except OSError:
         return f"{entry.name} (bilgisi okunamadı)"
-    modified = datetime.fromtimestamp(stat.st_mtime)
-    return f"{entry.name} ({human_size(stat.st_size)}, {modified:%d.%m.%Y %H:%M})"
+    try:
+        modified = f"{datetime.fromtimestamp(stat.st_mtime):%d.%m.%Y %H:%M}"
+    except (OSError, OverflowError, ValueError):  # Windows'ta 1970 öncesi tarihler çevrilemiyor
+        modified = "tarihi okunamadı"
+    return f"{entry.name} ({human_size(stat.st_size)}, {modified})"
 
 
 class SearchArgs(BaseModel):
@@ -585,10 +646,10 @@ class SearchTool(Tool[SearchArgs]):
     async def run(self, args: SearchArgs, ctx: ToolContext) -> ToolResult:
         root = _find(args.klasor, ctx)
         search = _Search(root, _name_pattern(args.ad), fold(args.icerik), ctx.may_read)
-        return ToolResult(await asyncio.to_thread(self._search, search), quoted=bool(args.icerik))
+        return ToolResult(await asyncio.to_thread(self._search, search, ctx), quoted=bool(args.icerik))
 
-    def _search(self, search: _Search) -> str:
-        _require_folder(search.root, search.may_read)
+    def _search(self, search: _Search, ctx: ToolContext) -> str:
+        _require_folder(search.root, ctx)
         deadline = time.monotonic() + MAX_SEARCH_SECONDS
         for entry in _walk(search):
             if time.monotonic() > deadline:
@@ -684,10 +745,11 @@ class MoveTool(Tool[MoveArgs]):
     def describe(self, args: MoveArgs, ctx: ToolContext) -> list[Action]:
         source, target = self._locate(args, ctx)
         if ctx.may_read(source):
-            _require_exists(source, ctx.may_read)
+            _require_exists(source, ctx)
             if ctx.may_read(target):
                 self._check_target(source, target)
-        summary = f"Taşı: {source} → {target}"
+        verb = _by_type(source, "Taşı", "Klasörü taşı", "Bağlantıyı taşı")
+        summary = f"{verb}: {source} → {target}"
         whole_folder = source.is_dir() and not is_link(source)
         return [
             # Okuma da denetlenir: yasak dosya önce taşınıp yeni yerinden okunmasın.
@@ -701,7 +763,7 @@ class MoveTool(Tool[MoveArgs]):
 
     def _move(self, args: MoveArgs, ctx: ToolContext, stop: threading.Event) -> str:
         source, target = self._locate(args, ctx)
-        _require_exists(source, ctx.may_read)
+        _require_exists(source, ctx)
         self._check_target(source, target)
         created = missing_parents(target)
         with _os_errors(source), ctx.undo.moving(ctx.session_id, source, target):
@@ -714,23 +776,26 @@ class MoveTool(Tool[MoveArgs]):
         renamed_in_place = source == target  # yalnızca harf büyüklüğü değişti
         if not os.path.lexists(target) or (os.path.lexists(source) and not renamed_in_place):
             raise ToolError(f"Taşıma doğrulanamadı, iki yeri de kontrol et: {source} ve {target}")
+        ctx.removed.add(source)
+        # Adında yalnızca Türkçe harfler düzeltilmiş olabilir; eski yazılış yeni dosyayı bulmalı.
+        ctx.removed -= {p for p in ctx.removed if fold(str(p)) == fold(str(target))}
         return f"Taşındı: {source} → {target}. Yeni yerinde olduğu doğrulandı. {warning}".rstrip()
 
     @staticmethod
     def _locate(args: MoveArgs, ctx: ToolContext) -> tuple[Path, Path]:
         """Kaynağın ve son hedefin yolu. Hataları yalnızca yollara bakar, diskte ne olduğunu söylemez."""
-        source = existing_name(resolve_entry(args.kaynak, ctx.cwd), ctx.may_read)
-        _refuse_protected(source)
+        source = _find_entry(args.kaynak, ctx)
         target = resolve_path(args.hedef, ctx.cwd)
         wanted = args.hedef.strip().strip("\"'").replace("/", "\\")
         if resolve_entry(args.hedef, ctx.cwd) == source:
             # Diskteki ad geri döner; yalnızca harf büyüklüğü değişecekse istenen ad kullanılmalı.
             name = wanted.rstrip("\\").rpartition("\\")[2]
             return source, source.with_name(name) if name.lower() == source.name.lower() else source
+        # Diske bakmadan önce ve yazılan yolla; yoksa hata, yasak klasörün içinde ne olduğunu söylerdi.
+        if target.is_relative_to(source):
+            raise ToolError(f"Klasör kendi içine taşınamaz: {args.hedef}")
         if target.is_dir() or wanted.endswith("\\"):
             target = target / source.name
-        if target != source and target.is_relative_to(source):
-            raise ToolError(f"Klasör kendi içine taşınamaz: {target}")
         return source, target
 
     @staticmethod
@@ -790,74 +855,89 @@ class DeleteTool(Tool[DeleteArgs]):
     args_model = DeleteArgs
 
     def describe(self, args: DeleteArgs, ctx: ToolContext) -> list[Action]:
-        path = existing_name(resolve_entry(args.yol, ctx.cwd), ctx.may_read)
-        _refuse_protected(path)
+        path = _find_entry(args.yol, ctx)
         if ctx.may_read(path):
-            _require_exists(path, ctx.may_read)
-        summary, detail = f"Geri Dönüşüm Kutusu'na gönder: {path}", str(path)
+            _require_exists(path, ctx)
+        what = _by_type(path, "", "Klasörü içindekilerle ", "Bağlantıyı ")
+        summary, detail = f"{what}Geri Dönüşüm Kutusu'na gönder: {path}", str(path)
         if is_link(path):
             detail += "\nBu bir bağlantı: yalnızca kendisi silinir, gösterdiği yer durur."
             return [Action(ActionKind.DELETE, str(path), summary, detail)]
         if ctx.may_read(path):
-            size, count, complete = _measure(path, seconds=2.0)
-            detail += f"\n{'' if complete else 'en az '}{count} dosya, {human_size(size)}"
+            found = _measure(path, seconds=1.0)
+            at_least = "" if found.complete else "en az "
+            detail += f"\n{at_least}{found.files} dosya, {human_size(found.size)}"
         return [Action(ActionKind.DELETE, str(path), summary, detail, recursive=path.is_dir())]
 
     async def run(self, args: DeleteArgs, ctx: ToolContext) -> ToolResult:
         return await _change(lambda stop: self._delete(args, ctx, stop))
 
     def _delete(self, args: DeleteArgs, ctx: ToolContext, stop: threading.Event) -> str:
-        path = existing_name(resolve_entry(args.yol, ctx.cwd), ctx.may_read)
-        _refuse_protected(path)
-        _require_exists(path, ctx.may_read)
-        size, _, complete = _measure(path, stop=stop)
-        if not complete:
+        path = _find_entry(args.yol, ctx)
+        _require_exists(path, ctx)
+        found = _measure(path, stop=stop)
+        if not found.complete:
             raise ToolError(
                 f"Silinmedi: klasörün tamamı okunamadı, Geri Dönüşüm Kutusu'na sığacağı bilinmiyor: {path}"
             )
-        if problem := recycle_bin_problem(path, size):
+        if problem := recycle_bin_problem(path, found.size, found.longest):
             raise ToolError(f"Silinmedi: {problem} Dosya kalıcı silinirdi: {path}")
-        what = "bağlantı; gösterdiği yer duruyor" if is_link(path) else human_size(size)
+        what = "bağlantı; gösterdiği yer duruyor" if is_link(path) else human_size(found.size)
         before = _recycle_bin_count(path)
         with _os_errors(path), ctx.undo.deleting(ctx.session_id, path) as undoable:
             send2trash(path)
             if os.path.lexists(path):
                 raise ToolError(f"Silinemedi, hâlâ yerinde: {path}. Açık bir program kullanıyor olabilir.")
-        in_bin = _recycle_bin_count(path) > before
-        parts = [
-            f"Geri Dönüşüm Kutusu'na gönderildi: {path} ({what})."
-            if in_bin
-            else f"Silindi: {path} ({what}). Geri Dönüşüm Kutusu'nda olduğu doğrulanamadı.",
-            "Geri alınabilir."
-            if undoable
-            else "Geri almak için Geri Dönüşüm Kutusu'nda sağ tıklayıp 'Geri yükle' denmeli.",
-        ]
-        return " ".join(parts)
+        ctx.removed.add(path)
+        if _recycle_bin_count(path) > before:
+            text = f"Geri Dönüşüm Kutusu'na gönderildi: {path} ({what})."
+            manual = "Geri almak için Geri Dönüşüm Kutusu'nda sağ tıklayıp 'Geri yükle' denmeli."
+        else:
+            text = f"Silindi: {path} ({what}). Geri Dönüşüm Kutusu'nda olduğu doğrulanamadı."
+            manual = "Kalıcı silinmiş olabilir."
+        return f"{text} {'Geri alınabilir.' if undoable else manual}"
 
 
-def _measure(
-    path: Path, *, seconds: float | None = None, stop: threading.Event | None = None
-) -> tuple[int, int, bool]:
-    """(bayt, dosya sayısı, tamamı sayıldı mı). ``seconds`` verilmezse sonuna kadar sayar."""
+@dataclass(slots=True)
+class _Contents:
+    size: int = 0
+    files: int = 0
+    longest: int = 0  # en uzun yol, bkz. ``_path_length``
+    complete: bool = True
+
+
+def _measure(path: Path, *, seconds: float | None = None, stop: threading.Event | None = None) -> _Contents:
+    """``seconds`` verilmezse sonuna kadar sayar. Bağlantıya girmez: kutuya yalnızca kendisi gider."""
+    found = _Contents(longest=_path_length(str(path)))
     if is_link(path):
-        return 0, 0, True
+        return found
     if path.is_file():
-        return path.stat().st_size, 1, True
+        found.size, found.files = path.stat().st_size, 1
+        return found
     deadline = None if seconds is None else time.monotonic() + seconds
-    size = count = 0
     unreadable: list[OSError] = []
-    for folder, _, names in os.walk(path, onerror=unreadable.append):
+    for folder, dirs, names in os.walk(path, onerror=unreadable.append):
         for name in names:
             try:
-                size += os.lstat(os.path.join(folder, name)).st_size
+                found.size += os.lstat(os.path.join(folder, name)).st_size
             except OSError as exc:
                 unreadable.append(exc)
-            count += 1
+        found.files += len(names)
+        lengths = (_path_length(os.path.join(folder, name)) for name in (*dirs, *names))
+        found.longest = max((found.longest, *lengths))
+        dirs[:] = [name for name in dirs if not is_link(os.path.join(folder, name))]
         if stop is not None and stop.is_set():
             raise ToolError("durduruldu, hiçbir şey silinmedi")
         if deadline is not None and time.monotonic() > deadline:
-            return size, count, False
-    return size, count, not unreadable
+            found.complete = False
+            return found
+    found.complete = not unreadable
+    return found
+
+
+def _path_length(path: str) -> int:
+    """Windows'un saydığı gibi: emoji iki birimdir."""
+    return len(path.encode("utf-16-le", "surrogatepass")) // 2
 
 
 class _RecycleBinInfo(ctypes.Structure):
@@ -878,12 +958,18 @@ _kernel32.GetVolumeNameForVolumeMountPointW.argtypes = [wintypes.LPCWSTR, wintyp
 _kernel32.GetVolumeNameForVolumeMountPointW.restype = wintypes.BOOL
 
 _DRIVE_FIXED = 3
+_MAX_BIN_PATH = 259  # içinde daha uzun yollu tek bir dosya olan klasörün tamamı kutuya girmez
 _EXPLORER_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume"
 _POLICY_KEY = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
 
 
-def recycle_bin_problem(path: Path, size: int) -> str:
+def recycle_bin_problem(path: Path, size: int, longest: int) -> str:
     """Boş değilse Windows bu dosyayı kutuya koymaz, sormadan kalıcı siler."""
+    if longest > _MAX_BIN_PATH:
+        return (
+            f"En uzun yol {longest} karakter, Geri Dönüşüm Kutusu en çok {_MAX_BIN_PATH} karakter alıyor. "
+            "Önce daha kısa bir yola taşımak gerekiyor."
+        )
     root = path.anchor
     if _kernel32.GetDriveTypeW(root) != _DRIVE_FIXED or _recycle_bin_count(path) < 0:
         return f"{root} sürücüsünde Geri Dönüşüm Kutusu yok."

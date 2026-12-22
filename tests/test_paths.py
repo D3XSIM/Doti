@@ -109,6 +109,29 @@ def test_rejects(cwd: Path, text: str) -> None:
         resolve_path(text, cwd)
 
 
+@pytest.mark.parametrize("value", ["sk-ant-gizli_1", "/gizli+anahtar=", r"C:\a;Password=gizli"])
+def test_only_folder_variables_are_expanded(cwd: Path, monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("BIR_ANAHTAR", value)
+    # Yolun ortasında da hata: olduğu gibi kalsaydı o klasörü koruyan kural sessizce işlemezdi.
+    for text in ("%BIR_ANAHTAR%", "a/%BIR_ANAHTAR%/b", "a_%bir_anahtar%.txt"):
+        with pytest.raises(ToolError, match=r"(?i)%BIR_ANAHTAR%") as error:
+            resolve_path(text, cwd)
+        assert "gizli" not in str(error.value)
+    assert resolve_path("a/%BOYLE_BIR_SEY_YOK%", cwd) == cwd / "a" / "%BOYLE_BIR_SEY_YOK%"
+
+
+def test_folder_variables(home: Path, cwd: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    drive, folder = os.path.splitdrive(home)
+    for name, value in [("HOMEDRIVE", drive), ("HOMEPATH", folder), ("PROJELER", home.as_posix())]:
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("USERNAME", home.name)
+    for text in ("%HOMEDRIVE%%HOMEPATH%/x", "%projeler%/x", f"{home.parent}/%USERNAME%/x"):
+        assert resolve_path(text, cwd) == home / "x"
+    for name in ("COMPUTERNAME", "USERDOMAIN"):
+        monkeypatch.setenv(name, "EV-PC")
+        assert resolve_path(f"Yedek/%{name}%/a", cwd) == cwd / "Yedek" / "EV-PC" / "a"
+
+
 def test_junction_is_resolved_even_for_missing_file(home: Path, cwd: Path) -> None:
     secret = home / "gizli"
     secret.mkdir()

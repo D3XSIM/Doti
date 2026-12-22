@@ -57,6 +57,17 @@ def test_refuses_when_file_changed_since(store: UndoStore, tmp_path: Path, exist
     assert path.read_bytes() == b"kullanici"
 
 
+def test_undoing_a_renamed_new_file_says_it_is_still_there(store: UndoStore, tmp_path: Path) -> None:
+    path = tmp_path / "yeni" / "a.txt"
+    write(store, path, b"x")
+    path.rename(path.with_name("b.txt"))
+    message = store.undo_last("s1")
+    assert "zaten yerinde değildi" in message and "kaldırıldı" not in message
+    assert path.with_name("b.txt").exists()
+    with pytest.raises(UndoError, match="geri alınacak"):
+        store.undo_last("s1")
+
+
 def test_failed_change_leaves_no_record(store: UndoStore, tmp_path: Path) -> None:
     with pytest.raises(OSError), store.writing("s1", tmp_path / "a", None, b"x"):
         raise OSError
@@ -107,7 +118,7 @@ def test_deleted_folder_is_reported_and_does_not_block_earlier_steps(
     with store.deleting("s1", folder) as undoable:
         folder.rmdir()
     assert not undoable
-    with pytest.raises(UndoError, match="Geri Dönüşüm Kutusu"):
+    with pytest.raises(UndoError, match=r"Geri Dönüşüm Kutusu'nda duruyorsa.*yoksa kalıcı silinmiştir"):
         store.undo_last("s1")
     store.undo_last("s1")
     assert not earlier.exists()

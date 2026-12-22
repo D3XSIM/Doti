@@ -66,6 +66,8 @@ async def test_turkish_text_survives_both_ways(ctx: ToolContext) -> None:
         ("Get-Item yok-boyle-dosya", 1),
         ("throw 'olmadı'", 1),
         ("'kapanmamış", 1),
+        ("if ($true) { 'var'; return }; 'yok'", 0),
+        ("cmd /c exit 3; return", 3),
     ],
 )
 async def test_exit_code(ctx: ToolContext, command: str, code: int) -> None:

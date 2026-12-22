@@ -200,9 +200,9 @@ def _named_path(text: str, ctx: ToolContext) -> Path | None:
     first = re.split(r"[\\/]", text)[0]
     explicit = first != text or re.match(r"[A-Za-z]:", text) or alias_folder(text) is not None
     if explicit:
-        return resolve_existing(text, ctx.cwd, ctx.may_read)
+        return resolve_existing(text, ctx.cwd, ctx.may_read, ctx.removed)
     with contextlib.suppress(ToolError):
-        path = resolve_existing(text, ctx.cwd, ctx.may_read)
+        path = resolve_existing(text, ctx.cwd, ctx.may_read, ctx.removed)
         if ctx.may_read(path) and (path.is_file() or (path.is_dir() and not Path(text).suffix)):
             return path
     return None

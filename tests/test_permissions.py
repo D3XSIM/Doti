@@ -80,6 +80,24 @@ def test_command_deny_rule_sees_other_spellings(tmp_path, command):
 
 
 @pytest.mark.parametrize(
+    ("rule", "command"),
+    [
+        ("deploy.ps1*", r".\deploy.ps1 -Prod"), ("deploy.ps1", r"& 'C:\bir proje\deploy.ps1'"),
+        ("deploy.ps1*", r"powershell -ExecutionPolicy Bypass -File .\deploy.ps1"),
+        ("deploy*", r".\deploy.ps1"),
+        ("yayinla.bat*", "cmd /c yayinla.bat canli"), ("yayinla.cmd*", r"Start-Process .\yayinla.cmd"),
+        ("kur.exe*", r".\kur.exe /s"), ("format.com*", r"C:\Windows\System32\format.com /?"),
+    ],
+)  # fmt: skip
+def test_command_rule_naming_a_script_sees_its_path_and_launcher(tmp_path, rule, command):
+    deny = engine(tmp_path, Mode.BYPASS, deny=[f"Komut({rule})"])
+    ask = engine(tmp_path, ask=[f"Komut({rule})"])
+    assert verdict(deny, ActionKind.COMMAND, command) is DENY
+    assert ask.decide([Action(ActionKind.COMMAND, command, "")]).reason == "Sorma kuralı"
+    assert verdict(deny, ActionKind.COMMAND, f"Get-Content {rule.rstrip('*')}") is ALLOW
+
+
+@pytest.mark.parametrize(
     ("rule", "path", "denied"),
     [
         ("Masaüstü/Gizli", DESKTOP / "Gizli" / "alt" / "a.txt", True),
@@ -338,6 +356,45 @@ BLOCKED = [
     "uv run --python 3.12 neurox anahtar ekle", "uv run --with rich neurox izin ekle x",
     "python -X utf8 -m neurox anahtar ekle", 'cmd /c start "" neurox izin ekle x', "(neurox anahtar ekle)",
     "Start-Process -WindowStyle Hidden neurox -ArgumentList 'izin ekle x'",
+    # kodla silme
+    r'gci "$HOME\Desktop" | % { [IO.File]::Delete($_.FullName) }', r'cd ~; (Get-Item Desktop).Delete($true)',
+    r'$d = Join-Path $HOME "Desktop"; [IO.Directory]::Delete($d, $true)',
+    r'$fso = New-Object -ComObject Scripting.FileSystemObject; $fso.DeleteFolder("$HOME\Desktop")',
+    f"""python -c "from pathlib import Path; [f.unlink() for f in Path(r'{DESKTOP}').iterdir()]" """,
+    *(f"""node -e "fs.{call}('{DESKTOP.as_posix()}', o)" """ for call in ("rm", "promises.rm", "rmdirSync")),
+    f'npx del-cli "{DESKTOP.as_posix()}/**" --force', r'npx rimraf@5 "$HOME\Desktop"',
+    # dosyaya yazılan koda klasör dışarıdan verilir
+    r"Set-Content t.py '[os.remove(f) for f in os.listdir(sys.argv[1])]'; python t.py C:\Windows",
+    # iç içe çift tırnak
+    r'cmd /c "rd /s /q "$HOME\Desktop""', r'cmd /c "rmdir /s /q "D:\""',
+    r'powershell -Command "Remove-Item "$HOME\Desktop" -Recurse -Force"',
+    r'Start-Process cmd -ArgumentList "/c rd /s /q "C:\Windows""',
+    # metnin içindeki kaçışlı tırnak sonraki komutları saklamaz
+    'Write-Host "5`" disk"\ncd "$HOME\\Desktop"\nRemove-Item * -Recurse',
+    r'Write-Host "5`" disk"; Remove-Item "C:\Program Files" -Recurse',
+    # işlevin parametresi; yandaki komutun elemesi onu kapsamaz
+    r'gci *.tmp; function Sil($p) { [IO.Directory]::Delete($p, $true) }; Sil "$HOME\Desktop"',
+    # toplu iş dosyasının parametresi
+    r"""Set-Content sil.bat 'rd /s /q "%1"'; .\sil.bat "$HOME\Desktop" """, "Set-Content sil.bat 'del /q %*'",
+    # değişkenden açılan seçenekler
+    '$p = @{ Path = "$HOME\\Desktop"; Recurse = $true }\nRemove-Item @p',
+    r'$p = @{ Recurse = $true }; gci "$HOME\Desktop" | Remove-Item @p', "Remove-Item @bilinmiyor",
+    r'$o = "/MIR", "/R:1"; robocopy C:\bos "$HOME\Documents" $o',
+    r'$a = @("C:\bos", "$HOME\Documents", "/MIR"); robocopy @a',
+    r'$a = "C:\bos $HOME\Desktop /MIR"; Start-Process robocopy -ArgumentList $a',
+    # sonunda açıklama olan betik
+    "@'\nGet-ChildItem \"$HOME\\Desktop\" | Remove-Item -Recurse  # temizle\n'@ | Set-Content t.ps1",
+    r"powershell -Command 'gci D:\ | ri -r -fo # boşalt'",
+    # sürücüye geçme, klasör yığını, -WorkingDirectory
+    "D:\nRemove-Item * -Recurse -Force", 'cmd /c "D: && del /s /q *"',
+    'cd "$HOME\\Desktop"\npushd C:\\projeler\nnpm test\npopd\nRemove-Item * -Recurse',
+    r"Start-Process cmd -WorkingDirectory $HOME\Desktop -ArgumentList '/c del /q *'",
+    # cmd'nin bitişik seçenekleri, forfiles, format
+    r"cmd /c rd/s/q %USERPROFILE%\Desktop", r'cmd /c "del/s/q D:\*"',
+    r'forfiles /p "%USERPROFILE%\Desktop" /c "cmd /c del /q @path"',
+    r'forfiles /p D:\ /s /m * /c "cmd /c del @path"',
+    'cmd /c format "D:" /q', "& format.com 'D:' /Q", 'Start-Process format.com -ArgumentList "D: /Q /Y"',
+    'Start-Process format.com -ArgumentList "D:", "/Q"', "format D:\\",
     # onay penceresinde görünmeyecek metin
     "Get-Date #\x1b]\ncalc\n#\x07 tarih", "Get-Date # not: \rcalc", "dir \u202e",
 ]  # fmt: skip
@@ -393,6 +450,25 @@ HARMLESS = [
     "npx rimraf dist build node_modules",
     r'$k = "rd /s /q build"; cd C:\projeler\api; cmd /c $k', 'git commit -m "rm komutu eklendi"; cd ~',
     r"function Temizle { Remove-Item .\dist -Recurse }; cd C:\projeler\api; Temizle",
+    "python -c \"from pathlib import Path; [p.unlink() for p in Path('.').glob('*.tmp')]\"",
+    r"""cd "$HOME\Desktop"; python -c "import os; [os.remove(f) for f in ('a.txt', 'b.txt')]" """,
+    r"""python -c "import os; os.remove('a.txt'); print(os.listdir('C:/Windows'))" """,
+    r"""dir C:\Windows; python -c "import os, glob; [os.remove(f) for f in glob.glob('*.tmp')]" """,
+    r"""Copy-Item $env:APPDATA\a.json .; node -e "for (const f of ['a', 'b']) fs.rmSync(f)" """,
+    r'Copy-Item dist "$HOME\Desktop" -Recurse; npx rimraf dist', "gci *.tmp | % { $_.Delete() }",
+    "(Get-Item a.txt).Delete()", '[IO.File]::Delete("a.txt"); dir $HOME\\Documents',
+    "npm i -D rimraf del-cli",
+    "Set-Content Depo.cs 'void Sil(int id) { db.Delete(id); File.Delete(yol); }'",
+    # klasör yığını, komutun kendi oluşturduğu klasör, değişkenden seçenek
+    r"pushd C:\Windows; dir; popd; Remove-Item build -Recurse", "Remove-Item (Join-Path $PWD dist) -Recurse",
+    r'cd "$HOME\Desktop"; mkdir yeni-klasor-x; cd yeni-klasor-x; Remove-Item * -Recurse',
+    "$p = @{ Path = 'build'; Recurse = $true }; Remove-Item @p", r"$o = '/E', '/XO'; robocopy a D:\Yedek @o",
+    r'forfiles /p C:\projeler\log /m *.log /d -30 /c "cmd /c del @path"', "cmd /c rd/s/q build",
+    # metinde geçen silme sözcükleri, biçimlendiriciler, kaçışlı $_ ve "
+    'Write-Host "5`" disk"\ntry {\n  rm -r -fo node_modules\n} catch {\n  Write-Host "Hata: $_"\n}',
+    'git commit -m "rm ve del desteği"', 'Add-Content not.md "rm ile del aynı işi yapar"',
+    'Write-Host "rm ya da del kullan"', r"ruff format C:\projeler\web", r"dotnet format C:\projeler\a.sln",
+    'powershell -Command "gci *.log | % { Remove-Item `$_.FullName }"',
     # -e seçeneği ve neurox sözcüğü
     "winget install -e MicrosoftVisualStudioCode", "docker run -d -e TZ=Europe/Istanbul postgres",
     "pip install -e kutuphane/cekirdek", "rg -e kullaniciYonetimServisi src",
@@ -414,7 +490,7 @@ HARMLESS = [
 @pytest.mark.parametrize("command", HARMLESS)
 def test_ordinary_commands_are_not_blocked(tmp_path, command):
     got = engine(tmp_path, Mode.BYPASS).decide([Action(ActionKind.COMMAND, command, "")])
-    if "format C:" in command:  # tırnak içindeki örnek metin de engellenir: güvenli tarafta kalan yanılgı
+    if "'format C:" in command:  # tırnak içindeki örnek metin de engellenir: güvenli tarafta kalan yanılgı
         assert got.verdict is DENY
         return
     assert got.verdict is ALLOW, got.reason
@@ -448,6 +524,18 @@ def test_ordinary_commands_are_not_blocked(tmp_path, command):
         "cd ~; cd proje; npx rimraf .",
         "cd (git rev-parse --show-toplevel); Remove-Item dist -Recurse",
         r"$p = 'C:\x'; cd $p; Remove-Item .\dist -Recurse",
+        # cd başarısız olursa silme Masaüstünde çalışır
+        f'cd "{DESKTOP}"; cd boyle-bir-klasor-yok; Remove-Item * -Recurse',
+        f'cd "{DESKTOP}"; cd boyle-bir-klasor-yok; cmd /c "del /q *"',
+        # kodun hesapladığı klasör
+        "python -c \"import shutil; from pathlib import Path; shutil.rmtree(Path.home() / 'Desktop')\"",
+        "python -c \"import os, shutil; shutil.rmtree(os.environ['USERPROFILE'] + '/Desktop')\"",
+        "node -e \"fs.rmSync(path.join(os.homedir(), 'Desktop'), {recursive: true})\"",
+        "$d = [Environment]::GetFolderPath('Desktop'); [IO.Directory]::Delete($d, $true)",
+        "$d = [Environment]::GetFolderPath('Desktop'); gci $d | % { $_.Delete() }",
+        f'forfiles /p "{DESKTOP}" /d -30 /c "cmd /c del @path"',
+        # yalnızca yazılan metin en çok sorulur
+        'git commit -m "docs: rm / del farkı"',
     ],
 )
 def test_risky_or_unclear_delete_is_always_asked(tmp_path, command):
@@ -479,8 +567,27 @@ def test_command_visiting_many_folders_is_asked_without_a_long_wait(tmp_path):
     # Aynı iki klasör arasında gidip gelmek çok klasör değildir ve denetimi kısaltmaz.
     back_and_forth = "cd alt; cd ..\n" * 30
     assert verdict(eng, ActionKind.COMMAND, back_and_forth + "npx rimraf dist") is ALLOW
-    assert verdict(eng, ActionKind.COMMAND, back_and_forth + "cd ~; npx rimraf Documents; cd C:\\x") is ASK
+    assert verdict(eng, ActionKind.COMMAND, back_and_forth + "cd ~; npx rimraf Documents; cd C:\\x") is DENY
     assert verdict(eng, ActionKind.COMMAND, "\n".join([*lines, "cd ~; npx rimraf dist Documents"])) is DENY
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "Get-Process x neurox " * 900,
+        "cmd -a " * 900,
+        "\n".join(
+            f"cd C:\\r{i}\n" + "\n".join(f'Write-Host "{i} rm {j}"' for j in range(20)) for i in range(18)
+        ),
+        "\n".join(f'Add-Content a.md "rm {i} oldu"' for i in range(1000)),
+    ],
+    ids=["neurox", "secenek", "klasor-ve-metin", "metin"],
+)
+def test_repetitive_command_does_not_block_the_interface(tmp_path, command):
+    eng = engine(tmp_path, deny=["Komut(git push*)"])
+    start = time.perf_counter()
+    assert verdict(eng, ActionKind.COMMAND, command) is ASK
+    assert time.perf_counter() - start < 1.5
 
 
 def test_own_data_is_protected_from_commands_running_inside(tmp_path):
@@ -506,6 +613,23 @@ def test_program_files_of_neurox_are_protected(tmp_path):
     code = Path(neurox.__file__).parent / "core" / "permissions.py"
     for kind in (ActionKind.WRITE, ActionKind.DELETE):
         assert verdict(engine(tmp_path, Mode.BYPASS), kind, code) is DENY
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "Get-ChildItem | ForEach-Object { $_.Delete() }",
+        "(Get-ChildItem -File).Delete()",
+        'python -c "import os; [os.remove(f) for f in os.listdir()]"',
+        "python -c \"from pathlib import Path; [p.unlink() for p in Path('.').iterdir()]\"",
+        "node -e \"fs.readdirSync('.').forEach(f => fs.rmSync(f))\"",
+        'forfiles /c "cmd /c del /q @path"',
+    ],
+)
+def test_code_that_empties_the_working_folder(tmp_path, command):
+    eng = engine(tmp_path, Mode.BYPASS)
+    assert eng.decide([Action(ActionKind.COMMAND, command, "", cwd=DESKTOP)]).verdict is DENY
+    assert eng.decide([Action(ActionKind.COMMAND, command, "", cwd=tmp_path)]).verdict is ALLOW
 
 
 def test_command_folder_is_part_of_the_check(tmp_path):
@@ -604,6 +728,27 @@ def test_wildcard_reaching_a_local_only_folder(tmp_path, command, want):
     assert eng.decide([action], cloud=False).verdict is ALLOW
     eng.note_executed([action])
     assert eng.touched_local_only is (want is ASK)
+
+
+@pytest.mark.parametrize(
+    ("command", "want"),
+    [
+        ("Set-Content a.css '/* başlık */ body { margin: 0 }'", ALLOW),
+        ("@'\n/*\n * Ana dosya\n */\nint main() { return 0; }\n'@ | Set-Content main.c", ALLOW),
+        ("sqlite3 a.db 'SELECT * FROM t'", ALLOW),
+        ("Get-Content *", ASK),
+        ("Get-Content /*", ASK),
+        ('cmd /c "type *"', ASK),
+        ("Set-Content t.ps1 'Get-Content *'; .\\t.ps1", ASK),
+    ],
+)
+def test_star_in_a_text_is_not_a_wildcard(tmp_path, command, want):
+    top, near = Path(tmp_path.anchor) / "Özel", tmp_path / "Özel"
+    denied = engine(tmp_path, Mode.BYPASS, deny=[f"Oku({top})", f"Oku({near})"])
+    assert verdict(denied, ActionKind.COMMAND, command) is want
+    if "/*" in command:
+        local = engine(tmp_path, Mode.BYPASS, local_only=[str(top)])
+        assert verdict(local, ActionKind.COMMAND, command, cloud=True) is want
 
 
 def test_name_of_a_local_only_folder_is_asked_and_its_path_is_blocked(tmp_path):

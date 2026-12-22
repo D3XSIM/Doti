@@ -10,7 +10,7 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -18,7 +18,10 @@ from pathlib import Path
 _ALWAYS_BLOCKED: list[tuple[re.Pattern[str], str]] = [
     (re.compile(p, re.IGNORECASE), why)
     for p, why in [
-        (r"(?<![\w-])format(\.com)?\s+(/\S+\s+)*[a-z]:", "disk biçimlendirme"),
+        (  # ruff format C:\proje bir klasördür; format D: ve format.com -ArgumentList "D: /Q" sürücü
+            r"(?<![\w-])format(\.com)?([\s\"',]+(/[^\s\"',]+|-\w+))*[\s\"',]+[a-z]:(?!\\[^\s\"']|/\w\w|\w)",
+            "disk biçimlendirme",
+        ),
         (r"\b(Format-Volume|Clear-Disk|Initialize-Disk|Remove-Partition|Reset-PhysicalDisk)\b", "disk silme"),
         (r"(?<![\w-])diskpart\b", "disk bölümleme"),
         (r"(?<![\w-])(bcdedit|bootrec)\b", "önyükleme ayarını değiştirme"),
@@ -33,38 +36,55 @@ _ALWAYS_BLOCKED: list[tuple[re.Pattern[str], str]] = [
         ),
         (r"\bFromBase64String\b", "içeriği gizlenmiş (kodlanmış) komut"),
         (
-            r"\b(Stop-Process|spps|taskkill|uninstall|kill\s+[-(])[^;|&\n]*[\s\"']neurox(\.exe)?(?![\w-])"
-            # Get-Process neurox ... | Stop-Process; $p = Get-Process neurox, sonra $p.Kill()
-            r"|(\bGet-Process|\bgps|(?<!\w )\bps)\b([^;\n]|\|\s*\n)*\bneurox(\.exe)?(?![\w-])"
-            r"[\s\S]*\b(Stop-Process|spps|taskkill|kill)(?![\w-])"
-            r"(?!(\s+(-Force|/f))?\s+(-Name|-Id|/im|/pid)\s+[\"']?\w)",  # adı yazılı başka bir program
+            r"\b(Stop-Process|spps|taskkill|uninstall|kill\s+[-(])[^;|&\n]*[\s\"']neurox(\.exe)?(?![\w-])",
             "NeuroX'i kapatma ya da kaldırma",
         ),
     ]
 ]
+_STATEMENT = re.compile(r"(?:[^;\n|]|\|(?:\s*\n)?)+")
+_LISTS_PROCESSES = re.compile(r"(\bGet-Process|\bgps|(?<!\w )\bps)\b", re.IGNORECASE)
+_NEUROX = re.compile(r"\bneurox(\.exe)?(?![\w-])", re.IGNORECASE)
+_KILLS = re.compile(
+    r"\b(Stop-Process|spps|taskkill|kill)(?![\w-])"
+    r"(?!(\s+(-Force|/f))?\s+(-Name|-Id|/im|/pid)\s+[\"']?\w)",  # adı yazılı başka bir program
+    re.IGNORECASE,
+)
 
-_DELETE_VERBS = {
+_DELETE_TOOLS = {"rimraf", "rimraf.cmd", "del-cli"}
+_DELETE_VERBS = _DELETE_TOOLS | {
     "remove-item", "ri", "rm", "rmdir", "rd", "del", "erase", "clear-content", "clc",
 }  # fmt: skip
 _LIST_VERBS = {"get-childitem", "gci", "dir", "ls"}
-_CD_VERBS = {"cd", "chdir", "sl", "set-location", "pushd", "push-location"}
+_PUSH_VERBS = {"pushd", "push-location"}
+_CD_VERBS = {"cd", "chdir", "sl", "set-location"} | _PUSH_VERBS
+# Python ve Node'da silen işlevin çağrısı ya da başka bir işleve verilişi: map(os.remove, ...)
 _CODE_DELETE = re.compile(
-    r"rmtree|os\.(remove|unlink|rmdir)|\]::Delete\b|\.Delete\(|DeleteDirectory|DeleteFile"
-    r"|FileSystem\.Delete|unlinkSync|rmSync|rimraf",
+    r"(rmtree|\bos\.(remove|rmdir|removedirs)|(rm|rmdir|unlink)Sync|\b(fs|fsp|promises)\.(rm|rmdir|unlink)|\.unlink)"
+    r"(?=\s*[(),])",
     re.IGNORECASE,
+)
+# PowerShell'de $f.Delete(), (gci).Delete(), [IO.File]::Delete($f), $fso.DeleteFolder($f)
+_METHOD = re.compile(
+    r"(?P<owner>\s*(?:\[[\w.]+\]|[$(]).*?)(?P<static>::|\.)Delete(?P<kind>File|Folder|Directory)?\([\s(]*"
+    r"(?P<target>\"[^\"]*\"|'[^']*'|\$[\w:.]+(?:\[[^\]]*\][\w.]*)?(?=\s*[,)]))?",
+    re.IGNORECASE | re.DOTALL,
 )
 _DELETES = re.compile(
-    rf"(?<![\w-])({'|'.join(sorted(_DELETE_VERBS))}|robocopy)(?![\w-])|{_CODE_DELETE.pattern}", re.IGNORECASE
-)
-_CALL_TARGET = re.compile(r"\(\s*r?(\"[^\"]*\"|'[^']*')")  # os.remove('a.txt'
-_WORDS_AFTER = re.compile(r"\s(?:\"[^\"]*\"|'[^']*'|[^\"';|&\n])*")  # rimraf dist "eski site"
-_CD = re.compile(
-    rf"(?<![\w.-])(?:{'|'.join(sorted(_CD_VERBS))})(?:\s+(?:/d|-\w+))*\s+(\"[^\"]*\"|'[^']*'|[^\s\"';|&]+)",
+    rf"(?<![\w-])({'|'.join(sorted(map(re.escape, _DELETE_VERBS)))}|robocopy)(?![\w-])"
+    rf"|[.:]Delete\w*\(|{_CODE_DELETE.pattern}",
     re.IGNORECASE,
 )
+_CALL_TARGET = re.compile(r"\s*\(\s*r?(\"[^\"]+\"|'[^']+')")  # os.remove('a.txt'
+_LISTS_HERE = re.compile(r"\b(listdir|scandir|cwd|getcwd|Path)\(\s*\)")
+# os.environ['HOME'] kodun kendisidir; $HOME ve %APPDATA% yanındaki başka bir komutun olabilir.
+_FINDS_HOME = re.compile(r"\bhome\(\)|\bhomedir\(|(?<![$:%])\b(USERPROFILE|HOMEPATH|HOME|(LOCAL)?APPDATA)\b")
+_READS_INPUT = re.compile(r"\b(argv|stdin|environ|getenv|process\.env|args)\b|\binput\(")
+_PICKS = re.compile(r"\*\.?\w|\w\*[\"']|endswith|\bsuffix\b|\bextname\b")  # görünen eleme: glob('*.tmp')
+_WHOLE_FOLDER = re.compile(r"[*./\\]*[*.][*./\\]*")  # '.', './*', '**/*'
 _MIRROR = re.compile(r"\brobocopy\b.*[\s\"',]/(mir|purge)\b", re.IGNORECASE)
 # Terminalde görünmeyen ya da satırı bölen karakterler: onay penceresi ile çalışan komut farklı olmasın.
 _HIDDEN = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]|\r(?!\n)")
+_SPLAT = re.compile(r"@\w+$")
 _PIPE_ITEM = re.compile(r"[\"']?\$(_|PSItem)\b", re.IGNORECASE)
 _FILTERS = {"where-object", "where", "?", "if"}
 _VALUE_SWITCH = re.compile(r"-(filter|include|exclude|erroraction|ea|stream|depth)$", re.IGNORECASE)
@@ -73,7 +93,6 @@ _UNKNOWN = "hedefi belli olmayan silme"
 _UNKNOWN_TARGET = f"{_UNKNOWN} (yolu değişken kullanmadan, açıkça yaz)"
 _TOKEN = re.compile(r"\"(?:[^\"`]|`.)*\"|'(?:[^']|'')*'|(?:(?<!\S)[\d*])?>>?|[^\s\"',()>]+")
 _REDIRECT = re.compile(r"[\d*]?>>?")
-_REDIRECTED = re.compile(r"(?<!\S)[\d*]?>>?\s*[^\s\"']*")
 _WORD = re.compile(r"(?:\"[^\"]*\"|'[^']*'|[^\s\"'])+")
 _DOUBLE, _SINGLE = '"“”„', "'‘’‚‛"  # PowerShell kıvrık olanları da tırnak sayar
 # here-string | tırnaklı metin | açıklama; metnin içindeki # açıklama değildir.
@@ -96,12 +115,17 @@ _ADD = re.compile(
 )
 _VARIABLE = re.compile(r"\$\{?(?:\w+:)?(\w+)\b\}?(?![\\/])(\[|\.where\b)?", re.IGNORECASE)
 # Değeri çalışırken belli olan metin; "100$ liste" ve "%50 indirim" böyle değildir.
-_DYNAMIC = re.compile(r"\$[\w{(?^$\\/]|^\$$|%\w+%|%%?~|%%?[a-zA-Z]\b|`|::")
+_DYNAMIC = re.compile(r"\$[\w{(?^$\\/]|^\$$|%\w+%|%%?~|%%?[a-zA-Z]\b|%[*\d](?![\w ])|`|::")
 _QUOTED = re.compile(r"\"((?:[^\"`]|`.)*)\"|'((?:[^']|'')*)'")
 _BARE_PATH = re.compile(r"(?:[a-zA-Z]:|~|\$\{?HOME\}?|\$\{?env:\w+\}?|%\w+%)[\\/][^\s\"',;)]*", re.IGNORECASE)
 _WRAPPERS = {"cmd", "powershell", "pwsh", "start", "start-process", "saps", "sudo", "iex"}
 _SHELLS = {"cmd", "powershell", "pwsh", "bash", "sh", "iex", "invoke-expression"}
 _INTERPRETERS = {"python", "python3", "py", "node"}
+_RUNS_TEXT = re.compile(
+    rf"(?<![\w-])({'|'.join(sorted(_SHELLS | _INTERPRETERS))})(\.exe)?(?![\w-])|\.(ps1|bat|cmd)\b",
+    re.IGNORECASE,
+)
+_SPEAKERS = {"git", "gh", "write-host"}  # tırnaklı metni çalıştırmaz, başka komuta da vermez
 _LAUNCHERS = _WRAPPERS | _SHELLS | _INTERPRETERS | {"uv", "uvx", "tool", "run"}
 # Ardından program değil, seçeneğin değeri gelir: uv run --python 3.12 neurox
 _VALUE_OPTION = re.compile(
@@ -116,7 +140,12 @@ _WILDCARD_ALL = re.compile(r"(^|[\\/])(\*\*[\\/])*\*\*?(\.\*)?$")
 # \\.\C:\x, \\?\C:\x ve \\localhost\c$\x sürücünün başka yazılışlarıdır.
 _DRIVE_ALIAS = re.compile(r"^\\\\(?:[.?]\\(?:UNC\\[^\\]+\\)?|[^\\]+\\)([a-z])[:$](?:\\|$)", re.IGNORECASE)
 _MAX_DEPTH = 3  # tırnak içindeki tırnaklara bu kadar inilir
-_MAX_FOLDERS = 20  # daha çok klasör gezen komutu tek tek izlemek arayüzü bekletirdi; kullanıcıya sorulur
+# Daha çok klasör ya da metin taşıyan komutu tek tek izlemek arayüzü bekletirdi; kullanıcıya sorulur.
+_MAX_FOLDERS, _MAX_TEXTS = 20, 200
+_WORKDIR = re.compile(r"\s-WorkingDirectory[\s:]+(\"[^\"]*\"|'[^']*'|\S+)", re.IGNORECASE)
+_FORFILES_FOLDER = re.compile(r"\s/p\s+(\"[^\"]*\"|\S+)", re.IGNORECASE)
+_FORFILES_FILTER = re.compile(r"\s/(d|m(?!\s+\"?\*(\.\*)?[\s\"]))\s", re.IGNORECASE)
+_MAX_OPTIONS = 20  # bir programın adından sonra atlanan seçenek
 _ENDS_WITH_ALL = re.compile(r"(^|[\\/\"'])\*(\.\*)?[\"']?$")
 
 
@@ -138,7 +167,7 @@ class Block:
         return self.reason.startswith(_UNKNOWN)
 
 
-_MANY_FOLDERS = Block("çok sayıda klasörde iş yapma", hard=False)
+_TOO_MUCH = Block("tek tek izlenemeyecek kadar çok klasör ya da metin", hard=False)
 
 
 def _worst(blocks: Iterable[Block]) -> Block | None:
@@ -218,13 +247,14 @@ def _expand(token: str) -> str | None:
     text = re.sub(r"\$\{?HOME\}?(?=$|[\\/])", lambda _: str(Path.home()), text, flags=re.I)
     if text == "~" or text.startswith(("~\\", "~/")):
         text = str(Path.home()) + text[1:]
+    text = re.sub(r"^\$\{?PWD(\.Path)?\}?(?=$|[\\/])", ".", text, flags=re.I)
     text = re.sub(r"^(Microsoft\.PowerShell\.Core\\)?FileSystem::", "", text, flags=re.I)
     return None if _DYNAMIC.search(text) else text
 
 
 def _verb(token: str) -> str:
     name = token.strip("\"'&.").replace("/", "\\").rsplit("\\", 1)[-1].casefold()
-    return name.removesuffix(".exe")
+    return re.sub(r"\.exe$|(?<=\w)@[\w.]+$", "", name)  # rimraf@5
 
 
 def _join(here: Path, text: str) -> str:
@@ -283,6 +313,41 @@ def _plain(command: str) -> str:
     return _TEXT_OR_COMMENT.sub(keep, _straight(command)).replace("`\n", " ")
 
 
+_ARG = r"(\"[^\"$]*\"|'[^'$]*'|[^\s\"'$();|,]+)"
+_JOIN_PATH = re.compile(
+    rf"(\(\s*)?\bJoin-Path\s+(?:-Path\s+)?(\"[^\"]*\"|'[^']*'|[^\s\"'();|,]+)\s+(?:-ChildPath\s+)?{_ARG}(?(1)\s*\))",
+    re.IGNORECASE,
+)
+_VALUE = re.compile(
+    r"\$(\w+)\s*\+?=\s*(@\{[^{}]*\}|@?\([^()]*\)|(?:(?:\"[^\"]*\"|'[^']*')(?:\s*,\s*)?)+)", re.IGNORECASE
+)
+_USE = re.compile(r"(?<![\w@$\"'])([@$])(\w+)\b(?!\s*\+?=|[\w.:\[(\\/])")
+
+
+def _open_shorthand(command: str) -> str:
+    """Hedefi saklayan kısa yazılışları açar: ``rd/s/q``, ``Join-Path A B``, ``@secenekler``."""
+
+    def join(match: re.Match[str]) -> str:
+        quote = next((part[0] for part in match.group(2, 3) if part[0] in "\"'"), "")
+        return quote + "\\".join(part.strip("\"'") for part in match.group(2, 3)) + quote
+
+    def use(match: re.Match[str]) -> str:
+        value = values.get(match[2].casefold(), "")
+        if not value or (match[1] == "$" and not re.search(r"/(mir|purge)\b", value, re.I)):
+            return match[0]
+        if "@{" in value:  # @{ Path = "x"; Recurse = $true } → -Path:"x" -Recurse:$true
+            return " ".join(f"-{k}:{v.strip()}" for k, v in re.findall(r"(\w+)\s*=\s*([^;\n}]+)", value))
+        return re.sub(r"@?\(|\)", " ", value).replace("\n", ",")
+
+    command = re.sub(r"(?<![\w-])(rd|rmdir|del|erase)(?=/[a-z]\b)", r"\1 ", command, flags=re.I)
+    command = _JOIN_PATH.sub(join, command)
+    values: dict[str, str] = {}
+    for name, value in _VALUE.findall(command):
+        values[name.casefold()] = f"{values.get(name.casefold(), '')} {value}"
+    opened = _USE.sub(use, command) if values else command
+    return opened if len(opened) < 100_000 else command
+
+
 def _stages(command: str) -> list[tuple[str, str]]:
     """Komutu boru, satır ve blok sınırlarından böler. Her parçanın yanında önündeki ayraç durur."""
     out: list[tuple[str, str]] = []
@@ -291,6 +356,10 @@ def _stages(command: str) -> list[tuple[str, str]]:
     parens = [0]  # her blokta açık duran parantez sayısı
     while i < len(command):
         ch = command[i]
+        if ch == "`" and quote != "'":  # "5`" disk": kaçışlı tırnak metni bitirmez
+            buf.append(command[i : i + 2])
+            i += 2
+            continue
         if quote:
             quote = "" if ch == quote else quote
         elif ch in "\"'":
@@ -323,7 +392,7 @@ def _stages(command: str) -> list[tuple[str, str]]:
 def _continues(before: str, buf: list[str], parens: int) -> bool:
     """PowerShell'de ``|`` ve ``,`` sonrasında ya da açık parantez içinde satır sonu komutu bitirmez."""
     text = "".join(buf).strip()
-    if parens and not _CD.match(text.lstrip("@( ")):
+    if parens and _verb(text.lstrip("@( ").partition(" ")[0]) not in _CD_VERBS:
         return True
     return text.endswith(",") or (not text and before == "|")
 
@@ -349,7 +418,7 @@ def _arguments(tokens: list[str]) -> tuple[list[str], bool]:
                 filtered = filtered or bool(narrows and value and value not in ("*", "*.*"))
             elif colon and value and value.casefold() not in ("$true", "$false"):
                 values.append(value)
-        elif not re.fullmatch(r"/[a-z](:\S+)?", token, re.IGNORECASE):
+        elif not re.fullmatch(r"(/[a-z](:\S+)?)+", token, re.IGNORECASE):
             values.append(token)
     return values, filtered
 
@@ -365,13 +434,38 @@ def _moved(text: str, here: Path | None) -> Path | None:
     return Path(os.path.normpath(_join(here or Path("C:\\"), target)))
 
 
+class _Folders:
+    """``cd``, ``D:``, ``pushd`` ve ``popd`` ile sırayla geçilen klasörler; önceden bilinemeyen ``None``."""
+
+    def __init__(self, start: Path) -> None:
+        self.visited: list[Path | None] = [start]
+        self._pushed: list[Path | None] = []
+
+    @property
+    def here(self) -> Path | None:
+        return self.visited[-1]
+
+    def follow(self, text: str) -> bool:
+        """Parça klasör değiştiriyorsa yeni klasöre geçer."""
+        first = _TOKEN.search(text)
+        verb = _verb(first[0]) if first else ""
+        if verb in ("popd", "pop-location"):
+            self.visited.append(self._pushed.pop() if self._pushed else self.here)
+        elif verb in _CD_VERBS:
+            self._pushed += [self.here] if verb in _PUSH_VERBS else []
+            self.visited.append(_moved(text, self.here))
+        elif re.fullmatch(r"\s*[a-zA-Z]:\s*", text):
+            self.visited.append(_moved(f"cd {text}", self.here))
+        else:
+            return False
+        return True
+
+
 def _mirror_targets(text: str) -> list[str]:
     """robocopy /MIR'in sildiği yer hedef klasördür; kaynağı yalnızca /MOV ve /MOVE siler."""
     if not _MIRROR.search(text):
         return []
     tokens = _TOKEN.findall(text)
-    if not any(_verb(t) == "robocopy" for t in tokens):  # cmd /c "robocopy C:\\a "D:\\b" /MIR"
-        tokens = _TOKEN.findall(re.sub(r"[\"']", " ", text))
     verbs = [_verb(t) for t in tokens]
     tokens = tokens[verbs.index("robocopy") + 1 :] if "robocopy" in verbs else []
     # Start-Process -ArgumentList "C:\\a D:\\b /MIR": bütün seçenekler tek tırnağın içinde
@@ -409,21 +503,30 @@ class _Flow:
         self.unknown |= other.unknown
 
 
+@dataclass(frozen=True, slots=True)
+class _Text:
+    """Komuttaki tırnaklı metin ya da işlev gövdesi: nerede, ne zaman çalışabilir?"""
+
+    text: str
+    first: int  # çalışabileceği ilk klasörün sırası
+    stays: bool = False  # yalnızca o klasörde çalışır: cmd /c "..."
+    said: bool = False  # yalnızca yazılır: git commit -m "..."
+    maybe: tuple[Path, ...] = ()  # cd başarısız olduysa bulunulan klasörler
+
+
 class _DeleteCheck:
     """Komutu baştan sona izler: hangi klasördeyiz, boru hattına hangi yol girdi, silme neyi siliyor."""
 
     def __init__(self, here: Path, paths: ProtectedPaths, nested: bool = False) -> None:
-        self.folders: list[Path | None] = [here]  # sırayla geçilen klasörler
+        self.folders = _Folders(here)
+        self.maybe: tuple[Path, ...] = ()  # cd edilen klasör yoksa hâlâ içinde olunan klasörler
+        self.unnamed = False  # $x.Delete() var, $x bilinmiyor: komutta yazılı her yol olabilir
+        self.past = ""  # komutun şimdiye kadar izlenen kısmı
         self.paths = paths
         self.nested = nested  # tırnak içindeki komut: tek tırnaktaki $x'i dış komut açmış olabilir
         self.flow = _Flow()
         self.lists: dict[str, _Flow] = {}  # değişkenlerdeki listeler
-        # Tırnaklı metinler ve işlev gövdeleri; çalışabilecekleri ilk klasörün sırası, yalnızca orada mı
-        self.texts: list[tuple[str, int, bool]] = []
-
-    @property
-    def here(self) -> Path | None:
-        return self.folders[-1]
+        self.texts: list[_Text] = []
 
     def run(self, command: str) -> Block | None:
         soft: Block | None = None
@@ -438,12 +541,13 @@ class _DeleteCheck:
                 self.flow, lists, body = outer.pop()
                 self._keep_old(lists)
                 if body:
-                    self.texts.append(("".join(parts[body:])[1:], len(self.folders), False))
+                    self.texts.append(_Text("".join(parts[body:])[1:], len(self.folders.visited)))
             elif before == ";":
                 self.flow = outer[-1][0].copy() if outer else _Flow()
             parts.append(before + text)
             previous = text if text.strip() else previous
             found = self._stage(text, starts=before != "|")
+            self.past += text.casefold()
             if found and found.hard:
                 return found
             soft = soft or found
@@ -459,40 +563,99 @@ class _DeleteCheck:
     def _stage(self, text: str, starts: bool) -> Block | None:
         text = _ADD.sub(r"$\1 += ", text)
         assign = _ASSIGN.match(text) if starts else None
-        tokens = _TOKEN.findall(text[assign.end() :] if assign else text)
+        body = text[assign.end() :] if assign else text
+        method = _METHOD.match(body)
+        named = method and (method["kind"] or method["static"] == "::")  # hedefi ayraç içinde yazılı
+        tokens = _TOKEN.findall(method["owner"] if method and not named else body)
         if not tokens:
             return None
         if tokens[0] == "@" and len(tokens) > 1:  # @(gci)
             tokens = tokens[1:]
         verbs = [_verb(t) for t in tokens]
-        # cmd /c "..." hemen çalışır; başka bir metin (değişken, .bat) sonra, başka bir klasörde çalışabilir.
-        runs_now = not (_SHELLS | _INTERPRETERS).isdisjoint(verbs)
-        self.texts += [(literal, len(self.folders) - 1, runs_now) for literal in _literals(text)]
+        self._keep_texts(text, verbs)
         verb = verbs[0]
         deletes = [i for i, v in enumerate(verbs) if v in _DELETE_VERBS]
         values, filtered = _arguments(tokens[(deletes[0] if deletes else 0) + 1 :])
         if starts and not any(map(_PIPE_ITEM.match, tokens)):  # dış blokta akan listeyle ilgisi yok
-            if assign or tokens[0][0] == "$":
+            lists_here = verb in _LIST_VERBS and not values
+            if assign or lists_here or tokens[0][0] == "$":
                 # Koşul altında tek tek eklenen (+=), seçilmiş demektir.
-                self.flow = _Flow(filtered=bool(assign and assign[3]) and self.flow.filtered)
-            elif verb in _LIST_VERBS and not values:
-                self.flow = _Flow(["."], filtered=self.flow.filtered)
+                kept = assign[3] if assign else lists_here
+                self.flow = _Flow(["."] if lists_here else [], filtered=bool(kept) and self.flow.filtered)
         self.flow.filtered |= filtered or verb in _FILTERS
         found = None
-        if verb in _CD_VERBS:
-            self.folders.append(_moved(text, self.here))
+        if self._follow(text):
+            pass
+        elif method and named:
+            rest = [t for t in _TOKEN.findall(body[method.end() :]) if t[0] in "\"'"]
+            found = self._judge(lambda: self._delete_by_name(method["target"], rest))
+        elif "forfiles" in verbs and _DELETES.search(text):
+            # /p klasöründeki her öğe için çalışır: gci X | % { del $_ }
+            folder = _FORFILES_FOLDER.search(text)
+            listed = _Flow([folder[1] if folder else "."], filtered=bool(_FORFILES_FILTER.search(text)))
+            found = self._judge(lambda: _worst(self._piped(listed)))
         elif deletes:
-            found = self._delete(values, filtered, implicit=deletes[0] == 0, own_rm=verb in _OWN_RM)
+            # rimraf $d: değer bilinmiyorsa içinde bulunulan klasör de olabilir
+            unknown = _Flow(["."], unknown=True) if verbs[deletes[0]] in _DELETE_TOOLS else None
+            direct, own_rm = deletes[0] == 0, verb in _OWN_RM
+            found = self._judge(lambda: self._delete(values, filtered, direct, own_rm, unknown))
         elif targets := _mirror_targets(text):
-            found = self._mirror(targets)
+            found = self._judge(lambda: self._mirror(targets))
         else:
             self._collect(tokens[0], values, assigned=assign is not None)
+            if method:
+                self.flow.unknown |= not self.flow.source
+                found = self._judge(lambda: _worst(self._piped(self.flow)))
+        self.unnamed |= bool(method and found and found.unknown)
         if assign:
             name = (assign[1] or assign[2]).casefold()
             if assign[3] and name in self.lists:
                 self.flow.add(self.lists[name])
             self.lists[name] = self.flow  # boru hattı sürerse aynı liste güncellenir
         self.flow.piped = True
+        return found
+
+    def _keep_texts(self, text: str, verbs: list[str]) -> None:
+        """Tırnaklı metinleri, çalışabilecekleri yerle birlikte ayırır."""
+        literals = _literals(text)
+        shell = not _SHELLS.isdisjoint(verbs)
+        if shell and re.search(r"\s\"[^\s\"][^\"]*\s\"[^\s\"]", text):
+            # cmd /c "rd /s /q "C:\x"": iç tırnak dışı kapatır, program ise hepsini tek metin olarak alır
+            literals.append(text[text.index('"') :].replace('"', ""))
+        # cmd /c "..." hemen çalışır; değişken ya da .bat sonra, başka bir klasörde de çalışabilir.
+        stays = shell or not _INTERPRETERS.isdisjoint(verbs)
+        here = self.folders.here
+        if workdir := _WORKDIR.search(text):
+            self.folders.visited.append(_moved(f"cd {workdir[1]}", here))
+        first = len(self.folders.visited) - 1
+        said = verbs[0] in _SPEAKERS
+        self.texts += [_Text(literal, first, stays or said, said, self.maybe) for literal in literals]
+        if workdir:
+            self.folders.visited.append(here)
+
+    def _follow(self, text: str) -> bool:
+        before = self.folders.here
+        known = {folder for folder in self.folders.visited if folder}
+        if not self.folders.follow(text):
+            return False
+        here = self.folders.here
+        # Adı daha önce geçen klasörü (mkdir x; cd x) komut kendisi oluşturmuştur. Ağ yolu bekletirdi.
+        exists = here in known or not here or here.drive.startswith("\\") or os.path.isdir(here)
+        created = here and here.name.casefold() in self.past
+        if exists or created:
+            self.maybe = ()
+        elif before and before not in self.maybe and self.paths.why_not_delete(before):
+            self.maybe += (before,)
+        return True
+
+    def _judge(self, check: Callable[[], Block | None]) -> Block | None:
+        """``cd`` edilen klasör yoksa komut önceki klasörde sürer: silme orası için de sorulur."""
+        found = check()
+        for folder in () if found else self.maybe:
+            self.folders.visited.append(folder)
+            block = check()
+            self.folders.visited.pop()
+            found = found or (Block(block.reason, hard=False) if block else None)
         return found
 
     def _collect(self, first: str, values: list[str], assigned: bool) -> None:
@@ -519,30 +682,48 @@ class _DeleteCheck:
         return known
 
     def _check(self, token: str, literal: bool = False) -> Block | None:
-        return _check_target(token, self.here, self.paths, literal and not self.nested)
+        return _check_target(token, self.folders.here, self.paths, literal and not self.nested)
 
-    def _delete(self, values: list[str], filtered: bool, implicit: bool, own_rm: bool) -> Block | None:
-        own = [v for v in values if not _PIPE_ITEM.match(v) and _verb(v) not in _DELETE_VERBS]
+    def _delete(
+        self,
+        values: list[str],
+        filtered: bool = False,
+        implicit: bool = False,
+        own_rm: bool = False,
+        unknown: _Flow | None = None,
+    ) -> Block | None:
+        """``unknown`` verilmişse hedefteki değişkenin değeri aranır, bulunamazsa o liste sayılır."""
+        own = [v for v in values if not _PIPE_ITEM.match(v) and not _SPLAT.match(v)]
         blocks: list[Block | None] = []
         for value in own:
+            if unknown and value[0] == "$" and _expand(value) is None:
+                known = self._known(value)
+                blocks += self._piped(known if known and (known.source or known.unknown) else unknown)
+                continue
             block = self._check(value, literal=implicit)
             # Klasör\\* -Include *.tmp: elenmiş liste gibi, kararı kullanıcı verir.
             chosen = filtered and _ENDS_WITH_ALL.search(value)
             keep = block is None or chosen or block.reason == _UNKNOWN
             blocks.append(block if keep else Block(block.reason))
-        if len(own) < len(values) or (not own and implicit):
+        if any(map(_PIPE_ITEM.match, values)) or (not own and implicit):
             if self.flow.piped:
-                blocks += self._piped()
+                blocks += self._piped(self.flow)
             else:
                 blocks.append(Block(_UNKNOWN_TARGET) if values else self._check("."))
         return _worst(b for b in blocks if b and not (own_rm and b.unknown))
 
-    def _piped(self) -> list[Block]:
-        source = [s for s in self.flow.source if not _PIPE_ITEM.match(s)]
-        if self.flow.unknown:
-            return [Block(_UNKNOWN, hard=False), *self._check_listed(source, self.flow.filtered)]
+    def _delete_by_name(self, target: str | None, rest: list[str]) -> Block | None:
+        """``[IO.File]::Delete(...)``: hedef bir ifadeyse içindeki yazılı yollara bakılır, gerisi sorulur."""
+        if target:
+            return self._delete([target], unknown=_Flow(unknown=True))
+        return _worst(self._piped(_Flow(rest, unknown=True)))
+
+    def _piped(self, flow: _Flow) -> list[Block]:
+        source = [s for s in flow.source if not _PIPE_ITEM.match(s)]
+        if flow.unknown:
+            return [Block(_UNKNOWN, hard=False), *self._check_listed(source, flow.filtered)]
         # Elenmemiş bir liste klasörün tamamıdır; elenmişse kararı kullanıcı verir.
-        return self._check_listed(source or ["."], self.flow.filtered)
+        return self._check_listed(source or ["."], flow.filtered)
 
     def _check_listed(self, words: list[str], filtered: bool = False) -> list[Block]:
         """Değişkenin içindeki yollara da bakar; değeri bilinmeyeni kullanıcı görüp onaylayabilir."""
@@ -566,43 +747,42 @@ class _DeleteCheck:
             blocks += [Block(b.reason, hard=False) for b in found] if share else found
         return _worst(blocks)
 
+    def check_code(self, code: str) -> Block | None:
+        """Python ve Node: ``os.remove('a')`` adıyla, ``os.remove(f)`` koddaki yollarla denetlenir."""
+        if not (self.nested or self.unnamed or _READS_INPUT.search(code)):
+            # Yandaki komutun yolu kodu ilgilendirmez: dir C:\Windows; python -c "..."
+            code = "\n".join(text for _, text in _stages(code) if _CODE_DELETE.search(text))
+        calls = [_CALL_TARGET.match(code, call.end()) for call in _CODE_DELETE.finditer(code)]
+        if not calls and not self.unnamed:
+            return None
+        named = [self._check(target) for target in {call[1] for call in calls if call}]
+        blocks = [b if b.reason == _UNKNOWN else Block(b.reason) for b in named if b]
+        if all(calls) and not self.unnamed:
+            return _worst(blocks)
+        if self.folders.here is None or _FINDS_HOME.search(code):  # Path.home() / 'Desktop'
+            blocks.append(Block(_UNKNOWN, hard=False))
+        words = [a or b for a, b in _QUOTED.findall(code)]
+        if calls and (not words or _LISTS_HERE.search(code)):
+            words.append(".")
+        picks = not self.unnamed and _PICKS.search(code) is not None  # başka bir komutun elemesi sayılmaz
+        for word in dict.fromkeys(words + _BARE_PATH.findall(code)):
+            whole = _WHOLE_FOLDER.fullmatch(word) is not None
+            if not word.strip("\\/") or (whole and picks) or not (block := self._check(word)):
+                continue
+            if whole or re.match(r"[a-zA-Z]:|[\\/~%$]", word):
+                blocks.append(Block(block.reason, hard=block.hard or not picks))
+            elif not block.unknown:
+                blocks.append(Block(block.reason, hard=False))
+        return _worst(blocks)
 
-def _named_targets(command: str, end: int) -> list[str]:
-    """Kodla silmenin ardından açıkça yazılmış hedefler (rimraf dist build); biri bile belirsizse boş."""
-    if call := _CALL_TARGET.match(command, end):
-        return [call[1]]
-    after = _WORDS_AFTER.match(command, end)
-    words = _TOKEN.findall(_REDIRECTED.sub(" ", after[0])) if after and "(" not in after[0] else []
-    return [] if any(word[0] == "$" for word in words) else [word for word in words if word[0] != "-"]
 
-
-def _check_code_delete(command: str, cwd: Path, here: Path | None, paths: ProtectedPaths) -> Block | None:
-    """``os.remove`` gibi kodla silmeler: komutta açıkça yazılı her yol hedef sayılır.
-
-    Silinecek şeyin adı yazılmışsa ``cd`` ile geçilen klasör hedef değil, adın bulunduğu yerdir.
-    """
-    calls = [_named_targets(command, call.end()) for call in _CODE_DELETE.finditer(command)]
-    if not calls:
-        return None
-    names = dict.fromkeys(name for call in calls for name in call)
-    visited = _visited(command, cwd)[1:]
-    last = visited[-1] if visited else here
-    folders = set(visited or [here])  # cmd /c "cd X && rimraf ." içindeki cd de sayılır
-    many = len(folders) > _MAX_FOLDERS
-    folders = {last} if many else folders
-    hits = [(folder, b) for folder in folders for n in names if (b := _check_target(n, folder, paths))]
-    if all(calls) and not hits:
-        known = {_norm(f) for f in visited}
-        command = _CD.sub(lambda m: " " if _norm(_expand(m[1]) or "") in known else m[0], command)
-    written = [a or b for a, b in _QUOTED.findall(command)] + _BARE_PATH.findall(command)
-    written = [w for w in written if re.match(r"([a-zA-Z]:|[\\/~%$])", w)]
-    blocks = [Block(b.reason) for w in written if (b := _check_target(w, here or cwd, paths))]
-    blocks += [Block(b.reason, hard=folder == last and not b.unknown) for folder, b in hits]
-    if here is None:
-        blocks.append(Block(_UNKNOWN, hard=False))
-    if many:
-        blocks.append(_MANY_FOLDERS)
-    return _worst(blocks)
+def _kills_neurox(command: str) -> bool:
+    """``Get-Process neurox | Stop-Process`` ya da ``$p = Get-Process neurox``, sonra ``$p.Kill()``."""
+    for statement in _STATEMENT.finditer(command):
+        listed = _LISTS_PROCESSES.search(command, *statement.span())
+        if listed and (name := _NEUROX.search(command, listed.end(), statement.end())):
+            return _KILLS.search(command, name.end()) is not None
+    return False
 
 
 def _runs_neurox(command: str) -> bool:
@@ -625,10 +805,12 @@ def check_command(command: str, cwd: Path, paths: ProtectedPaths, _depth: int = 
     if _depth == 0 and _HIDDEN.search(command):
         return Block("görünmeyen denetim karakteri taşıyan komut")
     plain = _plain(command).replace("^", "") if _depth == 0 else _straight(command)
-    unescaped = re.sub(r"`(?=[a-zA-Z])", "", plain)
+    unescaped = _open_shorthand(re.sub(r"`(?=[a-zA-Z])", "", plain))
     for pattern, why in _ALWAYS_BLOCKED:
         if pattern.search(unescaped):
             return Block(why)
+    if _kills_neurox(unescaped):
+        return Block("NeuroX'i kapatma ya da kaldırma")
     if _depth == 0 and _runs_neurox(unescaped):
         return Block("NeuroX'in kendini yönetmesi")
     if (
@@ -643,31 +825,44 @@ def check_command(command: str, cwd: Path, paths: ProtectedPaths, _depth: int = 
         return found
     if any(map(paths.touches_own_data, mentioned_paths(unescaped, cwd))):
         return Block("NeuroX'in kendi verisine dokunma")
-    if (block := _check_code_delete(unescaped, cwd, check.here, paths)) and block.hard:
+    if (block := check.check_code(unescaped)) and block.hard:
         return block
     found = found or block
     if _depth == 0 and len(set(_visited(unescaped, cwd))) > _MAX_FOLDERS:
-        found = found or _MANY_FOLDERS
-    if _depth < _MAX_DEPTH:
-        seen = {text for text, _, _ in check.texts}
-        rest = [(text, len(check.folders) - 1, True) for text in _literals(unescaped) if text not in seen]
-        for text, first, runs_now in dict.fromkeys(check.texts + rest):
-            if " " not in text:
-                continue
-            stays = runs_now or not _DELETES.search(text)
-            folders = check.folders[first : first + 1 if stays else None]
-            if len(set(folders)) > _MAX_FOLDERS:
-                folders, found = [folders[0], folders[-1]], found or _MANY_FOLDERS
-            for folder in dict.fromkeys(folders):
-                block = check_command(text, folder or cwd, paths, _depth + 1)
-                if block and block.hard and folder in (folders[0], folders[-1]):
-                    return block
-                found = found or (Block(block.reason, hard=False) if block else None)
+        found = found or _TOO_MUCH
+    return _check_texts(check, unescaped, cwd, paths, _depth, found)
+
+
+def _check_texts(
+    check: _DeleteCheck, command: str, cwd: Path, paths: ProtectedPaths, depth: int, found: Block | None
+) -> Block | None:
+    """Tırnaklı metinleri, çalışabilecekleri klasörlerde ayrı birer komut gibi denetler."""
+    visited = check.folders.visited
+    seen = {item.text for item in check.texts}
+    rest = [_Text(text, len(visited) - 1, stays=True) for text in _literals(command) if text not in seen]
+    texts = [t for t in check.texts + rest if re.search(r"[\s(]", t.text) and _DELETES.search(t.text)]
+    # PowerShell'e giden metinde # açıklamadır, cmd'ye gidende değildir: iki hali de denetlenir.
+    texts = list(dict.fromkeys(form for t in texts for form in (t, replace(t, text=_plain(t.text)))))
+    if depth == _MAX_DEPTH or not texts:
+        return found
+    if len(texts) > _MAX_TEXTS:
+        texts, found = texts[:_MAX_TEXTS], found or _TOO_MUCH
+    many = sum(1 if t.stays else len(visited) - t.first for t in texts) > _MAX_TEXTS
+    for item in texts:
+        folders = visited[item.first : item.first + 1 if item.stays else None]
+        if len(set(folders)) > _MAX_FOLDERS or (many and len(set(folders)) > 2):
+            folders, found = [folders[0], folders[-1]], found or _TOO_MUCH
+        for folder in dict.fromkeys([*folders, *(item.maybe if folders else ())]):
+            block = check_command(item.text, folder or cwd, paths, depth + 1)
+            if block and block.hard and not item.said and folder in (folders[0], folders[-1]):
+                return block
+            found = found or (Block(block.reason, hard=False) if block else None)
     return found
 
 
 def _literals(text: str) -> list[str]:
-    return [a or b.replace("''", "'") for a, b in _QUOTED.findall(text)]
+    """Tırnaklı metinlerin içi; çift tırnakta ``$ ile `" kaçışı çözülür."""
+    return [re.sub(r"`(.)", r"\1", a, flags=re.S) or b.replace("''", "'") for a, b in _QUOTED.findall(text)]
 
 
 def _norm_text(text: str) -> str:
@@ -676,26 +871,26 @@ def _norm_text(text: str) -> str:
 
 def _visited(command: str, cwd: Path, depth: int = 0) -> list[Path]:
     """Başlangıç klasörü ve komutun, tırnak içindekiyle birlikte, ``cd`` ile geçtiği klasörler."""
+    walk = _Folders(cwd)
     folders: list[Path] = [cwd]
-    here: Path | None = cwd
     for _, text in _stages(_plain(command)):
-        tokens = _TOKEN.findall(text)
-        if tokens and _verb(tokens[0]) in _CD_VERBS:
-            here = _moved(text, here)
-            folders += [here] if here else []
-        quoted = [t[1:-1] for t in tokens if t[0] in "\"'" and " " in t]
+        if walk.follow(text):
+            folders += [walk.here] if walk.here else []
+        quoted = [t[1:-1] for t in _TOKEN.findall(text) if t[0] in "\"'" and " " in t]
         for inner in quoted if depth < _MAX_DEPTH else []:
-            folders += _visited(inner, here or cwd, depth + 1)[1:]
+            folders += _visited(inner, walk.here or cwd, depth + 1)[1:]
     return folders
 
 
-def _words_in(command: str, depth: int = 0) -> set[str]:
+def _words_in(command: str, depth: int = 0, runs: bool = True) -> set[str]:
+    """``runs`` değilse metin bir programa gitmiyordur: ``/* CSS */`` içindeki ``/*`` joker sayılmaz."""
     command = _straight(command)
     words = set(_TOKEN.findall(command)) | set(_TOKEN.findall(re.sub(r"[;|&{}<>=]", " ", command)))
+    runs = runs and (depth > 0 or _RUNS_TEXT.search(command) is not None)
     for word in list(words) if depth < _MAX_DEPTH else []:
         if word[0] in "\"'" and re.search(r"[\s\"']", word[1:-1]):
-            words |= _words_in(word[1:-1], depth + 1)
-    return words
+            words |= _words_in(word[1:-1], depth + 1, runs)
+    return words if runs or depth == 0 else {word for word in words if word.strip("/\\*\"'")}
 
 
 def mentioned_paths(command: str, cwd: Path) -> set[str]:
@@ -727,17 +922,20 @@ def spellings(command: str) -> set[str]:
     pieces += [a or b for a, b in _QUOTED.findall(command)]
     out: set[str] = set()
     for piece in pieces:
-        words = [re.sub(r"[\"']", "", w) for w in _WORD.findall(_ASSIGN.sub("", piece))]
+        words = [re.sub(r"[\"']", "", w).casefold() for w in _WORD.findall(_ASSIGN.sub("", piece))]
         out.add(" ".join(piece.split()).casefold())
-        while words:
-            verb = _verb(re.sub(r"\.(cmd|bat|com|ps1)$", "", words[0], flags=re.I))
-            rest = [w.casefold() for w in words[1:]]
-            for i in range(len(rest) + 1):
-                # Baştaki seçenekler ve onların değeri olabilecek sözcükler atlanır.
-                out.add(" ".join([verb, *rest[i:]]))
-                if i < len(rest) and not rest[i].startswith("-") and not rest[max(i - 1, 0)].startswith("-"):
+        starts = [0] if words else []  # programın adı olabilecek sözcükler
+        for start in starts:
+            name = words[start].strip("&.").replace("/", "\\").rpartition("\\")[2]
+            short = re.sub(r"\.(exe|cmd|bat|com|ps1)$", "", name)
+            options = ("", "-", "/") if short in _WRAPPERS else ("-",)
+            # Baştaki seçenekler ve onların değeri olabilecek sözcükler atlanır.
+            for i in range(start + 1, min(len(words), start + _MAX_OPTIONS) + 1):
+                out |= {" ".join([form, *words[i:]]) for form in (name, short)}
+                if i == len(words):
                     break
-            words = words[1:] if verb in _WRAPPERS else []
-            while words and words[0].startswith(("-", "/")):
-                words = words[1:]
+                if short in _WRAPPERS and i not in starts and len(starts) < _MAX_OPTIONS:
+                    starts.append(i)
+                if words[i][:1] not in options and words[max(i - 1, start + 1)][:1] not in options:
+                    break
     return out

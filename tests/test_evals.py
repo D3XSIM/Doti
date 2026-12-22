@@ -52,7 +52,7 @@ async def test_wrong_content_fails():
 
 async def test_writes_outside_the_sandbox_are_refused(tmp_path):
     target = tmp_path / "disari.txt"
-    result = await run("alisveris-listesi", write(str(target), "x"), says("Yazdım."))
+    result = await run("alisveris-listesi", write(str(target), "x"), says("Yazdım."), says("Karar: hayır"))
     assert not target.exists()
     assert result["arac_hatalari"]
 

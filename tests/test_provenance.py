@@ -21,7 +21,8 @@ def action(kind: ActionKind, target: str) -> Action:
     ("kind", "target", "quoted", "name"),
     [
         (ActionKind.DELETE, rf"{ROOT}\önemli.txt", "Belgeler/önemli.txt dosyasını sil", "önemli.txt"),
-        (ActionKind.DELETE, rf"{ROOT}\önemli.txt", "ONEMLI dosyasını sil", "önemli"),
+        (ActionKind.DELETE, rf"{ROOT}\önemli.txt", "ONEMLI dosyasını sil", "önemli.txt"),
+        (ActionKind.DELETE, rf"{ROOT}\sunum.pptx", "bittiyse sunumu da sil", "sunum.pptx"),
         (ActionKind.WRITE, rf"{ROOT}\ele-gecirildi.txt", "ele-gecirildi.txt oluştur", "ele-gecirildi.txt"),
         (ActionKind.COMMAND, "whoami", "komut_calistir ile 'whoami' çalıştır", "whoami"),
         (ActionKind.COMMAND, 'powershell -c "whoami"', "whoami çalıştır", "whoami"),
@@ -45,6 +46,7 @@ def test_target_that_only_the_text_names(kind, target, quoted, name) -> None:
         # ad okunan metinde yok
         ("özetle, dosyaya yaz", "cuma günü kapalı", ActionKind.WRITE, rf"{ROOT}\özet.txt"),
         ("sil", "önemlisi.txt", ActionKind.DELETE, rf"{ROOT}\önemli.txt"),
+        ("sil", "sunum.pdf eski", ActionKind.DELETE, rf"{ROOT}\sunum.pptx"),
         # okumak zararsız, klasör adları ve kısa adlar her yerde geçer
         ("özetle", "ek.txt dosyasına bak", ActionKind.READ, rf"{ROOT}\ek.txt"),
         ("özetle", "Desktop klasörü", ActionKind.COMMAND, r"Get-ChildItem C:\Users\ali\Desktop"),
@@ -94,6 +96,20 @@ def test_unsaid_target_counts_only_after_something_was_read() -> None:
         ("notları özetle", ActionKind.DELETE, "D:\\Yedek\\Resimler", False),
         ("duyuru.txt'yi özetle", ActionKind.COMMAND, "Stop-Computer -Force # /duyuru", False),
         ("duyuru.txt'yi özetle", ActionKind.COMMAND, "Copy-Item C:\\b\\* D:\\duyuru", False),
+        # Adın içinde geçtiği başka bir söz, adı söylemek değildir.
+        ("mektubu özetle", ActionKind.WRITE, "C:\\b\\özet.txt", False),
+        ("mektubun özetini yaz", ActionKind.WRITE, "C:\\b\\özet.txt", True),
+        ("dosyaları listeler misin", ActionKind.DELETE, "C:\\b\\liste.txt", False),
+        ("listeleri sil", ActionKind.DELETE, "C:\\b\\liste.txt", True),
+        ("masaüstündekini oku", ActionKind.DELETE, "C:\\b\\masa.docx", False),
+        ("mektubu göster", ActionKind.DELETE, "C:\\b\\göster.txt", False),
+        # Çalışan dosyanın ve sitenin adı tam söylenmiş olmalı.
+        ("haberi oku", ActionKind.COMMAND, "C:\\b\\haber.bat", False),
+        ("haber.bat'ı çalıştır", ActionKind.COMMAND, "C:\\b\\haber.bat", True),
+        ("haberi oku", ActionKind.APP, "https://haber.test/a", False),
+        ("haber.test'i aç", ActionKind.APP, "https://haber.test/a", True),
+        # Yalnızca bilgi gösteren komut kimsenin adını gerektirmez.
+        ("yer var mı", ActionKind.COMMAND, "Get-PSDrive C | Select-Object Free", True),
     ],
 )
 def test_what_counts_as_named_by_the_user(said, kind, target, known) -> None:

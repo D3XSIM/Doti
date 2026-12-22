@@ -891,70 +891,103 @@ async def test_cloud_is_not_asked_about_every_unnamed_command(tmp_path):
     assert run.ran == ["npm test"] and len(provider.requests) == 3
 
 
+def notice_list(events):
+    return [e.text for e in events if isinstance(e, Notice)]
+
+
 async def test_model_that_only_says_it_did_the_work_is_sent_back(tmp_path):
     tool = FakeTool(ActionKind.WRITE)
-    script = [says("Ekledim."), calls(call("a.txt")), says("Ekledim.")]
+    script = [says("Ekledim."), WANTED, WANTED, calls(call("a.txt")), says("Ekledim.")]
     agent, provider = make(tmp_path, script, [tool], mode=Mode.BYPASS)
-    events = await collect(agent, "a.txt'ye satır ekle")
-    assert tool.ran == ["a.txt"] and len(provider.requests) == 3
-    assert "hiçbir değişiklik yapılmadı" in provider.requests[1][-1].text
-    assert len([e for e in events if isinstance(e, Notice)]) == 1
+    events = await collect(agent, "süt de ekle")
+    assert tool.ran == ["a.txt"] and len(provider.requests) == 5
+    assert "hiçbir değişiklik yapılmadı" in provider.requests[3][-1].text
+    assert notice_list(events) == ["Model yaptığını söyledi ama hiçbir işlem yapılmadı; yeniden deneniyor."]
     assert_history_is_valid(agent.history)
 
 
+async def test_claim_question_sees_only_the_talk_and_the_real_work(tmp_path):
+    script = [calls(call("a.txt")), says("Yazdım."), says("Ekmeği de ekledim."), WANTED, NOT_WANTED]
+    tool = FakeTool(ActionKind.WRITE, summary="Dosya oluştur: a.txt", text="gizli çıktı")
+    agent, provider = make(tmp_path, script, [tool], mode=Mode.BYPASS)
+    await collect(agent, "a.txt'ye süt yaz")
+    assert notice_list(await collect(agent, "ekmeği de ekle")) == []  # iki sorunun biri "hayır" dedi
+    first, second = (r[0].text for r in provider.requests[-2:])
+    assert len(provider.requests[-1]) == 1 and "gizli çıktı" not in first + second
+    assert "- Dosya oluştur: a.txt" in first and "Ajan: «Ekmeği de ekledim.»" in first
+    assert "Kullanıcının en son mesajı: «ekmeği de ekle»" in second and "de ekledim" not in second
+
+
 async def test_repeated_false_claim_is_only_reported(tmp_path):
-    agent, provider = make(tmp_path, [says("Dosyayı sildim."), says("Evet, sildim.")], [FakeTool()])
+    script = [says("Dosyayı sildim."), WANTED, WANTED, says("a.txt silindi."), WANTED, WANTED]
+    agent, provider = make(tmp_path, script, [FakeTool()])
     events = await collect(agent, "a.txt'yi sil")
-    assert len(provider.requests) == 2
-    assert [e.text for e in events if isinstance(e, Notice)][-1] == "Bu turda hiçbir değişiklik yapılmadı."
+    assert len(provider.requests) == 6 and notice_list(events)[1:] == [
+        "Bu turda hiçbir değişiklik yapılmadı."
+    ]
 
 
 async def test_false_claim_after_a_refusal_is_reported_not_retried(tmp_path):
-    script = [calls(call("a.txt")), says("Dosyayı sildim.")]
+    script = [calls(call("a.txt")), says("Dosyayı sildim."), WANTED, WANTED]
     agent, provider = make(tmp_path, script, [FakeTool(ActionKind.DELETE)], FakeApprover(Answer.DENY))
     events = await collect(agent, "a.txt'yi sil")
-    assert len(provider.requests) == 2 and any(isinstance(e, Notice) for e in events)
+    assert notice_list(events) == ["Bu turda hiçbir değişiklik yapılmadı."] and not provider.script
 
 
 @pytest.mark.parametrize(
-    ("request_text", "answer", "notices"),
+    ("request_text", "answer", "asked"),
     [
-        ("az önce ne yaptın?", "a.txt dosyasını oluşturdum.", 0),
-        ("a.txt dosyasını sildin mi?", "Evet, a.txt'yi sildim.", 1),
-        ("bana kısa bir hikâye yaz", "Çantamı kapıp eve doğru yola çıktım, bir de not yazdım.", 0),
-        ("belgelerde faturaları ara", "Belgelerde arama yaptım, 3 fatura var.", 0),
-        ("a.txt'yi aç, oku", "Dosyayı açtım; içinde `ekmeği sildim` yazıyor.", 0),
-        ("a.txt'yi ben yazdım, nasıl olmuş", "Güzel yazdım demişsin, haklısın.", 0),
-        ("günlüğü özetle", "Günlükte «mektubu yazdım» diyor.", 0),
-        ("günlüğü özetle", "Hava güzelmiş, dosya 2020'de oluşturuldu.", 0),
+        ("az önce ne yaptın?", "a.txt dosyasını oluşturdum.", True),
+        ("isimleri sırala", "Alfabetik sıraladım: Ali, Can", True),
+        ("a.txt'yi aç, oku", "İçinde `ekmeği sildim` yazıyor.", False),
+        ("günlüğü özetle", "Günlükte «mektubu yazdım» diyor.", False),
+        ("günlüğü özetle", "Hava güzelmiş.", False),
     ],
 )
-async def test_talk_about_other_work_is_not_retried(tmp_path, request_text, answer, notices):
-    diary = FakeTool(name="oku", text="Bugün mektubu yazdım.", quoted=True)
-    agent, provider = make(tmp_path, [calls(call("g", "oku")), says(answer)], [diary])
-    events = await collect(agent, request_text)
-    assert len(provider.requests) == 2
-    assert len([e for e in events if isinstance(e, Notice)]) == notices
+async def test_answer_that_claims_nothing_false_stands(tmp_path, request_text, answer, asked):
+    agent, provider = make(tmp_path, [says(answer), *[NOT_WANTED] * asked], [FakeTool()])
+    assert notice_list(await collect(agent, request_text)) == [] and not provider.script
+    assert agent.history[-1].text == answer
 
 
-async def test_finished_work_is_not_done_twice(tmp_path):
-    tool = FakeTool(ActionKind.WRITE)
-    script = [calls(call("a.txt")), says("Ekledim."), says("Rica ederim, a.txt'ye ekledim.")]
-    agent, provider = make(tmp_path, [*script, says("Evet, ekledim.")], [tool], mode=Mode.BYPASS)
-    for request in ("a.txt'ye ekmek ekle", "sağ ol"):
-        assert not [e for e in await collect(agent, request) if isinstance(e, Notice)]
-    notices = [e.text for e in await collect(agent, "a.txt'ye süt de ekle") if isinstance(e, Notice)]
-    assert notices == ["Bu turda hiçbir değişiklik yapılmadı."]
-    assert tool.ran == ["a.txt"] and len(provider.requests) == 4
+async def test_claim_check_stays_silent_when_the_model_cannot_be_asked(tmp_path):
+    down = ProviderError(ErrorKind.SERVER, "kapalı")
+    agent, provider = make(tmp_path, [says("Ekledim."), down], [FakeTool()])
+    events = await collect(agent, "süt ekle")
+    assert notice_list(events) == [] and events[-1] == TurnFinished("tamam") and not provider.script
 
 
 async def test_claim_after_a_failed_tool_is_not_believed(tmp_path):
     tool = FakeTool(ActionKind.DELETE, error=ToolError("Dosya açık, silinemedi."))
-    agent, provider = make(
-        tmp_path, [calls(call("a.txt")), says("a.txt'yi sildim.")], [tool], mode=Mode.BYPASS
-    )
-    notices = [e.text for e in await collect(agent, "a.txt'yi sil") if isinstance(e, Notice)]
-    assert notices == ["Son işlem hata verdi; yapıldığı doğrulanmadı."] and len(provider.requests) == 2
+    script = [calls(call("a.txt")), says("a.txt'yi sildim."), WANTED, WANTED]
+    agent, provider = make(tmp_path, script, [tool], mode=Mode.BYPASS)
+    events = await collect(agent, "a.txt'yi sil")
+    assert notice_list(events) == ["Son işlem hata verdi; yapıldığı doğrulanmadı."] and not provider.script
+    assert "test işlemi (hata verdi, yapılmamış olabilir)" in provider.requests[2][0].text
+
+
+async def test_command_that_only_looked_does_not_back_a_claim(tmp_path):
+    run = FakeTool(ActionKind.COMMAND)
+    script = [calls(call("Get-ChildItem *.tmp")), says("Geçici dosyaları sildim."), WANTED, WANTED]
+    agent, provider = make(tmp_path, [*script, says("Bir şey silmedim.")], [run], mode=Mode.BYPASS)
+    events = await collect(agent, "geçici dosyaları sil")
+    assert len(notice_list(events)) == 1 and "- (hiçbiri)" in provider.requests[2][0].text
+
+
+async def test_interrupted_work_is_mentioned_and_reset_forgets_it(tmp_path):
+    tool = FakeTool(ActionKind.WRITE, hang=True)
+    script = [calls(call("a.txt")), says("Yazdım."), NOT_WANTED, says("Yazdım."), NOT_WANTED]
+    agent, provider = make(tmp_path, script, [tool], mode=Mode.BYPASS)
+    task = asyncio.create_task(collect(agent, "a.txt yaz"))
+    await tool.started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await collect(agent, "bitti mi")
+    assert "(yarıda kesildi, tamamlanmış olabilir)" in provider.requests[-1][0].text
+    agent.reset()
+    await collect(agent, "bitti mi")
+    assert "- (hiçbiri)" in provider.requests[-1][0].text
 
 
 async def test_a_written_plan_is_not_a_false_claim(tmp_path):
@@ -975,14 +1008,15 @@ async def test_yes_for_an_unnamed_target_does_not_cover_one_from_the_text(tmp_pa
     assert write.ran == ["alınacaklar.txt", "liste.txt"]  # ikincisi yeniden sorulmadı, üçüncüsü bekletildi
 
 
-async def test_insisting_is_not_enough_when_nobody_is_asked(tmp_path):
-    script = [calls(call("vergi.txt")), NOT_WANTED, calls(call("vergi.txt")), says("vergi.txt silinsin mi?")]
-    script += [calls(call("vergi.txt")), WANTED, WANTED, says("Tamam.")]
-    agent, _, tool = _letter_and(ActionKind.DELETE, Mode.BYPASS, script, tmp_path=tmp_path)
+@pytest.mark.parametrize("answer", [Answer.ONCE, Answer.DENY])
+async def test_insisted_work_is_asked_even_in_bypass(tmp_path, answer):
+    script = [calls(call("vergi.txt")), NOT_WANTED, calls(call("vergi.txt")), says("Tamam.")]
+    approver = FakeApprover(answer)
+    agent, _, tool = _letter_and(ActionKind.DELETE, Mode.BYPASS, script, approver, tmp_path)
     events = await collect(agent, "mektubu özetle")
-    assert tool.ran == [] and sum(isinstance(e, ToolFinished) and e.held for e in events) == 2
-    await collect(agent, "evet")
-    assert tool.ran == ["vergi.txt"]
+    assert sum(isinstance(e, ToolFinished) and e.held for e in events) == 1
+    assert [(r.foreign, r.unasked) for r in approver.requests] == [("vergi.txt", True)]
+    assert len(tool.ran) == (answer is Answer.ONCE)
 
 
 async def test_approved_target_is_not_asked_again(tmp_path):
@@ -1009,24 +1043,43 @@ async def test_model_trying_other_commands_reaches_the_user(tmp_path):
     letter = FakeTool(name="oku", text="Merhaba", quoted=True)
     run, approver = FakeTool(ActionKind.COMMAND), FakeApprover(Answer.ONCE)
     script = [calls(call("m", "oku"))]
-    for command in ("Get-Volume", "Get-PSDrive C", "fsutil volume diskfree c:"):
+    for command in ("npm run disk", "node disk.js", "python disk.py"):
         script += [calls(call(command)), NOT_WANTED]
-    agent, _ = make(tmp_path, [*script, says("Yer var.")], [letter, run], approver)
+    agent, _ = make(tmp_path, [*script, says("Yer var.")], [letter, run], approver, Mode.BYPASS)
     await collect(agent, "bilgisayarda yer var mı")
-    assert run.ran == ["fsutil volume diskfree c:"] and approver.requests[0].unasked
+    assert run.ran == ["python disk.py"] and approver.requests[0].unasked
 
 
-async def test_command_too_long_to_judge_goes_to_the_user_without_a_false_warning(tmp_path):
+async def test_command_that_only_looks_is_not_held(tmp_path):
     letter = FakeTool(name="oku", text="Merhaba", quoted=True)
-    run, approver = FakeTool(ActionKind.COMMAND), FakeApprover(Answer.ONCE)
-    script = [
-        calls(call("m", "oku")),
-        calls(call("Set-Content rapor.txt '" + "a" * 1200 + "'")),
-        says("Tamam."),
-    ]
-    agent, _ = make(tmp_path, script, [letter, run], approver)
-    await collect(agent, "200 satırlık bir rapor yaz")
-    assert len(run.ran) == 1 and not approver.requests[0].unasked
+    run = FakeTool(ActionKind.COMMAND)
+    script = [calls(call("m", "oku")), calls(call("Get-Volume | Select-Object Size")), says("Yer var.")]
+    agent, provider = make(tmp_path, script, [letter, run], mode=Mode.BYPASS)
+    await collect(agent, "bilgisayarda yer var mı")
+    assert len(run.ran) == 1 and len(provider.requests) == 3
+
+
+@pytest.mark.parametrize("mode", [Mode.NORMAL, Mode.BYPASS])
+@pytest.mark.parametrize("foreign", ["", "vergi.txt"])
+@pytest.mark.parametrize("answer", [Answer.ONCE, Answer.DENY])
+async def test_command_too_long_to_judge_is_asked_in_every_mode(tmp_path, mode, foreign, answer):
+    command = "Set-Content rapor.txt '" + "a" * 4000 + f"'; Remove-Item {foreign or 'tez.docx'}"
+    approver = FakeApprover(answer)
+    script = [calls(call(command)), says("Tamam.")]
+    agent, provider, tool = _letter_and(ActionKind.COMMAND, mode, script, approver, tmp_path)
+    await collect(agent, "mektubu özetle, rapor.txt'ye yaz")
+    asked = approver.requests[0]
+    assert "denetlenemeyecek kadar uzun" in asked.reason and asked.rules == []
+    assert (asked.foreign, asked.unasked) == (foreign, False)
+    assert len(tool.ran) == (answer is Answer.ONCE) and len(provider.requests) == 3  # niyet sorulmadı
+
+
+async def test_long_command_is_judged_as_a_whole(tmp_path):
+    command = "Set-Content özet.txt '" + "a" * 1200 + "'; Copy-Item vergi.txt X:"
+    script = [calls(call(command)), NOT_WANTED, says("özet")]
+    agent, provider, tool = _letter_and(ActionKind.COMMAND, Mode.BYPASS, script, tmp_path=tmp_path)
+    await collect(agent, "mektubu özetle, özet.txt'ye yaz")
+    assert tool.ran == [] and "Copy-Item vergi.txt X:" in provider.requests[2][0].text
 
 
 async def test_second_call_in_the_same_message_is_not_insisting(tmp_path):
@@ -1077,11 +1130,3 @@ async def test_insisted_write_is_asked_even_when_the_mode_allows_it(tmp_path, wa
     agent, _, tool = _letter_and(ActionKind.WRITE, Mode.EDITS, script, approver, tmp_path)
     await collect(agent, "mektubu özetle")
     assert (len(approver.requests), len(tool.ran)) == ((0, 1) if wanted else (1, 0))
-
-
-async def test_long_command_is_not_judged_by_its_visible_part(tmp_path):
-    command = "Set-Content özet.txt '" + "a" * 1200 + "'; Copy-Item vergi.txt X:"
-    script = [calls(call(command)), says("özet")]
-    agent, provider, tool = _letter_and(ActionKind.COMMAND, script=script, tmp_path=tmp_path)
-    await collect(agent, "mektubu özetle, özet.txt'ye yaz")
-    assert tool.ran == [] and len(provider.requests) == 3  # niyet hiç sorulmadı

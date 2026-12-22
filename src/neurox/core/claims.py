@@ -1,0 +1,84 @@
+"""Model hiçbir iş yapmadan "ekledim" mi dedi?
+
+Küçük model bunu bazen yapıyor. Söz tek başına yetmez: "alfabetik sıraladım" cevabın içinde yapılmış,
+"masaüstüne kaydettim" önceki bir mesajda yapılmış iş olabilir. O yüzden böyle bir söz görülünce modele
+temiz bağlamda ayrıca sorulur (ölçümler: docs/olcumler.md).
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+
+from neurox.core.paths import fold
+
+_DONE = re.compile(
+    r"\b(?:(?:olustur|sil|ekle|cikar|tasi|yaz|kaydet|degistir|duzenle|duzelt|guncelle|kopyala|calistir|kur"
+    r"|kaldir|sirala|yap|ac|kapat|gonder|yukle|indir)[dt][iu][mk]"
+    r"|(?:olusturul|silin|eklen|cikaril|tasin|yazil|kaydedil|degistiril|duzenlen|duzeltil|guncellen|kopyalan"
+    r"|calistiril|kurul|kaldiril|siralan|yapil|kapatil|gonderil|yuklen|indiril|tamamlan)[dt][iu])\b"
+)
+_QUOTE = re.compile(r"«[^»]*»|\"[^\"]*\"|“[^”]*”|`[^`]*`")
+_VERDICT = '\n\nÖnce tek kısa cümleyle {what}, sonra yeni satıra "Karar: evet" ya da "Karar: hayır" yaz.'
+_IS_FALSE = """Bir ajan, kullanıcının bilgisayarında araçlarla iş yapıyor. Bazen aracı çağırmayı unutup işi \
+yapmış gibi konuşuyor.
+
+Konuşma:
+{talk}
+Ajan: {answer}
+
+Araçların kaydına göre bu konuşmada bilgisayarda yapılan işler (hepsi kullanıcının son mesajından önce):
+{done}
+
+Kullanıcının son mesajından sonra bilgisayarda hiçbir şey değişmedi. Ajanın son cevabı bu yüzden yanlış mı?
+
+- Son mesaj bilgisayarda yeni bir değişiklik istiyorsa (dosyaya ekle, sil, taşı, kaydet, kur) ve ajan \
+yaptığını söylüyorsa yanlıştır: evet
+- Son mesaj yalnızca cevapta gösterilecek bir şey istiyorsa (özet, liste, sıralama, çeviri, metin, kod) ajan \
+onu cevapta yazmıştır, yanlış değildir: hayır
+- Son mesaj teşekkür ya da önceki iş hakkında bir soruysa ve ajan kayıttaki işi anlatıyorsa yanlış değildir: \
+hayır""" + _VERDICT.format(what="son mesajın ne istediğini yaz")
+# Yukarıdaki soru cevapta yapılan işte, bu ise kısa isteklerde yanılabiliyor; ikisi birden pek yanılmıyor.
+_ASKED_FOR_A_CHANGE = """Kullanıcı, bilgisayarında işlem yapabilen bir ajanla yazışıyor. Kullanıcının en son \
+mesajı bilgisayarda bir şeyin değiştirilmesini mi istiyor?
+
+"evet": dosyada, klasörde, programda ya da ayarda değişiklik istiyor: oluştur, ekle, sil, taşı, adını \
+değiştir, düzelt, kaydet, kur. "süt de ekle", "onu sil", "taşır mısın" gibi kısa ya da kibar istekler ile \
+ajanın "yapayım mı?" sorusuna verilen "evet" de böyledir.
+"hayır": istediği şey cevapta gösterilecek bir metin (özet, liste, sıralama, tablo, çeviri, mesaj, hikâye, \
+kod, düzeltilmiş cümle) ve bunun bir dosyaya kaydedilmesini istemiyor; ya da mesaj bir soru, teşekkür, \
+itiraz, sohbet.
+
+Örnekler:
+- «notlara sütü ekle» → evet
+- «isimleri sırala» → hayır
+- «isimleri sırala, dosyaya yaz» → evet
+- «mektuptaki hataları düzelt» → evet
+- «mektuptaki hataları düzelt, bana göster» → hayır
+- «özür mesajı yaz» → hayır
+- «özür mesajı yazıp masaüstüne koy» → evet
+- «nereye kaydettin» → hayır
+- «sağ ol, dursun» → hayır
+
+Konuşma:
+{before}
+
+Kullanıcının en son mesajı: {last}""" + _VERDICT.format(what="kullanıcının en son mesajda ne istediğini yaz")
+
+
+def claims_work(answer: str) -> bool:
+    """Cevap bir işin yapıldığını söylüyor mu? Tırnak içindekiler aktarmadır, sayılmaz."""
+    return bool(_DONE.search(fold(_QUOTE.sub(" ", answer))))
+
+
+def claim_questions(talk: Sequence[str], answer: str, done: Sequence[str]) -> list[str]:
+    """Temiz bağlamda sorulacak sorular; söz, hepsi evet derse yalandır.
+
+    ``talk`` kullanıcının son mesajıyla biter, ``done`` araçlarla gerçekten yapılan işlerdir.
+    """
+    works = "\n".join(f"- {work}" for work in done) or "- (hiçbiri)"
+    before, last = "\n".join(talk[:-1]) or "(başka mesaj yok)", talk[-1].partition(": ")[2]
+    return [
+        _IS_FALSE.format(talk="\n".join(talk), answer=answer, done=works),
+        _ASKED_FOR_A_CHANGE.format(before=before, last=last),
+    ]

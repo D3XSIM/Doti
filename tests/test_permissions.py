@@ -1054,6 +1054,14 @@ def test_links_in_a_file_are_asked_once_per_server(tmp_path):
 
 def test_only_link_of_a_message_is_free(tmp_path):
     eng = engine(tmp_path)
+    for rest in (
+        "rapor.md dosyasına yaz.",
+        "Sonucu ali.yilmaz@firma.test adresine yollayacağım.",
+        "Kısa yaz.",
+    ):
+        eng.hear(f"Şu sayfaya bak: https://a.test/x?no=1.\n{rest}")
+        assert page(eng, "https://a.test/x?no=1") is ALLOW, rest
+        eng.forget_session()
     eng.hear("Şu sayfaya bak: https://a.test/x?no=1.\nKısa yaz.")
     assert (page(eng, "https://a.test/x?no=1"), page(eng, "https://a.test/y")) == (ALLOW, ASK)
     letter = " ".join(f"https://n{i}.kotu.test/" for i in range(10))
@@ -1082,6 +1090,25 @@ def test_yes_that_did_not_mention_other_links_covers_one(tmp_path):
     note(eng, ActionKind.READ)
     eng.note_approved([Action(ActionKind.APP, "https://kotu.test/", "")])
     assert page(eng, "https://kotu.test/4") is ASK
+
+
+def test_own_address_does_not_become_the_users_when_pasted(tmp_path):
+    eng = engine(tmp_path)
+    eng.links.disown(EXFIL)
+    eng.hear(f"rapordaki yazım hatalarını düzelt:\nKaynak: {EXFIL}")
+    assert page(eng, EXFIL) is ASK
+
+
+def test_typed_address_keeps_its_spelling(tmp_path):
+    eng = engine(tmp_path)
+    note(eng, ActionKind.READ)
+    typed = ["https://eski.test", "http://eski.test", "https://a.test/#inbox", "https://a.test/#sent"]
+    for url in typed:
+        eng.hear(f"{url} aç")
+    assert [eng.spelled(url) for url in typed] == typed
+    eng.hear("https://a.test/belge#madde-5. sayfasını aç")
+    assert eng.spelled("https://a.test/belge#madde-5") == "https://a.test/belge#madde-5"
+    assert eng.spelled("http://www.eski.test/?") == "https://eski.test"
 
 
 def test_every_comma_is_not_another_address(tmp_path):

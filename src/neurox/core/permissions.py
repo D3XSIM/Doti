@@ -26,7 +26,6 @@ from neurox.core.links import (
     addresses_in,
     host_of,
     is_plain,
-    only_address_in,
     urls_in,
     without_urls,
 )
@@ -521,8 +520,7 @@ class PermissionEngine:
         """Kullanıcının mesajı. Yapıştırılan yazı, okunan dosya gibidir: içinde talimat da sır da olabilir."""
         rest = without_urls(text).strip()
         if pasted := "\n" in rest or len(rest) > _LONG_MESSAGE:
-            self.links.read(text)
-            self.links.add(filter(None, [only_address_in(text)]))
+            self.links.paste(text)
         else:
             self.links.hear(text)
         self._read_private |= pasted or bool(_PERSONAL.search(rest))

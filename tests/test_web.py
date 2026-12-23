@@ -490,6 +490,7 @@ def test_old_prices_and_step_numbers_are_marked() -> None:
      ("<ol><li value='5'>Beş</li><li>Altı</li></ol>", ["5. Beş", "6. Altı"]),
      ("<ol><li></li><li> </li><li><img></li></ol><p>Kargo bedava</p>", ["Kargo bedava"]),
      ("<ol><li><h3>Soru</h3><p>Cevap</p></li></ol>", ["# 1. Soru", "Cevap"]),
+     ("<ol><li><code># apt install x</code></li></ol>", ["1. # apt install x"]),
      ("<p>Dört tilde (~~~~) ile imzalayın.</p>", ["Dört tilde (~~~~) ile imzalayın."])],
 )  # fmt: skip
 def test_marks_say_what_the_page_shows(page: str, want: list[str]) -> None:
@@ -504,6 +505,8 @@ def test_calendar_beside_an_article_does_not_replace_it() -> None:
     page = page.replace("</body>", f"<div id=sidebar><table>{calendar}</table></div></body>")
     read = _extract.read_html(page, "https://site.test/")
     assert "ikinci hattın" in read.text and "Fen İşleri" not in read.text and "1 | 2 | 3" not in read.text
+    assert "tablo da var" in web._show(read, "https://site.test/", "", 0)[0]  # fiyat tablosu olabilirdi
+    assert "tablo da var" not in web._show(read, "https://site.test/", "takvim", 0)[0]
 
 
 def test_page_cannot_open_or_close_code() -> None:
@@ -526,8 +529,9 @@ def test_code_in_a_list_or_a_quote_is_left_alone() -> None:
         assert command in text and "my_config_file" in text, block
 
 
-def test_long_run_of_backslashes_is_quick() -> None:
+def test_long_runs_are_quick() -> None:
     start = time.monotonic()
+    _extract.read_html(f"<html><body><p>Pi: 3.{'1415926535' * 20_000}</p></body></html>", "https://a.test/")
     _extract._unescape("\\" * 200_000 + "x")
     _extract.read_html("<html><body><p>Yazı " + "\\(a " * 60_000 + "</p></body></html>", "https://a.test/")
     assert time.monotonic() - start < 5

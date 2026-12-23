@@ -1683,6 +1683,24 @@ async def test_failing_page_is_not_asked_for_again(tmp_path):
     assert asked == [START] * 2
 
 
+async def test_other_spelling_of_a_failing_page_is_tried(tmp_path):
+    """Bazı siteler yalnızca http ile ya da yalnızca www ile açılır."""
+    asked = []
+
+    async def download(url, may_visit):
+        asked.append(url)
+        if url.startswith("https"):
+            raise ToolError("bağlanılamadı")
+        return Download(url, "html", b"<p>karar metni</p>", "text/html")
+
+    script = [calls(opens("https://eski.test/x")), calls(opens("http://eski.test/x")), says("ok")]
+    script += [calls(opens("https://eski.test/x")), says("ok")]
+    agent, provider = make(tmp_path, script, [ReadPageTool(download)])
+    await collect(agent, "eski.test/x sayfasını oku")
+    assert asked == ["https://eski.test/x", "http://eski.test/x"]
+    assert "karar metni" in provider.requests[2][-1].text
+
+
 async def test_new_chat_forgets_seen_links(tmp_path):
     agent, _ = make(tmp_path, [calls(SEARCH), says("ok")], web_tools(PAGES))
     await collect(agent, "ara")

@@ -96,17 +96,17 @@ class ReadPageTool(Tool[PageArgs]):
 
     def describe(self, args: PageArgs, ctx: ToolContext) -> list[Action]:
         address = ctx.spelled(web_address(args.adres))
-        offline = page_key(address) in ctx.failed or self._known(address) is not None
+        offline = address in ctx.failed or self._known(address) is not None
         return [Action(ActionKind.SEARCH, address, f"Sayfayı oku: {address}", offline=offline)]
 
     async def run(self, args: PageArgs, ctx: ToolContext) -> ToolResult:
         address = ctx.spelled(web_address(args.adres))
-        if problem := ctx.failed.get(page_key(address)):
+        if (problem := ctx.failed.get(address)) and not self._known(address):
             raise ToolError(problem)  # yinelenen her istek, hata veren sunucuya bir işaret daha gönderirdi
         try:
             final, page = await self._page(address, lambda url: ctx.may_visit(url, address))
         except ToolError as error:
-            ctx.failed[page_key(address)] = str(error)
+            ctx.failed[address] = str(error)
             raise
         wanted = " ".join(args.aranan.split()) or ctx.found_by.get(address, "")
         # Büyük sayfada saniyeler sürebilir, arayüz donmasın.
@@ -189,6 +189,8 @@ def _show(page: _extract.Page, address: str, wanted: str, section: int) -> tuple
         raise ToolError(f"Sayfada {len(sections)} bölüm var, {section}. bölüm yok.")
     if section or not wanted:
         body = sections[max(section, 1) - 1]
+        if "|" not in page.text and everything.count(" | ") > 3:
+            head.append("Yazının dışında tablo da var; içindeki bilgiyi aranan ile iste.")
         if len(sections) > 1:
             head.append(
                 f"Bölüm {max(section, 1)}/{len(sections)}. Belirli bir bilgiyi bulmak için onu aranan'a yaz."

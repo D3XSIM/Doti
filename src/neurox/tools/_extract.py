@@ -264,7 +264,7 @@ def _all_text(tree: lxml_html.HtmlElement) -> str:
         articles -= tag in ("article", "main")
         if tag in _HEADINGS and heading >= 0:
             title = " ".join("".join(parts[heading:]).replace(_CODE, " ").split())
-            parts[heading:] = [f"\n# {title}\n"] if title else []
+            parts[heading:] = [f"\n# {_JOIN}{title}\n"] if title else []
             heading = -1
         if tag in _CELLS:
             first = cells.pop()
@@ -288,14 +288,16 @@ def _all_text(tree: lxml_html.HtmlElement) -> str:
         tail = (node.tail or "") if node is not tree else ""
         parts.append("" if tag in _CELLS and not tail.strip() else tail)
     text = "".join(parts).replace(_CROSS * 2, "").replace(_CROSS, "~~")
-    text = re.sub(rf"(\d+\.){_JOIN}\s*# ", r"# \1 ", text)  # başlık satır başında kalmazsa aramada görülmez
+    # Maddedeki başlık satır başında kalmazsa aramada görülmez; "# apt install" gibi komut başlık değildir.
+    text = re.sub(rf"^(-?\d+\.){_JOIN}\s*# {_JOIN}", r"# \1 ", text, flags=re.MULTILINE)
     pieces = re.sub(rf"{_JOIN}\s*", " ", text).split(_CODE)
     pieces[::2] = [_squeezed(piece).strip() for piece in pieces[::2]]
     pieces[1::2] = ["```\n" + piece.strip("\n") + "\n```" for piece in pieces[1::2]]
     return "\n".join(filter(None, pieces)).strip()
 
 
-# Sayfada geçemeyen iki işaret (``read_html`` siler): kodun başı ve sonu, madde numarasının sonu
+# Sayfada geçemeyen işaretler (``read_html`` siler): kodun başı ve sonu, madde numarasının sonu ve
+# başlığın başı, üstü çizili yazının başı ve sonu
 _CODE, _JOIN, _CROSS = "\0", "\x01", "\x02"
 _CELLS = frozenset(("td", "th"))
 _CROSSED = frozenset(("del", "s", "strike"))  # indirimli sayfada eski fiyat

@@ -52,7 +52,7 @@ def _trim(url: str) -> str:
 
 def only_address_in(text: str) -> str:
     """Yazıdaki tek adres; birden çoksa boş, çünkü hangisinin açıldığı da bilgi taşır."""
-    urls = [*urls_in(text), *(f"https://{_trim(bare)}" for bare in _BARE.findall(text))]
+    urls = addresses_in(text) or [f"https://{_trim(bare)}" for bare in _BARE.findall(text)]
     return urls[0] if len(set(map(page_key, urls))) == 1 else ""
 
 
@@ -130,7 +130,13 @@ class SeenLinks:
         urls = _all_in(text)
         self.add([*urls, *filter(None, map(_front_page, urls))])
         self._sites.update(map(host_of, urls))
-        self._typed.update(url.removesuffix("/") for url in urls)
+        self._typed.update(urls)
+
+    def paste(self, text: str) -> None:
+        """Yapıştırılan yazıdaki tek adres serbesttir; modelin bir dosyaya yazdığı, burada da onundur."""
+        self.read(text)
+        if (url := only_address_in(text)) and page_key(url) not in self._own:
+            self.add([url])
 
     def add(self, urls: Iterable[str]) -> None:
         self._keep(self._chosen, urls)
@@ -156,7 +162,12 @@ class SeenLinks:
         self._own |= set(map(page_key, _all_in(text))) - self._chosen.keys()
 
     def spelled(self, url: str) -> str:
-        """Bilinen sayfanın ilk görülen yazılışı: http/https, www ve sondaki bölü seçimi de bilgi taşırdı."""
+        """Bilinen sayfanın ilk görülen yazılışı: http/https, www ve sondaki bölü seçimi de bilgi taşırdı.
+
+        Kullanıcının yazdığı ise yazdığı gibi kalır: site yalnızca http ile açılıyor olabilir.
+        """
+        if url in self._typed:
+            return url
         key = page_key(url)
         return self._chosen.get(key) or self._written.get(key) or url
 
@@ -170,7 +181,7 @@ class SeenLinks:
         return _exact(url) in self._exact
 
     def is_typed(self, url: str) -> bool:
-        return url.removesuffix("/") in self._typed
+        return not self._typed.isdisjoint((url, url.removesuffix("/"), f"{url}/"))
 
     def is_named_site(self, url: str) -> bool:
         return host_of(url) in self._sites

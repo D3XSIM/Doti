@@ -25,7 +25,9 @@ SEEDS = [
     '"{0:N2} GB" -f ($x.Free / 1GB)', '$n += $_.Length', 'gci -File:$true *>$null', 'tree /f C:\\a',
     'ipconfig /all', 'findstr /C:"a b" x.txt', 'wmic logicaldisk get size,freespace', "[int]'5' * 2",
     '[datetime]::Now.AddDays(-7)', "[pscustomobject]@{Ad='x'; Boy=2} | ft",
-    'gwmi Win32_BIOS | select -First 1', "Get-Date -Format 'dd.MM'",
+    'gwmi Win32_BIOS | select -First 1', "Get-Date -Format 'dd.MM'", 'gwmi Win32_BIOS -Property Name',
+    """echo "a $('b') c" ')'""", 'echo "$home\\a $("b")"', "'ab' -match 'a(.)'; $matches.1", 'netstat -ano',
+    'echo "$(($x.a + 1))"',
 ]  # fmt: skip
 PIECES = [
     "'", '"', "''", '""', "'q'", '"q"', '"$x"', '"$(gci)"', "'ri z'", '(', ')', '{', '}', '[', ']', '$(',
@@ -36,7 +38,8 @@ PIECES = [
     '^', ':', '=', '==', '>', '>$null', '2>$null', '2>&1', '*>$null', '2>', '#', '<#', '#>', '--%', '&',
     '&&', '||', "@'", "'@", '`', '$x', '$_', '$env:A', '$variable:x', '$x?', '$$', '$?', '$^', '@x', '%',
     '?', '\u0663', '\xb2', '\u0131', '\u212a', '\u017f', '\u2013', '\u2015', '\u2019', '\u201c', '\u200b',
-    '\x00', '\u011f', '\\\\h',
+    '\x00', '\u011f', '\\\\h', "'--%'", "'('", "')'", '`"', "')\"; ri z #'", '.Delete{}', ':a',
+    '$global:x', '-EA',
 ]  # fmt: skip
 
 

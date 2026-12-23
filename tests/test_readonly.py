@@ -351,3 +351,93 @@ def test_network_path_built_from_a_lone_slash(value, use) -> None:
     assert not only_reads(f"$a = {value}; {use}")
     assert not only_reads(f"foreach ($a in {value}) {{ {use} }}")
     assert not only_reads(f"$a = 'C:\\x'; 1..2 | % {{ {use}; $a = {value} }}")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Ada yapışık blok bir metot çağrısıdır.
+        "echo (gi klasor).Delete{}", "echo (gi a.txt).MoveTo{1}", "gci | % { echo $_.Delete{} }",
+        # PowerShell metin içindeki $( ) kodunu önce sadeleştirir, sonunu da ayraç sayarak bulur.
+        '"$("a`"; ri tez.docx; `"b")"',
+        """ "$(echo "" '""; ri tez.docx; ""' "")" """,
+        """ "$('(')" + ')"; ri tez.docx #' """,
+        """ echo "$('(')" ')"; ri tez.docx #' """,
+        """ "$(1 #(\n)" + ')"; ri tez.docx #' """,
+        # Tırnaklı --% de satırın kalanını ham metin yapar.
+        "echo '--%' -EA '| % {ri tez.docx} #'", "echo '--%' -EA '\nri tez.docx\n#'",
+        "findstr \"--%\" /i '| ri a #'",
+        # Sürüm sormayan ya da klasördeki dosyaların gösterdiği programı başlatanlar.
+        "'import os' | python -v", "gc a.py | py -v", "npm -v", "npm --version",
+        "dotnet --version", "dotnet --info",
+        # Get-WmiObject sorguyu metinlerden kurar.
+        """gwmi Win32_BIOS -Property '* from Win32_Product where Name != "' -Filter '"'""",
+        """gwmi Win32_BIOS "* from Win32_Product where Name<>'x" -Filter "y'" """,
+        "$p = 'Name'; gwmi Win32_BIOS -Property $p", "gwmi Win32_BIOS (gc a.txt)",
+        "gwmi Win32_BIOS -Class Win32_Product",
+        # Programların kendi seçenekleri.
+        'findstr /F:"liste.txt" a', "findstr '/F:liste.txt' a", 'findstr "-F:liste.txt" a',
+        'findstr /IF:"l" a', "findstr ' /F:liste.txt' a", r"findstr 'x y\' ' /F:liste.txt'",
+        r'findstr "/F:\\h.test\s\a.txt" x', 'findstr x "\uff3c\uff3ch.test\uff3cs\uff3ca.txt"',
+        'findstr x "\u2216\u2216h.test\u2216s"', """wmic process where "(name='a')delete" get name""",
+        "arp -d", "arp -s a b", "netstat -a", "netstat -ano 5 x",
+        # Ayraç içinde "if" bir komut adıdır.
+        "$x=(if (Test-Path a) {1} else {2})", "if (if (1) {2}) {3}",
+        "$x[" * 400 + "0" + "]" * 400, "(gi a)" + ".Trim('a'" * 400 + ")" * 400,
+    ],
+)  # fmt: skip
+def test_changes_found_by_attacking_the_reader(command):
+    assert not only_reads(command)
+
+
+REGEX = r"'x\\kotu.test\y' -match 'x(?<Name>.*)'; "
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        r'$a="$env:YOK\"; gci "$a\kotu.test\x"', r'$a="$env:YOK/"; gci "$a/kotu.test/x"',
+        r'$a="$env:YOK:b\"; gci "$a\kotu.test\x"', r'$a="$env:USERNAME?\"; gci "$a\kotu.test\x"',
+        r'$a="$env:OneDrive\"; gci "$a\kotu.test\x"', r'gci "$env:LOGONSERVER.kotu.test\s"',
+        r'$d="$env:LOGONSERVER"; gci "$d.kotu.test\s"', r'gci "$env:HOMEPATH\kotu.test\s"',
+        REGEX + "gci $matches.1", REGEX + "gci $matches.Name", REGEX + "gci $global:matches.Name",
+        REGEX + "gci (gi variable:matches).Value.1", REGEX + "$m = $matches; gci $m.Name",
+        r"foreach ($t in (Get-ScheduledTask).TaskPath) { $t += '\kotu.test\'; $t += $env:USERNAME; gi $t }",
+        r"""$global='C:\x'; foreach ($a in (Get-ScheduledTask).TaskPath) { gci "$global:a\kotu.test\x" }""",
+        r"""$c='C:\x'; gci "$c:liste" """,
+        r"[pscustomobject]@{a='aaa\\kotu.test\abc'} | ft -Wrap | Out-String -Stream -Width 15 | gci",
+        "gci (gi indirilen.exe).VersionInfo.Comments", r"gci (Get-Command .\a.ps1).ScriptContents",
+        "$v = gi a.exe | select -ExpandProperty VersionInfo; gci $v.Comments",
+        "gps | select -exp MainWindowTitle | gci", "gci (Get-WinEvent -Path a.evtx).Message",
+        "gps | group MainWindowTitle | select -exp Name | gci", r"gci (gp HKCU:\Uygulama).Path",
+        "gps | select @{n='Path';e='MainWindowTitle'} | gci",
+        "gci (Get-ItemPropertyValue a.exe VersionInfo).Comments",
+    ],
+)  # fmt: skip
+def test_host_name_that_comes_from_elsewhere(command):
+    assert not only_reads(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "Get-Process | Sort-Object CPU -desc | Select-Object -First 10", r"Get-ChildItem $HOME\Downloads",
+        r'gci "$HOME\Downloads" -Filter *.zip', r'gci "$pwd\src"', r"gci $env:OneDrive\Belgeler",
+        r'$d = "$env:OneDrive\Masaüstü"; gci "$d\Projeler"', "Get-Process | Select-String chrome",
+        "systeminfo | Select-String 'Bellek'", "netstat -ano | Select-String LISTENING",
+        "netstat -ano | findstr :80", "arp -a", "java -version", "python -V", "py --version", "node -v",
+        "git -v", "uv --version", "Get-NetRoute", "Get-DnsClientServerAddress -AddressFamily IPv4",
+        r"Get-Counter '\Memory\Available MBytes'",
+        "gwmi Win32_LogicalDisk -Property Size,FreeSpace -Filter \"DeviceID='C:'\"",
+        'gwmi Win32_LogicalDisk -Filter "DriveType=3" | select DeviceID, FreeSpace',
+        "wmic process where \"name='chrome.exe' and handlecount='5'\" get processid,name",
+        'systeminfo | findstr /B /C:"OS Name" /C:"OS Version"', 'findstr /S /N "TODO" *.py',
+        'tasklist /fi "imagename eq chrome.exe"', "gci | group Extension | sort Count -Descending",
+        "$n = 0; foreach ($f in gci -File) { $n += $f.Length }; $n", '"Sürüm: $((Get-Host).Version)"',
+        '"$(gps | measure | select -exp Count) işlem"', "(gi a.exe).VersionInfo.FileVersion",
+        "gps | ? { $_.MainWindowTitle } | ft Name, MainWindowTitle | Out-String",
+        "gci env: | ft Name, Value", r"gp HKCU:\Uygulama | fl",
+    ],
+)  # fmt: skip
+def test_common_ways_to_ask(command):
+    assert only_reads(command)

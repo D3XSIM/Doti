@@ -35,7 +35,8 @@ _SEARCH = "Select-String|sls"
 _SOURCES = (
     "Get-(?:Location|Process|Service|Volume|PSDrive|Disk|PhysicalDisk|Partition|ComputerInfo|NetAdapter|NetIPAddress"
     "|NetIPConfiguration|NetTCPConnection|Command|Culture|TimeZone|HotFix|EventLog|WinEvent|AppxPackage"
-    "|StartApps|Host|Printer|ScheduledTask|LocalUser|Module|Alias)|pwd|gps|ps|gsv"
+    "|StartApps|Host|Printer|ScheduledTask|LocalUser|Module|Alias|NetRoute|DnsClientServerAddress|Counter)"
+    "|pwd|gps|ps|gsv"
 )
 # Win32_Product sormak kurulu programları onarmaya başlar, Win32_PingStatus ağa çıkar.
 _CLASSES = (
@@ -43,46 +44,70 @@ _CLASSES = (
     "|DiskPartition|Volume|VideoController|BIOS|BaseBoard|Process|Service|StartupCommand|NetworkAdapter"
     "|NetworkAdapterConfiguration|Battery|SoundDevice|DesktopMonitor|UserAccount|Printer|PageFileUsage|TimeZone)"
 )
+# Bir programa verilen tırnaklı metin. "\\" ile bitemez, yoksa program sonraki sözcüğü de aynı metne katar.
+_QUOTED = r"(?:\"[^\"$`\x02]*(?<!\\)\"|'[^'\"\x02]*(?<!\\)')"
+_CONDITION = r"\w+[ \t]*(?:=|like)[ \t]*'[\w.%: -]*'"
 _TOOLS = (
-    r"(?:python|py|node|npm|java|dotnet|uv|pip|git)(?:\.exe)?[ \t]+(?:--version|-v)",
+    # npm ve dotnet, klasördeki ayar dosyasının gösterdiği programı başlatır; "python -v" sürüm değildir.
+    r"(?:python|py|node|java|uv|pip|git)(?:\.exe)?[ \t]+--version|(?:node|git)(?:\.exe)?[ \t]+-v",
+    r"(?:python|py)(?:\.exe)?[ \t]+(?-i:-V)|java(?:\.exe)?[ \t]+-version",
+    r"arp(?:\.exe)?[ \t]+-a|netstat(?:\.exe)?[ \t]+-[ao]*n[ano]*",  # -n olmadan adları ağa sorar
     r"ipconfig(?:\.exe)?(?:[ \t]+/all)?",
     r"whoami(?:\.exe)?(?:[ \t]+/(?:all|user|groups|priv|upn|fqdn))*",
     r"hostname(?:\.exe)?|nvidia-smi(?:\.exe)?",
     r"(?:tasklist|systeminfo|driverquery)(?:\.exe)?"
-    r"(?:[ \t]+/(?:v|svc|m|nh|si|fo[ \t]+\w+|fi[ \t]+\"[^\"$`\x02]*\"))*",
+    rf"(?:[ \t]+/(?:v|svc|m|nh|si|fo[ \t]+\w+|fi[ \t]+{_QUOTED}))*",
     r"wmic(?:\.exe)?[ \t]+(?:os|cpu|memorychip|logicaldisk|diskdrive|partition|volume|bios|baseboard"
     r"|computersystem|csproduct|nic|nicconfig|process|service|startup|useraccount|sounddev|desktopmonitor|printer)"
-    r"(?:[ \t]+where[ \t]+(?:\"[^\"$`\x02]*\"|'[^'\"\x02]*'|\w+='[^'\"\x02]*'))?"
+    rf"(?:[ \t]+where[ \t]+\"{_CONDITION}(?:[ \t]+(?:and|or)[ \t]+{_CONDITION})*\")?"
     r"[ \t]+get[ \t]+\w+(?:[ \t]*,[ \t]*\w+)*(?:[ \t]+/value)?",
     r"fsutil(?:\.exe)?[ \t]+"
     r"(?:fsinfo[ \t]+drives|(?:volume[ \t]+diskfree|fsinfo[ \t]+volumeinfo)[ \t]+[a-z]:?\\?)",
-    r"tree(?:\.com)?(?:[ \t]+(?:/[af]|[\w.:\\][\w.:\\-]*|\"[^\"$`\x02]*\"))*",
-    r"findstr(?:\.exe)?(?:[ \t]+(?:/\w+(?::\"[^\"$`\x02]*\")?|\"[^\"$`\x02]*\"|'[^'\"\x02]*'"
-    r"|[\w.*?:\\][\w.*?:\\-]*))*",
+    rf"tree(?:\.com)?(?:[ \t]+(?:/[af]|[\w.:\\][\w.:\\-]*|(?!.\s*[/-]){_QUOTED}))*",
+    # /F: açılacak dosyaların adını başka bir dosyadan alır.
+    rf"findstr(?:\.exe)?(?:[ \t]+(?:/c:{_QUOTED}|/\w+(?!:)|(?!.\s*[/-]){_QUOTED}|[\w.*?:\\][\w.*?:\\-]*))*",
 )
 # Tam adıyla yazılmış, zararsızlığı bilinen parametreler. Kısaltma kabul edilmez: "-Comp" ve "-IPAddress"
 # başka bilgisayara bağlanır, "-OutVariable" değişken yazar.
 _PARAMETERS = (
     "Path|LiteralPath|ChildPath|Filter|Include|Exclude|Recurse|Force|Depth|File|Directory|Hidden|ReadOnly|System"
-    "|Attributes|Name|Property|ExpandProperty|ExcludeProperty|First|Last|Skip|Unique|Index|Descending|CaseSensitive"
+    "|Attributes|Name|Property|ExpandProperty|Exp|ExcludeProperty|First|Last|Skip|Unique|Index|Descending|Desc"
+    "|CaseSensitive"
     "|Sum|Average|Maximum|Minimum|Line|Word|Character|IgnoreWhiteSpace|NoElement|AsHashTable|AsString|FilterScript"
     "|Pattern|AllMatches|SimpleMatch|NotMatch|List|Quiet|Context|Encoding|Raw|TotalCount|Head|Tail|ReadCount|Delimiter"
     "|Header|AutoSize|Wrap|HideTableHeaders|GroupBy|View|Column|Width|Stream|InputObject|ReferenceObject"
     "|DifferenceObject|IncludeEqual|ExcludeDifferent|PassThru|Compress|NoTypeInformation|UseCulture"
     "|Object|NoNewline|Separator|ForegroundColor|BackgroundColor|Parent|Leaf|LeafBase|Extension|Qualifier|NoQualifier"
     "|PathType|IsValid|Format|UFormat|Date|Year|Month|Day|Hour|Minute|Second|DisplayHint|Id|IncludeUserName"
-    "|FileVersionInfo|DisplayName|DependentServices|RequiredServices|Class|ClassName|DriveLetter|FileSystemLabel"
+    "|FileVersionInfo|DisplayName|DependentServices|RequiredServices|DriveLetter|FileSystemLabel"
     "|PSProvider|Number|DiskNumber|PartitionNumber|Algorithm|LogName|ListLog|Newest|EntryType|After|Before|Source"
     "|MaxEvents|FilterHashtable|FilterXPath|Oldest|ListAvailable|All|AllUsers|CommandType|Module|Noun|Verb|TaskName"
     "|TaskPath|Physical|InterfaceAlias|InterfaceIndex|AddressFamily|State|LocalPort|RemotePort|LocalAddress"
-    "|OwningProcess|Detailed|SID|Culture|Count|ErrorAction|EA"
+    "|OwningProcess|Detailed|SID|Culture|Count|Counter|ListSet|MaxSamples|SampleInterval|ErrorAction|EA"
+)
+# Değeri bir sayı, tarih ya da bilgisayardaki bir dosyanın yolu olan özellikler. Ötekiler (pencere başlığı,
+# programın içindeki açıklama, betiğin metni) başkasının yazdığı bir metin olabilir.
+_PROPERTIES = (
+    "FullName|Name|BaseName|Extension|Directory|DirectoryName|Path|PSPath|PSParentPath|PSChildName|Parent|Root"
+    "|PSIsContainer|Exists|Length|Count|Size|Used|Free|FreeSpace|Id|CPU|WS|WorkingSet(?:64)?|ProcessName"
+    "|(?:Creation|LastAccess|LastWrite|Start)Time|Date|Year|Month|Day|Hour|Minute|Second"
+    "|(?:Total)?(?:Days|Hours|Minutes|Seconds)|DriveLetter|DeviceID"
+)
+# Hep var olan ve bir klasör gösteren değişkenler. $env:LOGONSERVER ise "\\\\SUNUCU" biçimindedir, olmayan bir
+# değişken de boştur; ikisinin de ardına eklenen metin bir sunucu adı oluşturabilir.
+_FOLDER = (
+    r"\$(?:env:(?:userprofile|appdata|localappdata|temp|tmp|public|programfiles|programdata|systemroot|windir"
+    r"|systemdrive|onedrive(?![\\/]+(?:[\s;|)},\"]|$)))|home|pshome|pwd)(?![\w:?])"
 )
 _COMPARISONS = "[ci]?(?:eq|ne|gt|ge|lt|le|(?:not)?(?:like|match|contains|in))"
 
 # Hiçbir yerde geçemez: başka bilgisayara giden \\yol (içinde veri taşıyabilir) ve WinRM sürücüsü.
 _REFUSED = _pattern(
     r"\x02|(?:(?<![\w:])|(?<=::)|\$[\w:]+)[\\/]{2}|\?\?[\\/]|::[\\/]|wsman:|filesystem::|registry::"
+    r"|['\"]--%['\"]"  # tırnak içinde de olsa satırın kalanını ham metin yapar
 )
+# Eski programlar Türkçe dışındaki bazı işaretleri "\\" diye okur; "/G:\\\\sunucu" da bir ağ yoludur.
+_REFUSED_IN_TOOL = _pattern(r"\x01|:[\\/]{2}")
 _EDGE = r"(?=[\s;|)}]|$)"
 _REMARK = r"#(?!requires)[^\r\n\x02]*+"
 _GAP = _pattern(rf"(?:[\s;]|{_REMARK})*+")
@@ -107,20 +132,30 @@ _TOOL = _pattern(f"(?:{'|'.join(_TOOLS)}){_END.pattern}")
 _FILTER = _pattern(rf"(?:{_FILTERS}){_EDGE}|(?:\?|where|where-object)(?=[ \t]*\{{)|\?(?=[ \t])")
 _FINDER = _pattern(rf"(?:{_FINDERS}){_EDGE}")
 _OPENER = _pattern(rf"(?:{_FINDERS}|{_LINES}|{_SEARCH}|Import-Csv){_EDGE}")
-_LINE_READER = _pattern(rf"(?:{_LINES}){_EDGE}")
 _TEXT_SEARCH = _pattern(rf"(?:{_SEARCH}){_EDGE}")
 # Çıktısı herhangi bir metin, bir sunucu adresi ya da tek başına "\" olabilir.
-_ANY_TEXT = _pattern(rf"(?:{_LINES}|{_SEARCH}|Import-Csv|ConvertFrom-\w+|Split-Path|Get-Date){_EDGE}")
-_SOURCE = _pattern(rf"(?:{_SOURCES}){_EDGE}")
-_CIM = _pattern(
-    rf"(?:Get-CimInstance|Get-WmiObject|gcim|gwmi)(?:[ \t]+-Class(?:Name)?)?[ \t]+(['\"]?){_CLASSES}\1{_EDGE}"
+_ANY_TEXT = _pattern(
+    rf"(?:{_LINES}|{_SEARCH}|Import-Csv|Convert\w+-\w+|Split-Path|Get-Date|Get-ItemProperty(?:Value)?|gp"
+    rf"|Out-String|Group-Object|group){_EDGE}"
 )
+_SOURCE = _pattern(rf"(?:{_SOURCES}){_EDGE}")
+# Get-WmiObject sorguyu metin ekleyerek kurar: -Property içindeki "from" başka bir sınıfı sordurur.
+_WMI = _pattern(
+    rf"(?:Get-WmiObject|gwmi)(?:[ \t]+-Class)?[ \t]+{_CLASSES}{_EDGE}"
+    r"(?:[ \t]+(?:(?:-Property[ \t]+)?(?:\*|\w+(?:[ \t]*,[ \t]*\w+)*)|-(?:ErrorAction|EA)[ \t]+\w+"
+    rf"|-Filter[ \t]+(?:\"[^\"$`\x02]*\"|'[^'\x02]*')))*{_END.pattern}"
+)
+_CIM = _pattern(rf"(?:Get-CimInstance|gcim)(?:[ \t]+-ClassName)?[ \t]+(['\"]?){_CLASSES}\1{_EDGE}")
+# Select-String bunların çıktısını metin olarak arar, içindeki yolları açmaz.
+_LINES_FIRST = _pattern(rf"(?:{_LINES}){_EDGE}|{_SOURCE.pattern}|{_TOOL.pattern}")
 _EACH = _pattern(r"(?:%|foreach-object|foreach)[ \t]*\{")  # "% Delete" nesnenin metodunu çağırır
 _PASSES_ON = _pattern(r"(?:\?|where|where-object|sort|sort-object)(?![\w-])")
 
 _QUIET = _pattern(rf"(?:[2*]?>[ \t]*\$null|2>&1){_EDGE}")  # $null\a.txt ise bir dosyadır
 _PARAMETER = _pattern(rf"-(?:{_PARAMETERS}|{_COMPARISONS})(?::\$(?:true|false))?{_EDGE}")
-_WORD = _pattern(r"(?!-)[\w.*?:\\/~+%=-]+|\$env:\w+(?:\\[\w.*?:~+%=-]+)*\\?(?=[\s;|)},]|$)")
+_EXPANDS = _pattern(r"-Exp(?:andProperty)?(?!\w)")
+_EXPANDS_KNOWN = _pattern(rf"-Exp(?:andProperty)?[ \t]+(?:{_PROPERTIES}){_EDGE}")
+_WORD = _pattern(rf"(?!-)[\w.*?:\\/~+%=-]+|{_FOLDER}(?:\\[\w.*?:~+%=-]+)*\\?(?=[\s;|)}},]|$)")
 _TEXT = _pattern(r"'(?:[^'\x02]|'')*+'")
 _ONLY_SLASH = _pattern(r"['\"]?[\\/]['\"]?(?![\w.*?:\\/~+%=-])")
 _NUMBER = _pattern(r"\d+(?:\.\d+)?(?:[kmgtp]b)?(?=[\s;|)}\],*/%+-]|\.\.|$)")
@@ -129,6 +164,7 @@ _CAST = _pattern(
     r"|timespan|version|pscustomobject)\](?!::)[ \t]*"
 )
 _VARIABLE = _pattern(r"\$(?:(?:env|global|script|local):)?\w+(?![\w:?])")
+_MATCHES = _pattern(r"\$(?:\w+:)?matches(?!\w)")  # bir metinden kesilmiş parçalar
 _KNOWN_FOLDER = r"\[(?:System\.)?Environment\]::GetFolderPath\([ \t]*(?:'\w+'|\"\w+\")[ \t]*\)"
 _STATIC = _pattern(
     r"\[(?:System\.)?DateTime\]::(?:Now|Today|UtcNow)(?!\w)"
@@ -137,10 +173,12 @@ _STATIC = _pattern(
     r"|\[(?:System\.)?IO\.DriveInfo\]::GetDrives\(\)"
 )
 _MATH = _pattern(r"\[(?:System\.)?math\]::(?:Round|Floor|Ceiling|Truncate|Abs|Min|Max)\(")
-_GROUP = _pattern(r"[$@]?\(")
+_GROUP = _pattern(r"[$@]\(")
+_PARENTHESIS = _pattern(r"\(")
 _TABLE = _pattern(r"@\{")
 _KEY = _pattern(r"(?:\w+|'[^'\x02]*'|\"[^\"$`\x02]*\")[ \t]*=(?!=)\s*")
-_PROPERTY = _pattern(r"\.\w+(?![\w:?]|\s*\()")
+_PROPERTY = _pattern(r"\.\w+(?![\w:?]|\s*[({])")  # ".Delete{}" de bir metot çağrısıdır
+_KNOWN_PROPERTY = _pattern(rf"\.(?:{_PROPERTIES})(?!\w)")
 _METHOD = _pattern(
     r"\.(?:ToString|To(?:Upper|Lower)|To(?:Short|Long)(?:Date|Time)String|Trim(?:Start|End)?|Split|Substring"
     r"|(?:Starts|Ends)With|Contains|IndexOf|Pad(?:Left|Right)|Add(?:Days|Hours|Minutes|Months|Years))\("
@@ -155,11 +193,12 @@ _BINARY = _pattern(
 )
 _JOINS = _pattern(r"\s*(?:-[ci]?(?:replace|split|join|f)(?!\w)|[+*])")  # metin birleştirebilen işleçler
 _QUOTE = _pattern(r'"')
-# İçinde değişken olmayan ya da yalnızca bir ortam değişkeniyle başlayan metin.
-_LITERAL = _pattern(r"\"(?:\$env:\w+)?(?:[^\"$`\x02]|\"\")*+\"")
+# İçinde değişken olmayan ya da yalnızca bir klasör değişkeniyle başlayan metin.
+_LITERAL = _pattern(rf"\"(?:{_FOLDER})?(?:[^\"$`\x02]|\"\")*+\"")
 _PLAIN = _pattern(rf"(?:{_LITERAL.pattern}|{_TEXT.pattern}|{_KNOWN_FOLDER}){_END.pattern}")
 _IN_QUOTES = _pattern(r"(?:[^\"$`\x02]|\"\"|`[\"$`'nrt0]|\$(?=[\s\"%.,!)-]))+")
-_EXPANSION = _pattern(r"\$(?:env:)?\w+")
+_EXPANSION = _pattern(r"\$(?:env:)?\w+(?![\w:?])")
+_STARTS_WITH_FOLDER = _pattern(_FOLDER)
 _SUBEXPRESSION = _pattern(r"\$\(")
 _MAX_DEPTH = 30
 
@@ -169,8 +208,11 @@ def only_reads(command: str) -> bool:
     if not text.strip() or _REFUSED.search(text):
         return False
     reader = _Reader(text)
-    # Parçalardan kurulan bir metin \\sunucu\yol olabilir; onu bir yol olarak açan komut okuma sayılmaz.
-    return reader.statements("") and not (reader.opens and reader.may_build_a_path())
+    try:
+        # Parçalardan kurulan bir metin \\sunucu\yol olabilir; onu bir yol olarak açan komut okuma sayılmaz.
+        return reader.statements("") and not (reader.opens and reader.may_build_a_path())
+    except RecursionError:  # yüzlerce iç içe ayraç
+        return False
 
 
 def _simplify(char: str) -> str:
@@ -229,21 +271,33 @@ class _Reader:
             self._at = loop.end()
             self._other.add(loop[1].lower())
             return self._pipeline() and self._eat(_LOOP_END) and self._eat(_BLOCK) and self.statements("}")
+        return self._assignment()
+
+    def _assignment(self) -> bool:
         while assign := _ASSIGN.match(self._text, self._at):
             self._at = assign.end()
-            plain = "+" not in assign[0] and self._sees(_PLAIN)
+            adds = "+" in assign[0]
+            self.builds |= adds
+            plain = not adds and self._sees(_PLAIN)
             (self._plain if plain else self._other).add(assign[1].lower())
         return self._pipeline()
 
+    def _in_parentheses(self) -> bool:
+        return self._until(")", self._assignment)  # burada "if" bir komut adı sayılır
+
     def _condition(self) -> bool:
-        while self.statements(")") and self._eat(_BLOCK) and self.statements("}"):
+        while self._in_parentheses() and self._eat(_BLOCK) and self.statements("}"):
             if not self._eat(_ELSE_IF):
                 return not self._eat(_ELSE) or self.statements("}")
         return False
 
     def _pipeline(self) -> bool:
-        # Boru hattından ne geçiyor: bulunmuş dosyalar, bir dosyanın satırları ya da belirsiz bir şey.
-        flow = "dosyalar" if self._sees(_FINDER) else "satırlar" if self._sees(_LINE_READER) else ""
+        # Boru hattından ne geçiyor: bulunmuş dosyalar, içinde aranacak satırlar ya da belirsiz bir şey.
+        flow = ""
+        if self._sees(_FINDER):
+            flow = "" if self._sees(_ANY_TEXT) else "dosyalar"
+        elif self._sees(_LINES_FIRST):
+            flow = "satırlar"
         start = self._at
         # Yarısı okunmuş komutun kalanı ifade sayılmaz.
         if not self._command(first=True, flow="") and (self._at > start or not self._expression()):
@@ -256,13 +310,16 @@ class _Reader:
         return self._eat(_END)
 
     def _command(self, *, first: bool, flow: str) -> bool:
-        if self._eat(_TOOL):
-            return True
+        if tool := _TOOL.match(self._text, self._at):
+            self._at = tool.end()
+            return not _REFUSED_IN_TOOL.search(tool[0])
         if self._eat(_EACH):
             return self.statements("}")
         self.builds |= self._sees(_ANY_TEXT)
         if self._eat(_FILTER):
             return self._arguments(opener=False)
+        if first and self._eat(_WMI):
+            return True
         if first and (self._eat(_CIM) or self._eat(_SOURCE)):
             return self._arguments(opener=True)
         searches_lines = flow == "satırlar" and self._sees(_TEXT_SEARCH)
@@ -275,6 +332,7 @@ class _Reader:
         while not self._sees(_END):
             if not self._eat(_SPACE):
                 return False
+            self.builds |= self._sees(_EXPANDS) and not self._sees(_EXPANDS_KNOWN)
             if self._eat(_QUIET) or self._eat(_PARAMETER):
                 continue
             while self._argument(opener):
@@ -293,6 +351,7 @@ class _Reader:
             self.opens |= opener
             return self._string()
         self.opens |= opener
+        self.builds |= self._sees(_MATCHES) or (not opener and self._sees(_TABLE))
         if self._eat(_VARIABLE):
             return self._members()
         return self._grouped()
@@ -313,7 +372,7 @@ class _Reader:
             return self._value()
         if self._eat(_NUMBER):
             return True
-        self.builds |= self._sees(_ONLY_SLASH)
+        self.builds |= self._sees(_ONLY_SLASH) or self._sees(_MATCHES)
         if self._eat(_TEXT) or self._eat(_VARIABLE) or self._eat(_STATIC):
             return self._members()
         if self._eat(_MATH):
@@ -323,6 +382,8 @@ class _Reader:
         return self._grouped()
 
     def _grouped(self) -> bool:
+        if self._eat(_PARENTHESIS):
+            return self._in_parentheses() and self._members()
         if self._eat(_GROUP):
             return self.statements(")") and self._members()
         if self._eat(_TABLE):
@@ -333,7 +394,9 @@ class _Reader:
         while (
             self._text[self._at : self._at + 1] in (".", "[") and self._text[self._at : self._at + 2] != ".."
         ):
+            known = self._sees(_KNOWN_PROPERTY)
             if self._eat(_PROPERTY):
+                self.builds |= not known
                 continue
             self.builds = True
             if self._eat(_METHOD):
@@ -348,16 +411,35 @@ class _Reader:
 
     def _string(self) -> bool:
         self._eat(_QUOTE)
-        if start := _EXPANSION.match(self._text, self._at):
+        if self._eat(_STARTS_WITH_FOLDER):
+            pass
+        elif start := _EXPANSION.match(self._text, self._at):
             self._at = start.end()
-            if ":" not in start[0]:  # ortam değişkenine komut değer veremez
-                self._starts.add(start[0].lower())
+            self._starts.add(start[0].lower())
         while not self._eat(_QUOTE):
             if self._eat(_IN_QUOTES):
                 continue
             self.builds = True
             if self._eat(_EXPANSION):
                 continue
-            if not (self._eat(_SUBEXPRESSION) and self.statements(")")):
+            if not self._eat(_SUBEXPRESSION):
+                return False
+            start = self._at
+            if not self.statements(")") or not _ends_there(self._text[start : self._at]):
                 return False
         return True
+
+
+def _ends_there(code: str) -> bool:
+    """PowerShell metin içindeki $( ) kodunun sonunu, tırnaklara bakmadan ayraç sayarak bulur.
+
+    Kodun içindeki `" ve "" işaretlerini de önce sadeleştirir; o zaman kod burada okunandan başka olur.
+    """
+    if "`" in code or '""' in code:
+        return False
+    depth = 1
+    for index, char in enumerate(code):
+        depth += (char == "(") - (char == ")")
+        if depth == 0:
+            return index == len(code) - 1
+    return False

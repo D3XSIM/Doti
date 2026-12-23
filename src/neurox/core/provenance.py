@@ -241,7 +241,7 @@ def changes(action: Action) -> bool:
     """Okumak ve bilgi göstermek zararsızdır; adı nereden gelirse gelsin sorulmaz, yapılmış iş sayılmaz."""
     if action.kind is ActionKind.COMMAND:
         return not only_reads(action.target)
-    return action.kind not in (ActionKind.READ, ActionKind.SEARCH)
+    return action.kind not in (ActionKind.READ, ActionKind.SEARCH, ActionKind.SCREEN)
 
 
 def _key(action: Action) -> tuple[str, ...]:

@@ -63,6 +63,12 @@ class FakeEngine:
         if self.error:
             raise EngineError(self.error)
 
+    async def enable_vision(self) -> bool:
+        if self.error:
+            raise EngineError(self.error)
+        self.vision = True
+        return True
+
 
 def sse(*chunks: dict[str, Any] | str, done: bool = True) -> bytes:
     lines = [chunk if isinstance(chunk, str) else json.dumps(chunk, ensure_ascii=False) for chunk in chunks]
@@ -334,6 +340,17 @@ async def test_images_are_replaced_when_model_cannot_see() -> None:
     provider = engine_provider(script, FakeEngine(vision=False))
     await collect(provider, [Message("user", "bak", images=[Image(b"x")])])
     assert "görüntü göremiyor" in script.payload["messages"][0]["content"]
+
+
+async def test_vision_is_enabled_on_demand() -> None:
+    script, server = Script(DONE), FakeEngine(vision=False)
+    provider = engine_provider(script, server)
+    assert await provider.enable_vision()
+    await collect(provider, [Message("user", "bak", images=[Image(b"x")])])
+    assert script.payload["messages"][0]["content"][1]["type"] == "image_url"
+    server.error = "Bellek yetmedi."
+    assert not await provider.enable_vision()
+    assert await url_provider(Script()).enable_vision()
 
 
 async def test_thinking_returns_only_within_current_task() -> None:

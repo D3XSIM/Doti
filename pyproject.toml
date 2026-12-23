@@ -8,6 +8,7 @@ license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "anthropic>=2.24",
+    "comtypes>=1.5",
     "google-genai>=3.12",
     "httpx[http2]>=0.29",
     "keyring>=25.7",
@@ -19,6 +20,13 @@ dependencies = [
     "rich>=15.0",
     "send2trash>=2.2",
     "trafilatura>=2.4.0",
+    "winrt-Windows.Foundation.Collections>=4!10.0",
+    "winrt-Windows.Foundation>=4!10.0",
+    "winrt-Windows.Globalization>=4!10.0",
+    "winrt-Windows.Graphics.Imaging>=4!10.0",
+    "winrt-Windows.Media.Ocr>=4!10.0",
+    "winrt-Windows.Storage.Streams>=4!10.0",
+    "winrt-runtime>=4.2",
 ]
 
 [project.scripts]

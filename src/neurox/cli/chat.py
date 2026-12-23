@@ -19,6 +19,7 @@ from neurox.core.config import Settings, SettingsError
 from neurox.core.events import Notice, TurnFinished
 from neurox.core.permissions import Mode
 from neurox.core.undo import UndoError
+from neurox.desktop.guard import EmergencyStop
 from neurox.engine.catalog import LOCAL_MODELS, EngineError
 from neurox.providers.base import ProviderError
 from neurox.providers.cloud import CLOUD_SERVICES
@@ -52,7 +53,8 @@ HELP = """/model [sağlayıcı] [model]   modeli değiştir (yerel, openai, gemi
 /düşünme     modelin düşünmesini aç/kapat
 /yeni        yeni sohbet
 /çık         kapat
-Çalışırken Ctrl+C işi durdurur."""
+Çalışırken Ctrl+C işi durdurur. Ctrl+Alt+Esc hangi pencerede olursan ol durdurur; masaüstü
+kontrolü sürerken fareyi oynatman da onu durdurur."""
 
 
 class Chat:
@@ -109,9 +111,12 @@ class Chat:
         # Başlatan program Ctrl+C'yi kapatmışsa bu ayar buraya da geçer; o zaman hiçbir iş durdurulamazdı.
         ctypes.WinDLL("kernel32").SetConsoleCtrlHandler(None, False)
         previous = signal.signal(signal.SIGINT, lambda *_: loop.call_soon_threadsafe(self._interrupt))
+        emergency = EmergencyStop()
+        self.agent.context.can_stop = emergency.start(lambda: loop.call_soon_threadsafe(self._interrupt))
         try:
             await self._read_lines()
         finally:
+            emergency.close()
             signal.signal(signal.SIGINT, previous)
 
     def _interrupt(self) -> None:

@@ -32,6 +32,7 @@ _LOG_TAIL_LINES = 12
 _LOG_TAIL_BYTES = 64 * 1024
 _MAX_CRASHES = 3
 _CRASH_WINDOW = 600.0  # saniye
+_VISION_PAUSE = 600.0  # yüklenemeyen görüntü dosyasını denemek sunucuyu iki kez yeniden başlatır
 _PORT_ATTEMPTS = 3
 _DLL_NOT_FOUND = 0xC0000135
 
@@ -191,6 +192,7 @@ class LlamaServer:
         *,
         model_id: str,
         mmproj_path: Path | None = None,
+        vision: bool = True,
         context_length: int = 32768,
         on_notice: Callable[[str], None] | None = None,
         start_timeout: float = 300.0,
@@ -199,6 +201,8 @@ class LlamaServer:
         self._executable = executable
         self._model_path = model_path
         self._mmproj_path = mmproj_path
+        self._vision = vision and mmproj_path is not None
+        self._vision_retry_at = 0.0
         self._context_length = context_length
         self._on_notice = on_notice
         self._start_timeout = start_timeout
@@ -226,7 +230,8 @@ class LlamaServer:
 
     @property
     def vision(self) -> bool:
-        return self._mmproj_path is not None
+        """Görüntü dosyası yüklü mü; sunucu kapalıysa bir sonraki açılışta yüklenecek mi."""
+        return self._vision
 
     @property
     def is_running(self) -> bool:
@@ -241,9 +246,31 @@ class LlamaServer:
         async with self._lock:
             if self.is_running:
                 return
-            if self._process is not None:
-                self._register_crash()
+            self._register_crash()
             await self._start_with_fallback()
+
+    async def enable_vision(self) -> bool:
+        """Görüntü dosyasını yükler; bunun için sunucu yeniden başlar. Yüklenemiyorsa ``False``.
+
+        Yüklenemezse ya da iptal edilirse sunucu görüntüsüz hâline döner; iptalden sonra ilk istekte açılır.
+        """
+        async with self._lock:
+            if self._vision and self.is_running:
+                return True
+            if self._mmproj_path is None or not self._mmproj_path.exists():
+                return False
+            if time.monotonic() < self._vision_retry_at:
+                return False
+            self._register_crash()
+            self._notify("Görüntü dosyası yükleniyor…")
+            await self._kill_in_thread()
+            self._vision = True
+            try:
+                await self._start_with_fallback()
+            except BaseException:
+                self._vision = False
+                raise
+            return self._vision
 
     async def stop(self) -> None:
         """Süreci durdurur; kapalıyken çağırmak zararsızdır. Süren bir başlatmayı da keser."""
@@ -257,6 +284,8 @@ class LlamaServer:
             self._stopping = False
 
     def _register_crash(self) -> None:
+        if self._process is None or self.is_running:
+            return
         self._process = None
         now = time.monotonic()
         self._crashes.append(now)
@@ -271,6 +300,12 @@ class LlamaServer:
         try:
             await self._start()
         except _StartFailure as failure:
+            if self._vision:  # bağlamı küçültmektense görüntüsüz kalmak yeğdir
+                self._vision = False
+                self._vision_retry_at = time.monotonic() + _VISION_PAUSE
+                self._notify("Görüntü dosyası yüklenemedi; model şimdilik görüntü göremiyor.")
+                await self._start_with_fallback()
+                return
             smaller = max(self._context_length // 2, MIN_CONTEXT)
             if not failure.out_of_memory or smaller >= self._context_length:
                 raise
@@ -281,7 +316,7 @@ class LlamaServer:
             await self._start()
 
     async def _start(self) -> None:
-        for path in (self._executable, self._model_path, self._mmproj_path):
+        for path in (self._executable, self._model_path, self._mmproj_path if self._vision else None):
             if path is not None and not path.exists():
                 raise EngineError(f"Yerel motorun dosyası eksik: {path}. Kurulumu yeniden çalıştır.")
         for attempt in range(1, _PORT_ATTEMPTS + 1):
@@ -329,7 +364,7 @@ class LlamaServer:
             "--no-webui",
             "--offline",
         ]
-        if self._mmproj_path is not None:
+        if self._vision:
             command += ["--mmproj", str(self._mmproj_path)]
         return command
 
@@ -409,6 +444,14 @@ class LlamaServer:
         process, self._process = self._process, None
         if process is not None:
             process.kill()
+
+    async def _kill_in_thread(self) -> None:
+        """İptal gelse de sürecin ölmesi beklenir: belleği boşalmadan yenisi açılırsa sığmaz."""
+        killing = asyncio.ensure_future(asyncio.to_thread(self._kill))
+        try:
+            await asyncio.shield(killing)
+        finally:
+            await asyncio.wait([killing])
 
     def _notify(self, message: str) -> None:
         if self._on_notice:

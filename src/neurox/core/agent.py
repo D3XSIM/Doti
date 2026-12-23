@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import suppress
@@ -90,6 +91,13 @@ _OUTCOMES = {
     "hata": " (hata verdi, yapılmamış olabilir)",
     "durduruldu": " (yarıda kesildi, tamamlanmış olabilir)",
 }
+# Modelin eğitildiği biçim: böyle sorulunca yanılma birkaç piksel, yoksa 50-150 (docs/olcumler.md).
+_LOCATE = (
+    'Locate "{what}" in the image. Output its bounding box as JSON: {{"bbox_2d": [x1, y1, x2, y2]}}. '
+    "Coordinates are relative, from 0 to 1000: x from the left edge, y from the top edge. "
+    'If it is not in the image, output {{"bbox_2d": null}}.'
+)
+_BOX = re.compile(r"\[\s*(\d+(?:\.\d+)?(?:\s*,\s*\d+(?:\.\d+)?){3})\s*\]")
 _ASSUMED_WINDOW = 128_000  # ChatGPT gibi bağlam boyutunu bildirmeyen servisler için
 _MAX_REPEATS = 3
 _MAX_FIT_TRIES = 4  # sığmayan istek ve özet en çok bu kadar denenir
@@ -143,6 +151,7 @@ class _Turn:
     usage: Usage = field(default_factory=Usage)
     invalid: int = 0
     last_signature: str = ""
+    last_result: str = ""
     repeats: int = 0
     acted: bool = False
     changed: bool = False  # okumaktan öte bir iş yapıldı
@@ -181,6 +190,9 @@ class Agent:
         context.may_read = lambda path: self.permissions.may_read(path, cloud=self.provider.is_cloud)
         context.may_visit = self.permissions.may_visit
         context.spelled = self.permissions.spelled
+        context.open_set = tools.open_set
+        context.locate = self._locate
+        context.enable_vision = lambda: self.provider.enable_vision()
         self.approver = approver
         self.config = config or AgentConfig()
         self.session_usage = Usage()
@@ -197,12 +209,14 @@ class Agent:
         self._interrupted = ("", "")  # kesilen araç çağrısı ve kesildiğinde ne durumda olduğu
         self._density = 1.0
         self._window_guess = 0
+        self._turn = _Turn()
         self._forget_counts()
 
     # --- oturum -----------------------------------------------------------------------------
 
     def reset(self) -> None:
         self.history.clear()
+        self.tools.close_sets()
         self.permissions.forget_session()
         self.context.found_by.clear()
         self.context.opened.clear()
@@ -233,7 +247,7 @@ class Agent:
     async def run(self, text: str, images: Sequence[Image] = ()) -> AsyncIterator[AgentEvent]:
         """Bir kullanıcı mesajını sonuna kadar işler. İptal edilirse geçmiş tutarlı kalır."""
         text = scrub(text)
-        turn = _Turn(history=list(self.history), told_plan=self._told_plan)
+        self._turn = turn = _Turn(history=list(self.history), told_plan=self._told_plan)
         self._request, self._request_images = text, list(images)
         self._provenance.hear(text)
         self.permissions.hear(text)
@@ -562,6 +576,17 @@ class Agent:
                 text, stop = scrub(event.message.text.strip()), event.stop_reason
         return text, stop
 
+    async def _locate(self, image: Image, what: str) -> tuple[float, float, float, float] | None:
+        """Görüntüde tarif edilen şeyin kutusu. Temiz bağlamda sorulur: konuşma uzunken de hızlı kalır."""
+        own = self.provider.id == "yerel"
+        options = GenOptions(200 if own else 2048, False, 0.0 if own else None, allow_tools=False)
+        question = Message("user", _LOCATE.format(what=what.replace('"', "'")), images=[image])
+        text, _ = await self._ask_aside(question, options, self._turn)
+        if not (match := _BOX.search(text)):
+            return None
+        left, top, right, bottom = map(float, match[1].split(","))
+        return left, top, right, bottom
+
     def _learn_from_overflow(self, window: int | None) -> None:
         """İstek sığar sanılıp sığmadı: ya tahmin düşük kaldı ya da pencere sanılandan küçük.
 
@@ -690,6 +715,8 @@ class Agent:
                     turn.acted = True
                     yield ToolStarted(call, actions)
                     result = await self._execute(call, args, actions)
+                    if self._makes_progress(call, result, turn):
+                        turn.repeats = 1
                     if any(map(changes, actions)):
                         turn.failed |= result.is_error
                         turn.changed |= not result.is_error
@@ -697,7 +724,16 @@ class Agent:
         self._add_result(call, result, actions)
         yield ToolFinished(call, result, denied)
 
+    def _makes_progress(self, call: ToolCall, result: ToolResult, turn: _Turn) -> bool:
+        """Yinelenmesi olağan bir araç, bu kez başka bir sonuç mu verdi? Hesap makinesinde 5, 5, 5 gibi."""
+        tool = self.tools.get(call.name)
+        changed = tool is not None and tool.repeatable and result.text != turn.last_result
+        turn.last_result = result.text
+        return changed
+
     async def _prepare(self, call: ToolCall):
+        if hidden := self.tools.set_of(call.name):  # model aracı önceki konuşmadan ya da özetten hatırlıyor
+            self.tools.open_set(hidden)
         tool = self.tools.get(call.name)
         if tool is None:
             return ToolResult(

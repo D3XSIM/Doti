@@ -152,8 +152,8 @@ async def _run(options: argparse.Namespace, settings: Settings, console: Console
     from neurox.engine.catalog import EngineError
     from neurox.providers.base import ProviderError
     from neurox.providers.keys import KeyStoreError
-    from neurox.tools.base import ToolContext, ToolRegistry
-    from neurox.tools.core_set import core_tools
+    from neurox.tools.base import ToolContext
+    from neurox.tools.core_set import default_registry
 
     asker = None if options.istek is not None else _open_prompt()
     if asker is None and options.istek is None and options.komut is None:
@@ -184,7 +184,7 @@ async def _run(options: argparse.Namespace, settings: Settings, console: Console
 
         agent = Agent(
             provider,
-            ToolRegistry(core_tools()),
+            default_registry(),
             permissions,
             ToolContext(cwd, UndoStore(undo_dir()), uuid.uuid4().hex),
             view if interactive else DenyAll(view),

@@ -5,6 +5,7 @@ import io
 import zipfile
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -175,3 +176,9 @@ async def test_create_server_uses_settings(requests: list[str]) -> None:
     settings = Settings(local_model="kucuk", context_length=16384)
     server = setup.create_server(plan.installation, settings, vision=False)
     assert (server.model_id, server.context_length, server.vision) == ("kucuk", 16384, False)
+    assert "--mmproj" not in server._build_command()
+    assert setup.create_server(plan.installation, settings, vision=True).vision
+    await _install(plan, requests)
+    server._start = AsyncMock()
+    assert await server.enable_vision()
+    assert "--mmproj" in server._build_command()

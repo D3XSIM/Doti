@@ -1305,3 +1305,54 @@ def test_web_rules(tmp_path):
     eng = engine(tmp_path, allow=["Ara(https://site.test/*)"])
     note(eng, ActionKind.READ)
     assert page(eng, EXFIL) is ALLOW
+
+
+# --- ekran ve kontrol
+
+
+CLICK = Action(ActionKind.INPUT, "notepad.exe: düğme «Kaydet»", "")
+
+
+def test_control_rule_covers_only_its_program(tmp_path):
+    eng = engine(tmp_path)
+    (rule,) = eng.suggest_rules([CLICK])
+    assert str(rule) == "Kontrol(notepad.exe: *)"
+    eng.allow_for_session([rule])
+    assert eng.decide([CLICK]).verdict is ALLOW
+    assert verdict(eng, ActionKind.INPUT, "calc.exe: düğme «5»") is ASK
+    assert verdict(eng, ActionKind.INPUT, "xnotepad.exe: düğme «5»") is ASK
+    eng.tainted = True
+    assert eng.decide([CLICK]).verdict is ASK
+
+
+def test_risky_click_is_asked_despite_a_rule(tmp_path):
+    delete = Action(ActionKind.INPUT, "notepad.exe: düğme «Sil»", "", risk="geri alınamaz")
+    pay = Action(ActionKind.INPUT, "notepad.exe: düğme «Öde»", "", risk="para harcar", grave=True)
+    eng = engine(tmp_path, allow=["Kontrol(notepad.exe: *)"])
+    assert [eng.decide([a]).verdict for a in (CLICK, delete, pay)] == [ALLOW, ASK, ASK]
+    bypass = engine(tmp_path, Mode.BYPASS)
+    assert [bypass.decide([a]).verdict for a in (CLICK, delete, pay)] == [ALLOW, ALLOW, ASK]
+    denied = engine(tmp_path, Mode.BYPASS, deny=["Kontrol(notepad.exe)"])
+    assert [denied.decide([a]).verdict for a in (CLICK, delete, pay)] == [DENY, DENY, DENY]
+
+
+@pytest.mark.parametrize("mode", list(Mode))
+def test_reading_windows(tmp_path, mode):
+    eng = engine(tmp_path, mode)
+    assert verdict(eng, ActionKind.SCREEN, "notepad.exe: Notlar") is ALLOW
+    want = ALLOW if mode is Mode.BYPASS else ASK
+    assert verdict(eng, ActionKind.SCREEN, "keepassxc.exe: Kasa") is want
+    assert eng.suggest_rules([Action(ActionKind.SCREEN, "keepassxc.exe: Kasa", "")]) == []
+
+
+def test_window_content_and_local_only_folders(tmp_path):
+    secret = tmp_path / "Muhasebe"
+    eng = engine(tmp_path, local_only=(str(secret),))
+    window = Action(ActionKind.SCREEN, "explorer.exe: Muhasebe", "")
+    assert eng.decide([window], cloud=True).verdict is ASK
+    assert eng.decide([Action(ActionKind.SCREEN, "calc.exe: Hesap", "")], cloud=True).verdict is ASK
+    assert eng.decide([window]).verdict is ALLOW
+    eng.note_executed([window])
+    assert eng.touched_local_only
+    eng.allow_for_session([Rule(ActionKind.INPUT, "notepad.exe: *")])
+    assert eng.decide([CLICK]).verdict is ASK

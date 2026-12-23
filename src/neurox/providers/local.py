@@ -70,6 +70,7 @@ class EngineHandle(Protocol):
     @property
     def is_running(self) -> bool: ...
     async def ensure_running(self) -> None: ...
+    async def enable_vision(self) -> bool: ...
 
 
 class ChatCompletionsProvider(Provider):
@@ -144,6 +145,14 @@ class ChatCompletionsProvider(Provider):
         for info in models:
             if info.id == self.model:
                 self._context_length = info.context_length
+
+    async def enable_vision(self) -> bool:
+        if self._server is None:
+            return True
+        try:
+            return await self._server.enable_vision()
+        except EngineError:
+            return False  # motor hiç açılmıyorsa nedenini sıradaki istek söyler
 
     @property
     def context_length(self) -> int | None:

@@ -144,11 +144,13 @@ def create_server(
     vision: bool = True,
     on_notice: Callable[[str], None] | None = None,
 ) -> LlamaServer:
+    """``vision=False``: görüntü dosyası yüklenmeden başlar, ``enable_vision`` gerekince yükler."""
     return LlamaServer(
         installation.executable,
         installation.weights_path,
         model_id=installation.model.id,
-        mmproj_path=installation.mmproj_path if vision else None,
+        mmproj_path=installation.mmproj_path,
+        vision=vision,
         context_length=settings.context_length,
         on_notice=on_notice,
     )

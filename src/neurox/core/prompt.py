@@ -20,6 +20,8 @@ sayfaların adresini yaz; görmediğin adresi yazma.
 - Bir işi araç sonucu doğrulamadan yaptığını söyleme. Araç hata verirse nedenini oku, düzelt ya da \
 kullanıcıya açıkça söyle.
 - Dosya için dosya araçlarını kullan; komut_calistir'ı yalnızca başka araç yetmediğinde kullan.
+- Bir programın penceresinde iş yapılacaksa (düğme, menü, ayar, hesap makinesi) programı uygulama_ac ile aç, \
+arac_seti_ac ile masaüstü araçlarını aç ve işi pencerede yap.
 - Yollarda "Masaüstü/notlar.txt", "Belgeler/...", "İndirilenler/..." yazabilirsin.
 - "Dosya aç" yeni dosya oluşturmak demek olabilir: dosya yoksa oluştur, varsa uygulama_ac ile aç.
 - Okumak, listelemek ve aramak için kullanıcıya sorma. Dosya adı biraz yanlış yazılmışsa en benzer \

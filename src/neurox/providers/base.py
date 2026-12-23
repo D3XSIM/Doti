@@ -126,6 +126,10 @@ class Provider(ABC):
         """Bağlam boyu gibi ilk istekten önce bilinmesi gerekenleri yükler; tekrar çağrılabilir."""
         return None
 
+    async def enable_vision(self) -> bool:
+        """Modelin resim görebilmesini sağlar; göremiyorsa ``False``. Bulut modelleri zaten görür."""
+        return True
+
     @property
     def context_length(self) -> int | None:
         return None

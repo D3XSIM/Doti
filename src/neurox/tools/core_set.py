@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from neurox.tools.apps import OpenTool
-from neurox.tools.base import Tool
+from neurox.tools.base import Tool, ToolRegistry
+from neurox.tools.desktop import OpenSetTool, desktop_set
 from neurox.tools.files import (
     DeleteTool,
     EditTool,
@@ -33,3 +34,10 @@ def core_tools() -> list[Tool]:
         WebSearchTool(),
         ReadPageTool(),
     ]
+
+
+def default_registry() -> ToolRegistry:
+    """Temel araçlar ile istenince açılan setler."""
+    registry = ToolRegistry([*core_tools(), OpenSetTool()])
+    registry.add_set(desktop_set())
+    return registry

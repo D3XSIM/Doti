@@ -81,7 +81,7 @@ class Backend:
         if not plan.is_ready:
             with self._progress() as (_, report):
                 await setup.install(plan, report)
-        # Görüntü dosyası yaklaşık 1 GB bellek ister; ekran araçları gelene kadar yüklenmiyor.
+        # Görüntü dosyası yaklaşık 1 GB bellek ister; ilk gerektiğinde yüklenir.
         return setup.create_server(
             plan.installation,
             settings,

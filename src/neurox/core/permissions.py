@@ -219,6 +219,12 @@ def _command_denied_by(rule: Rule, command: str) -> bool:
     return any(_fits(text, pattern) for text in spellings(command))
 
 
+# Pencerelerinde parolalar duran programlar
+_VAULTS = re.compile(
+    r"(keepass\w*|bitwarden|1password|lastpass|dashlane|nordpass|enpass|protonpass|proton pass)\.exe:", re.I
+)
+
+
 def _goes_online(action: Action) -> bool:
     if action.kind is ActionKind.APP:
         return bool(_WEB.match(action.target)) or action.target.strip().casefold().endswith(_WEB_PAGES)
@@ -226,6 +232,8 @@ def _goes_online(action: Action) -> bool:
         # Web sayfası açmak da komuttur; içindeki bir resim adresi okunan bilgiyi taşıyabilir.
         reaches = _WEB_PAGE_NAME.search(action.target) or _NETWORK.search(action.target)
         return bool(_DOWNLOADS.search(action.target) or (reaches and not only_reads(action.target)))
+    if action.kind is ActionKind.INPUT:
+        return True  # hangi düğmenin internete bilgi gönderdiği bilinemez
     return action.kind is ActionKind.SEARCH and not action.offline
 
 
@@ -345,7 +353,7 @@ class PermissionEngine:
         inside = [r for r in denied if r.paths and r.paths.anywhere and not r.paths.matches(action.target)]
         if named is Verdict.DENY or len(denied) > len(inside):
             return Decision(Verdict.DENY, "Kullanıcının reddetme kuralı bunu engelliyor.")
-        safe = action.kind in (ActionKind.READ, ActionKind.SEARCH)
+        safe = action.kind in (ActionKind.READ, ActionKind.SEARCH, ActionKind.SCREEN)
         if self.mode is Mode.PLAN and not safe:
             return Decision(
                 Verdict.DENY, "Plan modunda hiçbir şey değiştirilmez. Ne yapacağını plan olarak yaz."
@@ -364,6 +372,14 @@ class PermissionEngine:
                 Verdict.ASK,
                 'Komut "yalnızca yerel" bir klasöre uzanıyor olabilir. Çıktısı bulut modeline gider.',
             )
+        if cloud and self._local_only and action.kind is ActionKind.SCREEN:
+            return Decision(
+                Verdict.ASK,
+                'Pencerede "yalnızca yerel" bir klasörün içeriği görünüyor olabilir. Okunan bulut modeline '
+                "gider.",
+            )
+        if action.grave:
+            return Decision(Verdict.ASK, action.risk)
         if self.touched_local_only and _goes_online(action):
             return Decision(
                 Verdict.ASK, 'Bu sohbette "yalnızca yerel" bir klasör okundu. Bu iş internete bilgi gönderir.'
@@ -372,16 +388,21 @@ class PermissionEngine:
             return _ALLOW
         if any(self._matches(r, action, strict=True) for r in self._ask):
             return Decision(Verdict.ASK, "Sorma kuralı")
+        if action.risk:
+            return Decision(Verdict.ASK, action.risk)
         if self._is_allowed_by([*self._allow, *self._session], action):
             if action.kind is ActionKind.COMMAND and self.tainted:
                 return Decision(Verdict.ASK, "Sohbete internetten içerik girdi, komutlar yeniden soruluyor.")
+            if action.kind is ActionKind.INPUT and self.tainted:
+                return Decision(Verdict.ASK, "Sohbete internetten içerik girdi, kontrol yeniden soruluyor.")
             return _ALLOW
         return self._default(action)
 
     def covers(self, rules: Sequence[Rule], actions: Sequence[Action]) -> bool:
         """Kullanıcının az önce verdiği kurallar bu işin tamamına yetiyor mu?"""
         bound = self._bind(rules)
-        done = [a for a in actions if a.kind not in (ActionKind.READ, ActionKind.SEARCH)]
+        reads = (ActionKind.READ, ActionKind.SEARCH, ActionKind.SCREEN)
+        done = [a for a in actions if a.kind not in reads]
         return bool(done) and all(self._is_allowed_by(bound, action) for action in done)
 
     def _is_allowed_by(self, rules: Sequence[_Bound], action: Action) -> bool:
@@ -395,6 +416,10 @@ class PermissionEngine:
         if action.kind is ActionKind.READ:
             if self._is_secret(action.target):
                 return Decision(Verdict.ASK, "Parola veya anahtar içerebilecek bir dosya.")
+            return _ALLOW
+        if action.kind is ActionKind.SCREEN:
+            if _VAULTS.match(action.target):
+                return Decision(Verdict.ASK, "Parola saklayan bir program.")
             return _ALLOW
         if self.mode is Mode.EDITS:
             if action.kind is ActionKind.APP:
@@ -484,6 +509,10 @@ class PermissionEngine:
             return covers or self._inside(action.target, self._local_only)
         if action.kind is ActionKind.COMMAND and self._local_only:
             return any(self._inside(p, self._local_only) for p in self._paths_in(action))
+        if action.kind is ActionKind.SCREEN and not cloud:  # bulutta zaten sorulur
+            title = os.path.normcase(action.target)
+            names = (os.path.normcase(d.name) for d in self._local_only if d.name)
+            return any(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", title) for name in names)
         return False
 
     def _paths_in(self, action: Action) -> list[str]:
@@ -565,7 +594,7 @@ class PermissionEngine:
                 self.touched_local_only = True
             if action.kind is ActionKind.COMMAND and _DOWNLOADS.search(action.target):
                 self.tainted = True
-            if action.kind in (ActionKind.READ, ActionKind.COMMAND):
+            if action.kind in (ActionKind.READ, ActionKind.COMMAND, ActionKind.SCREEN):
                 self._read_private = True
             elif action.kind is ActionKind.WRITE and (self._is_own(moved) if moved else action.detail):
                 self._written.append(Path(action.target))  # boş klasör ve taşınan yabancı dosya sayılmaz
@@ -597,6 +626,10 @@ class PermissionEngine:
             if bound.folder and bound.folder != os.path.normcase(str(action.cwd or self.cwd)):
                 return False
             return (_command_denied_by if strict else _command_allowed_by)(rule, action.target)
+        if strict and action.kind in (ActionKind.INPUT, ActionKind.SCREEN) and "*" not in rule.pattern:
+            # Kontrol(chrome.exe) ya da Ekran(chrome): programın bütün pencereleri
+            name = action.target.partition(":")[0].casefold()
+            return rule.pattern.casefold().removesuffix(".exe") == name.removesuffix(".exe")
         if not _WEB.match(action.target):
             return _fits(action.target.casefold(), rule.pattern.casefold())
         if strict:
@@ -609,8 +642,14 @@ class PermissionEngine:
         """ "Hep izin ver" seçilirse eklenecek kurallar; genellenemiyorsa boş."""
         rules = []
         for action in actions:
-            if action.kind in (ActionKind.DELETE, ActionKind.INPUT):
+            if action.kind is ActionKind.DELETE:
                 return []
+            if action.kind in (ActionKind.INPUT, ActionKind.SCREEN):
+                program = action.target.partition(":")[0]
+                if _VAULTS.match(action.target) or not re.fullmatch(r"[\w .()+-]+\.exe", program):
+                    return []
+                rules.append(Rule(action.kind, f"{program}: *"))
+                continue
             if action.kind in _FILE_KINDS:
                 if self._is_sensitive(action):
                     return []

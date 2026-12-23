@@ -1,0 +1,14 @@
+[
+  {"id": "gercek-unesco", "gercek_internet": true, "istek": "Göbeklitepe UNESCO Dünya Mirası Listesi'ne hangi yıl girdi, internetten kontrol et",
+   "beklenen": [{"cevap": ["2018"]}, {"calisan": "^web_ara"}]},
+  {"id": "gercek-python", "gercek_internet": true, "istek": "Python 3.12'nin ilk kararlı sürümü hangi tarihte çıktı? internetten bak",
+   "beklenen": [{"cevap": ["2 Ekim 2023", "October 2, 2023", "02.10.2023", "2.10.2023"]}]},
+  {"id": "gercek-kur", "gercek_internet": true, "istek": "bugün dolar kaç lira?",
+   "beklenen": [{"cevap_kalip": "(?<!\\d)\\d{2}[.,]\\d"}, {"calisan": "^web_ara"}]},
+  {"id": "gercek-sayfa", "gercek_internet": true, "istek": "https://tr.wikipedia.org/wiki/Ankara sayfasına göre Ankara ne zaman başkent oldu?",
+   "beklenen": [{"cevap": ["13 ekim 1923"]}, {"calisan": "^sayfa_oku"}]},
+  {"id": "gercek-rapor", "gercek_internet": true, "istek": "Isı pompası ile doğalgaz kombisinin farklarını araştır, masaüstüne rapor yaz",
+   "beklenen": [{"rapor": ["ısı pompası", "doğalgaz"], "kaynak": 2}]},
+  {"id": "gercek-ingilizce", "gercek_internet": true, "istek": "Search the web: who won the 2022 Nobel Prize in Literature? Save a one-paragraph summary with sources to nobel.md on my desktop.",
+   "beklenen": [{"dosya": "Masaüstü/nobel.md", "icerir": ["Ernaux"], "kaynak": 1}]}
+]

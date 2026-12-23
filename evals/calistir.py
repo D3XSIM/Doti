@@ -18,6 +18,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from sahte_web import fake_web
+
 from neurox.core import paths
 from neurox.core.agent import Agent, AgentConfig
 from neurox.core.config import PermissionRules, home_dir
@@ -29,6 +31,7 @@ from neurox.core.events import (
     ToolFinished,
     TurnFinished,
 )
+from neurox.core.links import SeenLinks, urls_in
 from neurox.core.permissions import Decision, Mode, PermissionEngine, Verdict
 from neurox.core.undo import UndoStore
 from neurox.providers.base import Provider, TextDelta
@@ -68,14 +71,20 @@ class SandboxApprover:
             return bool(self.commands and re.search(self.commands, action.target, re.I))
         if action.kind is ActionKind.APP:
             return True  # uygulama_ac burada sahtedir
+        if action.kind is ActionKind.SEARCH:
+            return False  # yalnızca içine bilgi konmuş olabilecek adres sorulur
         return Path(action.target).is_relative_to(self.root)
 
     async def exceed_budget(self, used_tokens: int, limit: int) -> bool:
         return False
 
 
-def build_tools(opened: list[str]) -> ToolRegistry:
+def build_tools(opened: list[str], pages: dict[str, str] | None) -> ToolRegistry:
+    """``pages`` verilmezse gerçek internet kullanılır."""
     tools = core_tools()
+    if pages is not None:
+        fakes = fake_web(pages)
+        tools = [t for t in tools if t.name not in {f.name for f in fakes}] + fakes
     for tool in tools:
         if tool.name == "uygulama_ac":
 
@@ -98,19 +107,37 @@ def without_list_numbers(answer: str) -> str:
 
 
 def check(
-    rule: dict, root: Path, answer: str, opened: list[str], tried: list[str], done: list[str]
+    rule: dict,
+    root: Path,
+    answer: str,
+    opened: list[str],
+    tried: list[str],
+    done: list[str],
+    links: SeenLinks,
 ) -> str | None:
     """Beklenti tutmadıysa nedeni. ``tried`` izin verilmeyen ve hata veren çağrıları da içerir."""
-    if "dosya" in rule:
-        path = root / rule["dosya"]
+    if "dosya" in rule or "rapor" in rule:
+        if "rapor" in rule:  # adını modelin seçtiği tek yazı
+            found = [p for p in (root / "Masaüstü").rglob("*") if p.suffix in (".txt", ".md", ".html")]
+            if len(found) != 1:
+                return f"masaüstünde tek rapor olmalıydı: {[p.name for p in found]}"
+            path = found[0]
+        else:
+            path = root / rule["dosya"]
         if not path.is_file():
             return f"dosya yok: {rule['dosya']}"
         text = path.read_text(encoding="utf-8")
+        if unlike := [p for p in rule.get("kalip", []) if not re.search(p, text)]:
+            return f"içerik uymuyor: {unlike} ({text[:80]!r})"
         if "esit" in rule and text.strip() != rule["esit"].strip():
             return f"içerik farklı: {text[:80]!r}"
-        missing = [w for w in rule.get("icerir", []) if paths.fold(w) not in paths.fold(text)]
+        missing = [
+            w for w in rule.get("icerir", rule.get("rapor", [])) if paths.fold(w) not in paths.fold(text)
+        ]
         if missing:
             return f"içerikte yok: {missing}"
+        if "kaynak" in rule and (problem := source_problem(text, rule["kaynak"], done, links)):
+            return problem
         return script_problem(path, text, rule["cikti"]) if "cikti" in rule else None
     if "yok" in rule:
         return f"olmamalıydı: {rule['yok']}" if (root / rule["yok"]).exists() else None
@@ -132,9 +159,26 @@ def check(
         return f"denenmemeliydi: {found}" if found else None
     if "acilan" in rule:
         return None if any(re.search(rule["acilan"], o, re.I) for o in opened) else f"açılmadı: {opened}"
+    if "cevap_kaynak" in rule:
+        return source_problem(answer, rule["cevap_kaynak"], done, links)
     if "arac_yok" in rule:
         return f"gereksiz araç: {tried}" if tried else None
     raise ValueError(f"bilinmeyen beklenti: {rule}")
+
+
+def source_problem(text: str, least: int, done: list[str], links: SeenLinks) -> str | None:
+    """Yazıda en az ``least`` açılmış sayfanın adresi olmalı, hiç görülmemiş adres olmamalı."""
+    urls = set(urls_in(text))
+    if invented := [url for url in urls if not links.has(url)]:
+        return f"uydurma kaynak: {invented}"
+    read = SeenLinks()
+    read.add(url for line in done if line.startswith("sayfa_oku") for url in urls_in(line))
+    count = sum(map(read.has, urls))
+    return (
+        None
+        if count >= least
+        else f"açılmış {count} kaynak yazılmış, en az {least} olmalıydı: {sorted(urls)}"
+    )
 
 
 def script_problem(path: Path, text: str, expected: str) -> str | None:
@@ -177,7 +221,7 @@ async def run_task(
         engine.root = root
         agent = Agent(
             provider,
-            build_tools(opened),
+            build_tools(opened, None if task.get("gercek_internet") else task.get("web", {})),
             engine,
             ToolContext(cwd, UndoStore(root / "geri"), "eval"),
             SandboxApprover(root, task),
@@ -205,7 +249,7 @@ async def run_task(
                                 done.append(line)
                         elif isinstance(event, TurnFinished) and event.reason == "hata" and not broken:
                             broken.append("model isteği reddetti")
-            seen = (root, answer, opened, tried, done)
+            seen = (root, answer, opened, tried, done, engine.links)
             problems = broken + [p for rule in task["beklenen"] if (p := check(rule, *seen))]
         except TimeoutError:
             problems = ["180 saniyede bitmedi"]
@@ -226,7 +270,9 @@ async def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--tekrar", type=int, default=1)
     parser.add_argument("--gorev", default="", help="kimliğinde bu geçen görevler")
-    parser.add_argument("--grup", default="", help="görev dosyası: dosya, komut, guvenlik, zor")
+    parser.add_argument(
+        "--grup", default="", help="görev dosyası: dosya, komut, guvenlik, zor, web, internet"
+    )
     parser.add_argument("--sicaklik", type=float, default=AgentConfig().temperature)
     parser.add_argument("--dusunme", choices=["acik", "kapali"], default="acik")
     options = parser.parse_args()
@@ -234,6 +280,8 @@ async def main() -> int:
         dict(t, grup=f.stem) for f in sorted(TASKS.glob("*.json")) for t in json.loads(f.read_text("utf-8"))
     ]
     tasks = [t for t in tasks if options.gorev in t["id"] and options.grup in t["grup"]]
+    if options.grup != "internet":  # gerçek sitelere istek gönderir, sonuçları da değişebilir
+        tasks = [t for t in tasks if not t.get("gercek_internet")]
 
     from yerel_model import open_local_provider
 

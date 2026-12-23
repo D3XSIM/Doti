@@ -2,7 +2,7 @@
 <h1 align="center">NeuroX</h1>
 
 Bilgisayarında çalışan yapay zekâ ajanı. Açık kaynak bir modeli (varsayılan: Qwen3.5 9B) kendi içinde
-çalıştırır ve ona dosya, komut ve uygulama araçları verir. İstersen ChatGPT, Gemini, Claude veya Grok'u
+çalıştırır ve ona dosya, komut, uygulama ve internet araçları verir. İstersen ChatGPT, Gemini, Claude veya Grok'u
 kendi API anahtarınla kullanabilirsin.
 
 > **v3 geliştiriliyor.** Kullanıma hazır sürüm: [v2.1.0](https://github.com/D3XSIM/NEUROX/releases/tag/v2.1.0).
@@ -30,9 +30,21 @@ Anahtar Windows Kimlik Bilgileri Yöneticisi'nde saklanır. Bulut modelinde yazd
 şirkete gider, kullanım ayrıca ücretlendirilir. Yerel model hata verirse kendiliğinden buluta geçilmez.
 OpenAI uyumlu başka bir sunucu için: `uv run neurox adres http://127.0.0.1:1234/v1 model-adı`
 
+## İnternet
+
+"Karadut budamasını araştır, masaüstüne rapor yaz" dersen NeuroX arar, uygun sayfaları okur ve kaynak
+adresleriyle birlikte rapor yazar. Arama için anahtar gerekmez: sözcükler Bing'e, o cevap vermezse sırayla
+Tavily ve Wikipedia'ya gider. Bu servisler çok sık aramayı geçici olarak engelleyebilir. Kendi
+[Tavily](https://tavily.com) anahtarını eklersen önce o kullanılır: `uv run neurox anahtar ekle tavily`
+
+- Giriş isteyen, otomatik okumaya kapalı ya da içeriğini JavaScript ile yükleyen sayfalar okunamaz.
+- Yalnızca internetteki sayfalar açılır; modemin gibi yerel ağdaki adresler açılmaz.
+- Sayfadaki yazı komut sayılmaz. Sohbete internetten içerik girince, "hep izin ver" dediğin komutlar yeniden
+  sorulur. Model, okuduğu dosyalardaki bilgiyi taşıyabilecek bir adres yazarsa o da sorulur.
+
 ## İzinler
 
-| Mod | Okuma | Dosya yazma, uygulama açma | Komut, silme |
+| Mod | Okuma, internette arama | Dosya yazma, uygulama açma | Komut, silme |
 |---|---|---|---|
 | Plan | serbest | kapalı | kapalı |
 | Normal | serbest | sorar | sorar |

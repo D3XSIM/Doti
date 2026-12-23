@@ -44,10 +44,12 @@ from neurox.core.undo import (
     move_item,
     remove_empty_dirs,
 )
+from neurox.tools import _extract
 from neurox.tools._job import finish_in_thread
 from neurox.tools.base import Action, ActionKind, Tool, ToolContext, ToolError, ToolResult
 
 MAX_READ_CHARS = 16_000
+MAX_PDF_BYTES = 100 * 1024 * 1024
 MAX_DETAIL_CHARS = 8_000
 MAX_DIFF_LINES = 4_000
 MAX_EDIT_BYTES = 10 * 1024 * 1024
@@ -145,6 +147,18 @@ def _load_text(path: Path, max_bytes: int, ctx: ToolContext) -> tuple[bytes, Tex
             "Kullanıcıya göstermek için uygulama_ac kullan."
         )
     return data, decoded
+
+
+def _is_pdf(path: Path, ctx: ToolContext) -> bool:
+    _require_file(path, ctx)
+    with path.open("rb") as file:
+        return file.read(5) == b"%PDF-"
+
+
+def _load_pdf(path: Path) -> str:
+    if (size := path.stat().st_size) > MAX_PDF_BYTES:
+        raise ToolError(f"PDF çok büyük ({human_size(size)}): {path}. uygulama_ac ile açabilirsin.")
+    return _extract.read_pdf(path.read_bytes()).text
 
 
 def _lines(text: str) -> list[str]:
@@ -319,7 +333,7 @@ class ReadArgs(BaseModel):
 
 class ReadTool(Tool[ReadArgs]):
     name = "dosya_oku"
-    description = "Bir metin dosyasının içeriğini okur. Uzun dosyada devamı için baslangic ver."
+    description = "Metin ya da PDF dosyasının içeriğini okur. Uzun dosyada devamı için baslangic ver."
     args_model = ReadArgs
 
     def describe(self, args: ReadArgs, ctx: ToolContext) -> list[Action]:
@@ -327,21 +341,26 @@ class ReadTool(Tool[ReadArgs]):
         return [Action(ActionKind.READ, str(path), f"Dosyayı oku: {path}")]
 
     async def run(self, args: ReadArgs, ctx: ToolContext) -> ToolResult:
-        return ToolResult(await asyncio.to_thread(self._read, args, ctx), quoted=True)
+        return ToolResult(await _extract.in_time(self._read, args, ctx), quoted=True)
 
     def _read(self, args: ReadArgs, ctx: ToolContext) -> str:
         path = _find(args.yol, ctx)
         with _os_errors(path):
-            data, decoded = _load_text(path, MAX_BLOB_BYTES, ctx)
-        lines = _lines(decoded.text)
+            if _is_pdf(path, ctx):
+                text, label = _load_pdf(path), "PDF"
+            else:
+                _, decoded = _load_text(path, MAX_BLOB_BYTES, ctx)
+                text, label = decoded.text, decoded.label
+            size = human_size(path.stat().st_size)
+        lines = _lines(text)
         if not lines:
-            return f"{path} boş ({human_size(len(data))})."
+            return f"{path} boş ({size})."
         if args.baslangic > len(lines):
             raise ToolError(f"Dosyada {len(lines)} satır var; baslangic={args.baslangic} çok büyük.")
         first = args.baslangic - 1
         shown, cut = _fit(lines[first : first + args.satir])
         last = first + len(shown)
-        info = f"{human_size(len(data))}, {decoded.label}"
+        info = f"{size}, {label}"
         header = f"{path} ({info}), satır {first + 1}-{last} / {len(lines)}:"
         notes = []
         if cut:

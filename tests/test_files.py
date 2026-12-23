@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fakes import make_pdf
 from pydantic import BaseModel
 
 from neurox.core import undo
@@ -880,8 +881,26 @@ async def test_real_recycle_bin(ctx: ToolContext) -> None:
     forget_bin_entry(path)
 
 
+async def test_pdf_is_read_as_text(ctx: ToolContext) -> None:
+    path = ctx.cwd / "fatura.pdf"
+    path.write_bytes(make_pdf("Toplam 1250 TL", "Son odeme 5 Ocak"))
+    text = await run(ctx, "dosya_oku", yol="fatura.pdf")
+    assert "Toplam 1250 TL" in text and "[Sayfa 2]" in text and ", PDF)" in text
+    with pytest.raises(ToolError, match="metin dosyası değil"):
+        await run(ctx, "dosya_duzenle", yol="fatura.pdf", eski="1250", yeni="1")
+
+
+async def test_broken_and_scanned_pdf(ctx: ToolContext) -> None:
+    (ctx.cwd / "bozuk.pdf").write_bytes(b"%PDF-1.7\nyarim kalmis indirme")
+    (ctx.cwd / "tarama.pdf").write_bytes(make_pdf(""))
+    with pytest.raises(ToolError, match="bozuk"):
+        await run(ctx, "dosya_oku", yol="bozuk.pdf")
+    with pytest.raises(ToolError, match="taranmış"):
+        await run(ctx, "dosya_oku", yol="tarama.pdf")
+
+
 def test_core_set_schemas_are_flat() -> None:
-    assert len(TOOLS) == 10
+    assert len(TOOLS) == 12
     for tool in TOOLS.values():
         schema = tool.spec().parameters
         assert "$defs" not in schema

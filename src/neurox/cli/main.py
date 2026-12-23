@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from prompt_toolkit import PromptSession
 
 _CLOUD = ["openai", "gemini", "claude", "grok"]
+_KEYS = [*_CLOUD, "uyumlu", "tavily"]  # tavily: isteğe bağlı arama servisi
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -35,7 +36,7 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_parser("kur", help="yerel motoru ve modeli indirip kur")
     key = commands.add_parser("anahtar", help="API anahtarlarını yönet")
     key.add_argument("eylem", choices=["ekle", "sil", "liste"])
-    key.add_argument("saglayici_adi", nargs="?", choices=[*_CLOUD, "uyumlu"], metavar="sağlayıcı")
+    key.add_argument("saglayici_adi", nargs="?", choices=_KEYS, metavar="sağlayıcı")
     address = commands.add_parser("adres", help="OpenAI uyumlu başka bir sunucu kullan")
     address.add_argument("url")
     address.add_argument("model_adi", metavar="model")
@@ -99,12 +100,12 @@ def _key_command(options: argparse.Namespace, console: Console) -> int:
     from neurox.providers import keys
 
     if options.eylem == "liste":
-        for provider in [*_CLOUD, "uyumlu"]:
+        for provider in _KEYS:
             console.print(f"{provider:<8} {'var' if keys.has_key(provider) else '-'}", markup=False)
         return 0
     provider = options.saglayici_adi
     if not provider:
-        console.print("Sağlayıcı adını yaz: openai, gemini, claude, grok", style="red")
+        console.print("Sağlayıcı adını yaz: openai, gemini, claude, grok, tavily", style="red")
         return 2
     if options.eylem == "sil":
         console.print("Silindi." if keys.delete_key(provider) else "Kayıtlı anahtar yok.")

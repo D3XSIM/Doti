@@ -15,6 +15,7 @@ from neurox.tools.files import (
     WriteTool,
 )
 from neurox.tools.shell import CommandTool
+from neurox.tools.web import ReadPageTool, WebSearchTool
 
 
 def core_tools() -> list[Tool]:
@@ -29,4 +30,6 @@ def core_tools() -> list[Tool]:
         DeleteTool(),
         CommandTool(),
         OpenTool(),
+        WebSearchTool(),
+        ReadPageTool(),
     ]

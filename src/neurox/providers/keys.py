@@ -10,6 +10,7 @@ _ENV_VARS = {
     "grok": "XAI_API_KEY",
     "gemini": "GEMINI_API_KEY",
     "claude": "ANTHROPIC_API_KEY",
+    "tavily": "TAVILY_API_KEY",  # model değil, isteğe bağlı arama servisi
 }
 _KNOWN = (*_ENV_VARS, "uyumlu")
 
@@ -64,7 +65,7 @@ def has_key(provider: str) -> bool:
 
 
 def configured_providers() -> list[str]:
-    return [provider for provider in _KNOWN if has_key(provider)]
+    return [provider for provider in _KNOWN if provider != "tavily" and has_key(provider)]
 
 
 def mask(key: str) -> str:

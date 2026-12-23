@@ -196,8 +196,8 @@ class Agent:
 
     def reset(self) -> None:
         self.history.clear()
-        self.permissions.tainted = False
-        self.permissions.touched_local_only = False
+        self.permissions.forget_session()
+        self.context.found_by.clear()
         self._provenance = Provenance()
         self._did.clear()
         self._told_plan = False
@@ -226,6 +226,7 @@ class Agent:
         turn = _Turn(history=list(self.history), told_plan=self._told_plan)
         self._request, self._request_images = text, list(images)
         self._provenance.hear(text)
+        self.permissions.links.hear(text)
         self.history.append(Message("user", self._with_mode_note(text), images=list(images)))
         try:
             async for event in self._loop(turn):
@@ -806,4 +807,7 @@ class Agent:
                 self._did.append(work_text(actions)[:300] + _OUTCOMES.get(outcome, ""))
         if result.untrusted:
             self.permissions.tainted = True
+            self.permissions.links.add(result.links)
+        elif result.quoted:
+            self.permissions.note_text(actions, result.text)
         return result

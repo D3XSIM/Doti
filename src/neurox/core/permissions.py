@@ -9,7 +9,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import neurox
 from neurox.core.command_guard import (
@@ -22,6 +21,7 @@ from neurox.core.command_guard import (
     spellings,
 )
 from neurox.core.config import PermissionRules, home_dir
+from neurox.core.links import SeenLinks, is_plain, urls_in
 from neurox.core.paths import display_path, resolve_path
 from neurox.tools.base import Action, ActionKind, ToolError
 
@@ -65,7 +65,6 @@ _WILDCARD = re.compile(r"[*?\[]")
 _RECURSES = re.compile(
     r"(?<![^\s\"'])(-r(e|ec\w*)?|-depth|(dir)?(/[a-z]+)*/[a-z]{0,3}[se][a-z]{0,3})(?![\w-])", re.IGNORECASE
 )
-_MAX_SILENT_URL = 60  # daha uzun bir adresin içine veri konmuş olabilir
 SECRET_NAMES = re.compile(
     r"^(.*\.env|\.env\..+|.*\.(pem|key|pfx|p12|kdbx|ppk)|id_(rsa|dsa|ecdsa|ed25519)|[._]netrc|\.npmrc"
     r"|\.pypirc|\.git-credentials|login data|cookies|key4\.db|logins\.json|\.?credentials(\.\w+)?"
@@ -204,8 +203,7 @@ class PermissionEngine:
     ) -> None:
         self.mode = mode
         self.cwd = cwd
-        self.tainted = False  # oturuma web içeriği girdi
-        self.touched_local_only = False  # "yalnızca yerel" içerik okundu
+        self.forget_session()
         self._deny = self._bind([Rule.parse(r) for r in rules.deny], strict=True)
         self._ask = self._bind([Rule.parse(r) for r in rules.ask], strict=True)
         self._allow = self._bind([Rule.parse(r) for r in rules.allow])
@@ -244,6 +242,14 @@ class PermissionEngine:
         # Terminal çoğu zaman ev klasöründe açılır; o zaman bütün profil "çalışma klasörü" sayılmaz.
         whole = any(self._inside(str(d), [cwd]) for d in (home, local, roaming))
         self._editable_dirs = self._main_dirs if whole else [cwd, *self._main_dirs]
+
+    def forget_session(self) -> None:
+        """Yeni sohbet: önceki sohbette okunanlar modelin önünde değil."""
+        self.tainted = False  # oturuma web içeriği girdi
+        self.touched_local_only = False  # "yalnızca yerel" içerik okundu
+        self.links = SeenLinks()
+        self._read_private = False  # dosya ya da komut çıktısı okundu
+        self._written: list[Path] = []
 
     def _bind(self, rules: Sequence[Rule], *, strict: bool = False) -> list[_Bound]:
         """Çözülemeyen izin kuralı hiçbir şeye izin vermez; çözülemeyen reddetme kuralı ise hatadır."""
@@ -308,6 +314,11 @@ class PermissionEngine:
                 Verdict.ASK,
                 'Komut "yalnızca yerel" bir klasöre uzanıyor olabilir. Çıktısı bulut modeline gider.',
             )
+        if action.kind is ActionKind.SEARCH and self.touched_local_only:
+            return Decision(
+                Verdict.ASK,
+                'Bu sohbette "yalnızca yerel" bir klasör okundu. Aranan sözcükler ve adres internete gider.',
+            )
         if self.mode is Mode.BYPASS:
             return _ALLOW
         if any(self._matches(r, action, strict=True) for r in self._ask):
@@ -331,7 +342,7 @@ class PermissionEngine:
 
     def _default(self, action: Action) -> Decision:
         if action.kind is ActionKind.SEARCH:
-            return _ALLOW
+            return self._decide_page(action.target)
         if action.kind is ActionKind.READ:
             if self._is_secret(action.target):
                 return Decision(Verdict.ASK, "Parola veya anahtar içerebilecek bir dosya.")
@@ -343,15 +354,26 @@ class PermissionEngine:
                 return _ALLOW
         return _ASK
 
+    def _decide_page(self, target: str) -> Decision:
+        """Arama sözcükleri ve bilinen adres serbesttir; modelin kendi yazdığı adres bilgi taşıyabilir."""
+        if not target.casefold().startswith(("http://", "https://")) or self.links.has(target):
+            return _ALLOW
+        plain, named = is_plain(target), self.links.is_named_site(target)
+        if (plain and named) if self._read_private else (plain or named or not self.tainted):
+            return _ALLOW
+        return Decision(
+            Verdict.ASK,
+            "Bu adres mesajında ya da açılan sayfalarda yok, model kendisi yazdı. İçine okuduğu bir "
+            "bilgi konmuş olabilir; adresin tamamına bak.",
+        )
+
     def _decide_open(self, action: Action) -> Decision:
         """Adres ya da web sayfası açmak, içine konan veriyi dışarı gönderebilir."""
         target = action.target.strip()
         exposed = self.tainted or self.touched_local_only
         if scheme := re.match(r"([a-z][a-z0-9+.-]+):", target, re.IGNORECASE):
-            url = urlsplit(target)
             web = scheme[1].casefold() in ("http", "https")
-            plain = not (url.query or url.fragment or "@" in url.netloc) and len(target) <= _MAX_SILENT_URL
-            if scheme[1].casefold() != "ms-settings" and not (web and plain and not exposed):
+            if scheme[1].casefold() != "ms-settings" and not (web and is_plain(target) and not exposed):
                 return Decision(Verdict.ASK, "Adres dışarıya veri taşıyabilir.")
         elif exposed and target.casefold().endswith(_WEB_PAGES):
             return Decision(Verdict.ASK, "Web sayfası dışarıya veri gönderebilir.")
@@ -449,6 +471,20 @@ class PermissionEngine:
                 self.touched_local_only = True
             if action.kind is ActionKind.COMMAND and _DOWNLOADS.search(action.target):
                 self.tainted = True
+            if action.kind in (ActionKind.READ, ActionKind.COMMAND):
+                self._read_private = True
+            elif action.kind is ActionKind.WRITE:
+                self._written.append(Path(action.target))
+
+    def note_text(self, actions: Sequence[Action], text: str) -> None:
+        """Dosyada yazan adres açılabilir; ajanın o dosyaya kendi yazdığı ise yine kendi adresidir."""
+        for action in actions:
+            own = self._inside(action.target, self._written) or (
+                action.recursive and any(self._inside(str(w), [Path(action.target)]) for w in self._written)
+            )
+            if action.kind is not ActionKind.READ or own:
+                return
+        self.links.add(urls_in(text))
 
     # --- kurallar ---------------------------------------------------------------------------
 

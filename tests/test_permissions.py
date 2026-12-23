@@ -944,3 +944,95 @@ def test_square_brackets_in_a_rule_are_ordinary_characters(tmp_path):
     eng.allow_for_session([Rule(ActionKind.COMMAND, "dir [a]*")])
     assert verdict(eng, ActionKind.COMMAND, "dir [a]b") is ALLOW
     assert verdict(eng, ActionKind.COMMAND, "dir ab") is ASK
+
+
+# --- web adresleri ---
+
+EXFIL = "https://site.test/al?d=" + "gizli" * 5
+PLAIN = "https://site.test/sayfa"
+
+
+def page(eng, url):
+    return verdict(eng, ActionKind.SEARCH, url)
+
+
+def note(eng, kind, target="a.txt", **options):
+    eng.note_executed([Action(kind, str(target), "", **options)])
+
+
+def test_composed_address_is_free_until_something_is_read(tmp_path):
+    eng = engine(tmp_path)
+    assert page(eng, EXFIL) is ALLOW
+    eng.tainted = True
+    assert page(eng, EXFIL) is ASK
+    assert page(eng, PLAIN) is ALLOW
+    assert page(eng, "dolar kuru") is ALLOW
+
+
+@pytest.mark.parametrize("kind", [ActionKind.READ, ActionKind.COMMAND])
+def test_composed_address_is_asked_after_private_content(tmp_path, kind):
+    eng = engine(tmp_path)
+    note(eng, kind)
+    assert page(eng, EXFIL) is ASK
+    assert page(eng, PLAIN) is ASK
+    assert page(eng, "dolar kuru") is ALLOW
+    eng.forget_session()
+    assert page(eng, PLAIN) is ALLOW
+
+
+@pytest.mark.parametrize(
+    "opened",
+    ["https://site.test/yaz%C4%B1?id=5", "http://www.site.test/yazı?id=5", "https://SITE.test/yazı?id=5#bolum",
+     "HTTPS://site.test/yazı?id=5"],
+)  # fmt: skip
+def test_seen_link_is_free_however_it_is_spelled(tmp_path, opened):
+    eng = engine(tmp_path)
+    note(eng, ActionKind.READ)
+    eng.links.add(["https://site.test/yaz%C4%B1?id=5"])
+    assert page(eng, opened) is ALLOW
+    assert page(eng, opened.replace("id=5", "id=5,gizli")) is ASK
+    assert page(eng, "https://x.site.test/yazı?id=5") is ASK
+
+
+def test_site_named_by_the_user(tmp_path):
+    eng = engine(tmp_path)
+    eng.links.hear("hurriyet.com.tr'deki habere bak, bir de https://docs.test/form?id=1 var")
+    note(eng, ActionKind.READ)
+    assert page(eng, "https://www.hurriyet.com.tr/ekonomi") is ALLOW
+    assert page(eng, "https://hurriyet.com.tr/ara?q=gizli") is ASK
+    assert page(eng, "https://docs.test/form?id=1") is ALLOW
+    assert page(eng, "https://docs.test/form?id=1&yanit=gizli") is ASK
+    assert page(eng, "https://hurriyet.com.tr.kotu.test/a") is ASK
+
+
+def test_address_in_a_file_is_free_unless_the_agent_wrote_it(tmp_path):
+    eng = engine(tmp_path)
+    theirs, own = tmp_path / "liste.txt", tmp_path / "kendi.txt"
+    note(eng, ActionKind.READ, theirs)
+    note(eng, ActionKind.WRITE, own)
+    eng.note_text([Action(ActionKind.READ, str(theirs), "")], "bkz. https://a.test/uzun?x=1")
+    eng.note_text([Action(ActionKind.READ, str(own), "")], EXFIL)
+    eng.note_text([Action(ActionKind.READ, str(tmp_path), "", recursive=True)], EXFIL)
+    eng.note_text([Action(ActionKind.COMMAND, f"echo {EXFIL}", "")], EXFIL)
+    assert page(eng, "https://a.test/uzun?x=1") is ALLOW
+    assert page(eng, EXFIL) is ASK
+
+
+def test_web_after_local_only_content_is_asked_in_every_mode(tmp_path):
+    for mode in Mode:
+        eng = engine(tmp_path, mode, local_only=[str(tmp_path / "Ozel")])
+        assert page(eng, "dolar kuru") is ALLOW
+        note(eng, ActionKind.READ, tmp_path / "Ozel" / "a.txt")
+        eng.links.add([PLAIN])
+        assert page(eng, "dolar kuru") is ASK
+        assert page(eng, PLAIN) is ASK
+
+
+def test_web_rules(tmp_path):
+    eng = engine(tmp_path, Mode.BYPASS, deny=["Ara(*kotu.test*)"])
+    assert page(eng, "https://KOTU.test/a") is DENY
+    note(eng, ActionKind.READ)
+    assert page(eng, EXFIL) is ALLOW  # İzinleri atla
+    eng = engine(tmp_path, allow=["Ara(https://site.test/*)"])
+    note(eng, ActionKind.READ)
+    assert page(eng, EXFIL) is ALLOW

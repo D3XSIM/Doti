@@ -58,6 +58,7 @@ class ToolContext:
     # Sorulmadan okunabilir mi? Ajan bunu izin motoruna bağlar.
     may_read: Callable[[Path], bool] = lambda _path: True
     removed: set[Path] = field(default_factory=set)  # bu oturumda silinen ve taşınan öğelerin eski yolları
+    found_by: dict[str, str] = field(default_factory=dict)  # aramada çıkan adres → aranan sözcükler
 
 
 @dataclass(slots=True)
@@ -66,6 +67,7 @@ class ToolResult:
     is_error: bool = False
     images: list[Image] = field(default_factory=list)
     untrusted: bool = False  # web gibi dış kaynaktan gelen içerik
+    links: list[str] = field(default_factory=list)  # web içeriğindeki adresler; model uydurmadı
     quoted: bool = False  # metin, dosya ya da komut çıktısı gibi başkasının yazdığı içerik taşıyor
 
 

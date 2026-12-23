@@ -6,16 +6,19 @@ import asyncio
 import codecs
 import contextlib
 import io
+import json
 import math
 import re
 import threading
 import time
 import warnings
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
-from urllib.parse import urljoin
+from functools import lru_cache
+from urllib.parse import quote, urljoin
 
+from lxml import etree
 from lxml import html as lxml_html
 
 from neurox.core.paths import fold
@@ -25,19 +28,22 @@ MAX_PDF_PAGES = 300
 MAX_PDF_SECONDS = 20.0
 _DEADLINE = 40.0
 _THIN = 600  # ayıklanan metin bundan kısaysa sayfanın bütün yazısına da bakılır
+_MAX_ELEMENTS = 50_000  # trafilatura'nın süresi öğe sayısının karesiyle artıyor
 _BLOCK_CHARS = 700
 _STEM = 5  # "fiyatları" ile "fiyatı" aynı köke insin
 
 _META_CHARSET = re.compile(rb"""<meta[^>]+charset\s*=\s*["']?\s*([\w.:-]+)""", re.IGNORECASE)
 _HEADER_CHARSET = re.compile(r"""charset\s*=\s*["']?([\w.:-]+)""", re.IGNORECASE)
-_NOISE = (
-    "script style noscript template svg canvas iframe form button select nav footer header aside "  # noqa: SIM905
+# form sayılmaz: ASP.NET ile yapılmış kurum sitelerinde bütün sayfa tek bir formun içindedir.
+_NOISE = frozenset(
+    "head script style noscript template svg canvas iframe button select textarea nav footer aside "  # noqa: SIM905
     "dialog".split()
 )
-_BLOCKS = (
-    "p div li ul ol dl dt dd h1 h2 h3 h4 h5 h6 br hr tr table section article main blockquote pre "  # noqa: SIM905
+_BLOCKS = frozenset(
+    "p div li ul ol dl dt dd br hr tr table section article main blockquote pre header form "  # noqa: SIM905
     "figcaption caption address details summary".split()
 )
+_HEADINGS = frozenset(("h1", "h2", "h3", "h4", "h5", "h6"))
 FILLER_WORDS = frozenset(  # aramada ayırt edici olmayan sözcükler
     """bir ile icin gibi daha cok hangi nedir nasil neden niye kac kactir kadar nerede neresi kimdir zaman
     olan olarak veya ama mi mu the and for with from that this what which who when where how are was does
@@ -45,17 +51,12 @@ FILLER_WORDS = frozenset(  # aramada ayırt edici olmayan sözcükler
 )  # fmt: skip
 
 
-# trafilatura yazıdaki herhangi bir tarihi de seçebiliyor; yalnızca sayfanın bildirdiğine güvenilir.
-_DATES = [
-    re.compile(
-        rf"""(?:"{name}"\s*:\s*"|(?:{meta}|{name})["'][^>]{{0,200}}?(?:content|datetime)=["'])(\d{{4}}-\d\d-\d\d)"""
-    )
-    for name, meta in (
-        ("dateModified", "article:modified_time|og:updated_time"),
-        ("datePublished", "article:published_time"),
-    )
-]
-_PRICE = re.compile(r"\d\s*(?:tl|try|₺|usd|eur|\$|€|£)(?!\w)|[$€£₺]\s*\d", re.IGNORECASE)
+_ABOUT_PAGE = re.compile(r"Article|Posting|Page|Report")  # JSON-LD'de sayfanın kendisini anlatan türler
+_PRICE = re.compile(
+    r"\d\s*(?:(?:tl|try|₺|usd|eur|\$|€|£)(?!\w)|(?:bin |milyon )?(?:türk )?(?:lira|euro|avro|dolar|sterlin))"
+    r"|[$€£₺]\s*\d",
+    re.IGNORECASE,
+)
 _ASKS_PRICE = re.compile(r"\b(?:fiyat|ucret|kac (?:para|tl|lira)|ne kadar|kuru?\b|price|cost)")
 _A_PRICE = "₺"  # aranan sözcükler arasında "herhangi bir fiyat"
 
@@ -67,7 +68,7 @@ class Page:
     title: str = ""
     date: str = ""
     links: list[tuple[str, str]] = field(default_factory=list)  # (yazısı, tam adresi)
-    cut: bool = False  # çok büyük olduğu için sonu indirilmedi
+    note: str = ""  # belgenin bir bölümü okunamadıysa hangisi
 
 
 async def in_time[**P, T](func: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
@@ -125,16 +126,16 @@ def decode(data: bytes, content_type: str = "") -> str:
 def read_html(source: str, url: str) -> Page:
     source = re.sub(r"^\s*<\?xml[^>]*\?>", "", source).replace("\0", "")
     try:
-        tree = lxml_html.document_fromstring(source, parser=lxml_html.HTMLParser(encoding=None))
-    except (ValueError, lxml_html.etree.ParserError):
+        parser = lxml_html.HTMLParser(encoding=None, remove_comments=True, remove_pis=True)
+        tree = lxml_html.document_fromstring(source, parser=parser)
+    except (ValueError, etree.ParserError):
         return Page("")
     title = _first(tree, "//title//text()") or _first(tree, "//meta[@property='og:title']/@content")
-    links = _links(tree, url)
-    date = next((m[1] for m in (pattern.search(source) for pattern in _DATES) if m), "")
-    text, everything = _article(source, url), _all_text(tree)
+    everything = _all_text(tree)
+    text = _article(source, url) if sum(1 for _ in tree.iter()) < _MAX_ELEMENTS else ""
     if len(text) < _THIN and len(everything) > 2 * len(text):  # ana sayfa, liste
         text = everything
-    return Page(text, everything, title, date, links)
+    return Page(text, max(everything, text, key=len), title, _date(tree), _links(tree, url))
 
 
 def _article(source: str, url: str) -> str:
@@ -152,16 +153,62 @@ def _article(source: str, url: str) -> str:
 
 
 def _all_text(tree: lxml_html.HtmlElement) -> str:
-    """Gezinme ve form dışındaki bütün yazı. ``tree`` değişir."""
-    for node in tree.xpath("|".join(f"//{tag}" for tag in _NOISE) + "|//*[@aria-hidden='true']"):
-        if node.getparent() is not None:
-            node.drop_tree()
-    for node in tree.iter(*_BLOCKS):
-        node.tail = "\n" + (node.tail or "")
-        node.text = "\n" + (node.text or "")
-    for node in tree.iter("td", "th"):
-        node.tail = " " + (node.tail or "")
-    return _tidy(tree.text_content())
+    """Gezinme ve düğmeler dışındaki bütün yazı; ``h1``-``h6`` başlıkları ``#`` ile başlar."""
+    parts: list[str] = []
+    heading, articles = -1, 0
+    walker = etree.iterwalk(tree, events=("start", "end"))
+    for event, node in walker:
+        tag = node.tag
+        if event == "start":
+            # Sitenin üst bölümü gezinmedir, yazının üst bölümünde ise özeti olabilir.
+            if tag in _NOISE or (tag == "header" and not articles) or node.get("aria-hidden") == "true":
+                walker.skip_subtree()
+                continue
+            articles += tag in ("article", "main")
+            if tag in _HEADINGS and heading < 0:
+                heading = len(parts)
+            parts.append(("\n" if tag in _BLOCKS else "") + (node.text or ""))
+            continue
+        articles -= tag in ("article", "main")
+        if tag in _HEADINGS and heading >= 0:
+            title = " ".join("".join(parts[heading:]).split())
+            parts[heading:] = [f"\n# {title}\n"] if title else []
+            heading = -1
+        parts.append("\n" if tag in _BLOCKS else " " if tag in ("td", "th") else "")
+        parts.append(node.tail or "")
+    return _tidy("".join(parts))
+
+
+def _date(tree: lxml_html.HtmlElement) -> str:
+    """Yalnızca sayfanın kendisi için bildirdiği tarih. Yazıda ya da ilgili haberlerde geçen alınmaz."""
+    modified, published = (
+        " or ".join(f"@property='{name}' or @name='{name}'" for name in names)
+        for names in (("article:modified_time", "og:updated_time"), ("article:published_time",))
+    )
+    found = [
+        _first(tree, f"//meta[{modified}]/@content"),
+        *map(_json_date, tree.xpath("//script[@type='application/ld+json']/text()")),
+        _first(tree, f"//meta[{published}]/@content"),
+        _first(tree, "//*[@itemprop='datePublished']/@*[name()='content' or name()='datetime']"),
+    ]
+    return next((date[:10] for date in found if re.match(r"\d{4}-\d\d-\d\d", date)), "")
+
+
+def _json_date(source: str) -> str:
+    try:
+        nodes = [json.loads(source, strict=False)]
+    except (ValueError, RecursionError):
+        return ""
+    for node in nodes:  # döngü sırasında uzar
+        if isinstance(node, list):
+            nodes += node
+        elif isinstance(node, dict):
+            if _ABOUT_PAGE.search(str(node.get("@type", "Page"))):
+                for name in ("dateModified", "datePublished"):
+                    if isinstance(date := node.get(name), str) and date:
+                        return date
+            nodes.append(node.get("@graph"))
+    return ""
 
 
 def _links(tree: lxml_html.HtmlElement, url: str) -> list[tuple[str, str]]:
@@ -172,6 +219,7 @@ def _links(tree: lxml_html.HtmlElement, url: str) -> list[tuple[str, str]]:
             address = urljoin(base, node.get("href").strip())
         except ValueError:  # "http://[bozuk"
             continue
+        address = re.sub(r"\s", lambda space: quote(space[0]), address)  # "2026 fiyat listesi.pdf"
         if address.startswith(("http://", "https://")):
             text = " ".join(node.text_content().split())
             if len(text) > len(found.get(address, "")) or address not in found:
@@ -216,24 +264,54 @@ def read_pdf(data: bytes) -> Page:
         raise ToolError(
             "PDF'te yazı yok, taranmış görüntü olabilir. uygulama_ac ile kullanıcıya gösterebilirsin."
         )
-    if read < total:
-        parts.append(f"… (PDF {total} sayfa, ilk {read} sayfası okundu)")
-    return Page("\n\n".join(parts), title=title)
+    note = f"PDF {total} sayfa, yalnızca ilk {read} sayfası okundu" if read < total else ""
+    return Page("\n\n".join(parts), title=title, note=note)
 
 
 # --- aranan yerler --------------------------------------------------------------------------
 
 
 def search_terms(query: str) -> list[str]:
+    """Aramada ayırt edici sözcükler, ekleri farklı olanlar bir kez."""
     words = re.findall(r"\w+", fold(query))
-    kept = [w for w in words if (len(w) > 2 or w.isdigit()) and w not in FILLER_WORDS]
-    return list(dict.fromkeys(w if w.isdigit() else w[:_STEM] for w in kept or words))
+    kept = [w for w in words if (len(w) > 2 or re.search(r"\d", w)) and w not in FILLER_WORDS]
+    return list({w if w.isdigit() else w[:_STEM]: w for w in reversed(kept or words)}.values())[::-1]
 
 
-def mentions(text: str, terms: Sequence[str]) -> set[str]:
+def mentions(text: str, terms: Sequence[str], stem: int = _STEM) -> set[str]:
     words = set(re.findall(r"\w+", fold(text)))
-    found = {t for t in terms if t in words or (not t.isdigit() and any(w.startswith(t) for w in words))}
-    return found | {_A_PRICE} if _A_PRICE in terms and _PRICE.search(text) else found
+    for word in [w for w in words if _MIXED.search(w)]:  # "RTX5070" ile "RTX 5070"
+        words.update(_RUNS.findall(word))
+    softened = {_soft(word) for word in words}
+
+    def found(term: str) -> bool:
+        if term in words:
+            return True
+        if re.search(r"\d", term):
+            return bool(_MIXED.search(term)) and words.issuperset(_RUNS.findall(term))
+        start, roots = _shape(term, stem)
+        return not roots.isdisjoint(softened) or any(word.startswith(start) for word in softened)
+
+    return {t for t in terms if (_PRICE.search(text) if t == _A_PRICE else found(t))}
+
+
+_MIXED = re.compile(r"\d[^\W\d_]|[^\W\d_]\d")
+_RUNS = re.compile(r"\d+|[^\W\d_]+")
+_SOFT = str.maketrans("gbd", "kpt")
+
+
+def _soft(word: str) -> str:
+    """Yumuşayan ünsüzler: köpek/köpeğim, kitap/kitabı, kanat/kanadı."""
+    return word[:2] + word[2:].translate(_SOFT)
+
+
+@lru_cache(maxsize=256)
+def _shape(term: str, stem: int) -> tuple[str, frozenset[str]]:
+    """Aranan sözcüğün başı ve yalın hâli olabilecek kısaltmaları: "başım" için "baş"."""
+    word = _soft(term)
+    ends = range(max(3, len(word) - 5), len(word))
+    roots = {word[:end] for end in ends if end > 3 or len(word) <= 6}
+    return word[:stem], frozenset(roots - FILLER_WORDS)
 
 
 def passages(text: str, query: str, room: int) -> str:
@@ -245,10 +323,11 @@ def passages(text: str, query: str, room: int) -> str:
     # Her yerde geçen sözcük (sayfanın konusu) az, seyrek geçen (asıl soru) çok sayılır.
     worth = {t: math.log(1 + len(blocks) / n) for t, n in spread.items()}
     ranked = sorted(range(len(blocks)), key=lambda i: (-sum(worth[t] for t in found[i]), i))
-    chosen: list[int] = []
-    for index in ranked:
-        if found[index] and (not chosen or room >= len(blocks[index])):
-            chosen.append(index)
+    best = [index for index in ranked if found[index]]
+    chosen: set[int] = set()
+    for index in [*best, *(index + 1 for index in best)]:  # yer kalırsa bulunan yerlerin devamı da
+        if index < len(blocks) and index not in chosen and len(blocks[index]) <= room:
+            chosen.add(index)
             room -= len(blocks[index])
     lines = []
     for before, index in zip([-1, *sorted(chosen)], sorted(chosen), strict=False):
@@ -257,12 +336,26 @@ def passages(text: str, query: str, room: int) -> str:
 
 
 def _split(text: str) -> list[str]:
-    """Satırları bölmeden yaklaşık eşit parçalar. Başlık, altındaki yazıyla kalır."""
-    blocks, block = [], ""
-    for line in text.split("\n"):
+    """Yaklaşık eşit parçalar. Başlık, altındaki yazıyla kalır."""
+    blocks, block, headed = [], "", False  # headed: parçanın son satırı başlık
+    for line in _short_lines(text):
         heading = line.startswith("#")
-        if block.strip() and (len(block) + len(line) > _BLOCK_CHARS or (heading and len(block) > 200)):
+        size = len(block) + len(line)
+        full = size > _BLOCK_CHARS or (heading and len(block) > 200)
+        if block.strip() and ((full and not headed) or size > 2 * _BLOCK_CHARS):
             blocks.append(block.strip("\n"))
             block = ""
         block += line + "\n"
+        headed = heading or (headed and not line.strip())
     return [*blocks, block.strip("\n")] if block.strip() else blocks
+
+
+def _short_lines(text: str) -> Iterator[str]:
+    for line in text.split("\n"):
+        start = 0
+        while len(line) - start > _BLOCK_CHARS:  # tek satırlık JSON gibi
+            most = start + _BLOCK_CHARS
+            end = line.rfind(" ", start + _BLOCK_CHARS // 2, most) + 1 or most
+            yield line[start:end]
+            start = end
+        yield line[start:]

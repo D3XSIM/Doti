@@ -43,6 +43,16 @@ def test_address_is_kept_when_the_old_key_cannot_be_removed(monkeypatch, store):
     assert Settings.load().compat_base_url == "https://a.example/v1"
 
 
+def test_search_key_is_managed_like_the_others(monkeypatch, store, capsys):
+    monkeypatch.setattr(keys, "set_key", store.__setitem__)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr("getpass.getpass", lambda *_: "tvly-gizli")
+    assert run(monkeypatch, "anahtar", "ekle", "tavily") == 0
+    assert store["tavily"] == "tvly-gizli"
+    assert run(monkeypatch, "anahtar", "sil", "tavily") == 0
+    assert "tavily" not in store and "tvly-gizli" not in capsys.readouterr().out
+
+
 def test_server_of_ignores_path_and_login():
     assert server_of("https://kim:parola@A.example:8443/v1") == "https://a.example:8443"
     assert server_of("127.0.0.1:1234/v1") == "http://127.0.0.1:1234"

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import socket
+import zlib
 from collections.abc import Iterable
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -28,6 +29,7 @@ _HEADERS = {
     "User-Agent": "Mozilla/5.0 (compatible; LocalAssistant/1.0)",
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "tr-TR,tr;q=0.9,en;q=0.7",
+    "Accept-Encoding": "gzip, deflate",
 }
 _TEXT_TYPES = ("text/", "json", "xml", "yaml", "javascript")
 
@@ -63,9 +65,7 @@ class _PublicOnly(httpcore.AnyIOBackend):
         # IPv4 önce: IPv6'sı bozuk ağda her sayfa zaman aşımını beklerdi.
         addresses = sorted({str(info[4][0]) for info in found}, key=lambda a: (":" in a, a))
         if not addresses or not all(map(is_public, addresses)):
-            raise PrivateAddressError(
-                f"{host} bu bilgisayarda ya da yerel ağda; web araçları yalnızca internetteki sayfaları açar."
-            )
+            raise PrivateAddressError
         for address in addresses[:-1]:
             try:
                 return await super().connect_tcp(address, port, timeout, local_address, socket_options)
@@ -103,10 +103,15 @@ class Download:
 
 
 async def download(url: str) -> Download:
+    """Hata metinlerinde yalnızca istenen sitenin adı geçer; sunucunun yazdığı hiçbir şey modele gitmez."""
     host = urlsplit(url).hostname or url
     try:
         async with asyncio.timeout(_TOTAL_SECONDS), open_client() as client:
-            return await _get(client, url)
+            return await _get(client, url, host)
+    except PrivateAddressError:
+        raise PrivateAddressError(
+            f"{host} bu bilgisayarda ya da yerel ağda; web araçları yalnızca internetteki sayfaları açar."
+        ) from None
     except (TimeoutError, httpx.TimeoutException):
         raise ToolError(f"{host} zamanında yanıt vermedi. Başka bir kaynak dene.") from None
     except httpx.TooManyRedirects:
@@ -118,26 +123,63 @@ async def download(url: str) -> Download:
         raise ToolError(f"{host} okunamadı ({type(error).__name__}). Başka bir kaynak dene.") from None
 
 
-async def _get(client: httpx.AsyncClient, url: str) -> Download:
-    async with client.stream("GET", url) as response:
-        address = str(response.url)
-        if not response.is_success or response.status_code == 202:  # 202: "robot musun" sayfası
-            raise ToolError(_refusal(response.status_code, response.url.host))
-        content_type = response.headers.get("content-type", "").lower()
-        limit = MAX_PDF_BYTES if "pdf" in content_type or _looks_like_pdf(address) else MAX_PAGE_BYTES
-        data = bytearray()
-        async for chunk in response.aiter_bytes():
-            data += chunk
-            if len(data) > limit:
-                break
+async def _get(client: httpx.AsyncClient, url: str, host: str) -> Download:
+    request = client.build_request("GET", url)
+    for _ in range(_MAX_REDIRECTS + 1):
+        response = await client.send(request, stream=True, follow_redirects=False)
+        try:
+            if not response.next_request:
+                return await _receive(response, host)
+            request = response.next_request  # yönlendiren cevabın gövdesi indirilmez, sınırsız olabilir
+        finally:
+            await response.aclose()
+    raise httpx.TooManyRedirects("çok fazla yönlendirme", request=request)
+
+
+async def _receive(response: httpx.Response, host: str) -> Download:
+    if not response.is_success or response.status_code == 202:  # 202: "robot musun" sayfası
+        raise ToolError(_refusal(response.status_code, host))
+    address = str(response.url)
+    content_type = response.headers.get("content-type", "").lower()
+    limit = MAX_PDF_BYTES if "pdf" in content_type or _looks_like_pdf(address) else MAX_PAGE_BYTES
+    data = await _unpacked(response, limit + 1)
     cut = len(data) > limit
-    kind = _kind(bytes(data[:1024]), content_type)
+    kind = _kind(data[:1024], content_type)
     if not kind:
-        what = content_type.partition(";")[0] or "türü bilinmeyen dosya"
-        raise ToolError(f"Bu adres bir sayfa değil ({what}), okunamaz: {address}")
+        raise ToolError(f"{host}: bu adres bir sayfa değil ({_file_type(content_type)}), okunamaz.")
     if kind == "pdf" and cut:
-        raise ToolError(f"PDF çok büyük (sınır {MAX_PDF_BYTES // 1024**2} MB): {address}")
-    return Download(address, kind, bytes(data[:limit]), content_type, cut)
+        raise ToolError(f"{host}: PDF çok büyük (sınır {MAX_PDF_BYTES // 1024**2} MB).")
+    return Download(address, kind, data[:limit], content_type, cut)
+
+
+async def _unpacked(response: httpx.Response, limit: int) -> bytes:
+    """Gövdenin en çok ``limit`` baytı.
+
+    httpx'in kendi açıcısı kullanılmaz: birkaç yüz baytlık sıkıştırılmış cevap yüzlerce MB'a açılabiliyor.
+    """
+    packing = response.headers.get("content-encoding", "").strip().lower()
+    if packing not in ("", "identity", "gzip", "x-gzip", "deflate"):
+        raise httpx.DecodingError("bilinmeyen sıkıştırma")
+    unpacker = None
+    data = bytearray()
+    async for chunk in response.stream:  # type: ignore[union-attr]
+        if packing in ("", "identity"):
+            data += chunk[: limit - len(data)]
+        else:
+            unpacker = unpacker or _unpacker(chunk)
+            try:
+                data += unpacker.decompress(chunk, limit - len(data))
+            except zlib.error as error:
+                raise httpx.DecodingError(str(error)) from None
+        if len(data) >= limit:
+            break
+    return bytes(data)
+
+
+def _unpacker(start: bytes):
+    """ "deflate" diyen sunucuların bir kısmı zlib başlığını yazmaz."""
+    has_header = start[:1] in (b"\x1f", b"\x78")
+    return zlib.decompressobj(wbits=47 if has_header else -15)
 
 
 def _looks_like_pdf(url: str) -> bool:
@@ -153,6 +195,11 @@ def _kind(start: bytes, content_type: str) -> str:
     if any(name in content_type for name in _TEXT_TYPES) or (not content_type and b"\0" not in start):
         return "metin"
     return ""
+
+
+def _file_type(content_type: str) -> str:
+    names = {"image/": "resim", "video/": "video", "audio/": "ses", "zip": "arşiv", "compressed": "arşiv"}
+    return next((name for part, name in names.items() if part in content_type), "başka tür bir dosya")
 
 
 def _refusal(status: int, host: str) -> str:

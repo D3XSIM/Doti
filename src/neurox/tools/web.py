@@ -6,7 +6,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from pydantic import BaseModel, Field
 
@@ -61,8 +61,8 @@ class WebSearchTool(Tool[SearchArgs]):
             lines += [f"{number}. {_clip(hit.title, 120)}", f"   {hit.url}", f"   {_clip(hit.snippet)}"]
         if all(hit.url in ctx.found_by for hit in hits):  # küçük model benzer aramaları yineleyip duruyor
             lines.append(
-                "Yeni sonuç yok, hepsi önceki aramada da çıktı. Aramayı yineleme: uygun olanı sayfa_oku ile "
-                "aç; açtıysan ve bilgi yoksa kullanıcıya bulamadığını söyle."
+                "Yeni sonuç yok, hepsi önceki aramalarda da çıktı. Aramayı yineleme: uygun olanı "
+                "sayfa_oku ile aç; açtıysan ve bilgi yoksa kullanıcıya bulamadığını söyle."
             )
         else:
             lines.append("Bunlar kısa özettir. Ayrıntı ya da kesin bilgi için uygun sonucu sayfa_oku ile aç.")
@@ -72,7 +72,7 @@ class WebSearchTool(Tool[SearchArgs]):
         return ToolResult(
             "\n".join(lines),
             untrusted=True,
-            links=[link for hit in hits for link in (hit.url, *urls_in(hit.snippet))],
+            links=[link for hit in hits for link in (hit.url, *urls_in(_clip(hit.snippet)))],
         )
 
 
@@ -101,9 +101,11 @@ class ReadPageTool(Tool[PageArgs]):
         address = web_address(args.adres)
         final, page = await self._page(address)
         wanted = " ".join(args.aranan.split()) or ctx.found_by.get(address, "")
-        text = _show(page, final, wanted, args.bolum)
-        links = [final, *(address for _, address in page.links), *urls_in(page.everything or page.text)]
-        return ToolResult(text, untrusted=True, links=links)
+        # Büyük sayfada saniyeler sürebilir, arayüz donmasın.
+        text, links = await _extract.in_time(_show, page, final, wanted, args.bolum)
+        if final not in ctx.uncited:
+            ctx.uncited.append(final)
+        return ToolResult(text, untrusted=True, links=[final, *links])
 
     async def _page(self, address: str) -> tuple[str, _extract.Page]:
         """Aynı sayfanın öteki bölümü istenince yeniden indirilmez."""
@@ -115,7 +117,7 @@ class ReadPageTool(Tool[PageArgs]):
         page = await _extract.in_time(_read, found)
         if not page.text:
             raise ToolError(
-                f"Sayfada okunabilir yazı yok: {found.url}. İçeriğini JavaScript ile yüklüyor olabilir. "
+                f"Sayfada okunabilir yazı yok: {address}. İçeriğini JavaScript ile yüklüyor olabilir. "
                 "Başka bir kaynak dene."
             )
         while len(self._pages) >= _KEEP_PAGES:
@@ -128,6 +130,8 @@ def web_address(text: str) -> str:
     address = text.strip().strip("<>\"'")
     if "://" not in address and re.match(r"[\w-]+(\.[\w-]+)+(:\d+)?(/|\?|$)", address):
         address = f"https://{address}"
+    if re.match(r"https?://[^\s/]+/", address, re.IGNORECASE):
+        address = re.sub(r"\s", lambda space: quote(space[0]), address)
     try:
         parts = urlsplit(address)
         host = parts.hostname
@@ -148,21 +152,25 @@ def _read(found: _download.Download) -> _extract.Page:
         return _extract.read_pdf(found.data)
     text = _extract.decode(found.data, found.content_type)
     page = _extract.read_html(text, found.url) if found.kind == "html" else _extract.Page(text.strip())
-    return replace(page, cut=found.cut)
+    return replace(page, note="Sayfa çok büyük, yalnızca baş kısmı okunabildi") if found.cut else page
 
 
 def _title(page: _extract.Page, address: str) -> str:
     return _clip(page.title or urlsplit(address).path.rpartition("/")[2] or "Başlıksız sayfa", 150)
 
 
-def _show(page: _extract.Page, address: str, wanted: str, section: int) -> str:
-    """``section`` 0 ise kısa sayfanın tamamı, uzun sayfanın aranan yerleri; bulunamazsa başı."""
+def _show(page: _extract.Page, address: str, wanted: str, section: int) -> tuple[str, list[str]]:
+    """Modele gidecek yazı ve içindeki adresler.
+
+    ``section`` 0 ise kısa sayfanın tamamı, uzun sayfanın aranan yerleri; bulunamazsa başı. Modele
+    gösterilmeyen adres görülmüş sayılmaz: sayfa, olabilecek her parolayı gizli bağlantı olarak sıralayabilir.
+    """
     host = urlsplit(address).hostname or address
     head = [f"{_title(page, address)} ({host})", f"Adres: {address}"]
     if page.date:
         head.append(f"Tarih: {page.date}")
-    if page.cut:
-        head.append("Sayfa çok büyük, yalnızca baş kısmı okunabildi.")
+    if page.note:
+        head.append(f"{page.note}.")
     everything = page.everything or page.text
     sections = _sections(page.text)
     if section > len(sections):
@@ -182,10 +190,12 @@ def _show(page: _extract.Page, address: str, wanted: str, section: int) -> str:
         )
     else:
         body = sections[0]
-        head.append(f"«{wanted}» bu sayfada geçmiyor. Yazının başı (bölüm 1/{len(sections)}):")
+        head.append(f"«{wanted}» okunan yazıda bulunamadı. Yazının başı (bölüm 1/{len(sections)}):")
+    seen = urls_in(body)
     if links := _useful_links(page, wanted):
-        body += "\n\nSayfadaki bağlantılar:\n" + "\n".join(links)
-    return "\n".join(head) + "\n\n" + body
+        rows = (f"- {_clip(text, 120)}: {link}" for text, link in links)
+        body += "\n\nSayfadaki bağlantılar:\n" + "\n".join(rows)
+    return "\n".join(head) + "\n\n" + body, [*seen, *(link for _, link in links)]
 
 
 def _sections(text: str) -> list[str]:
@@ -198,20 +208,15 @@ def _sections(text: str) -> list[str]:
     return [*sections, text] if text or not sections else sections
 
 
-def _useful_links(page: _extract.Page, wanted: str) -> list[str]:
+def _useful_links(page: _extract.Page, wanted: str) -> list[tuple[str, str]]:
     """Aranan sözcüklerin geçtiği bağlantılar; yazısı az olan ana sayfada başlık gibi duranların hepsi."""
     terms = _extract.search_terms(wanted) if wanted else []
-    listing = len(page.text) < 40 * len(page.links)
-    chosen = [
-        (len(_extract.mentions(text, terms)), text, address)
-        for text, address in page.links
-        if len(text) >= _MIN_LINK_TEXT
-    ]
-    if close := [c for c in chosen if c[0] * 2 > len(terms) > 0]:
-        chosen = sorted(close, key=lambda c: -c[0])[:10]
-    elif not listing:
+    close = [(len(_extract.mentions(text, terms)), text, link) for text, link in page.links if terms]
+    if close := [c for c in close if c[0] * 2 > len(terms)]:
+        return [(text, link) for _, text, link in sorted(close, key=lambda c: -c[0])[:10]]
+    if len(page.text) >= 40 * len(page.links):
         return []
-    return [f"- {_clip(text, 120)}: {address}" for _, text, address in chosen[:_MAX_LINKS]]
+    return [(text, link) for text, link in page.links if len(text) >= _MIN_LINK_TEXT][:_MAX_LINKS]
 
 
 def _clip(text: str, limit: int = _SNIPPET_CHARS) -> str:

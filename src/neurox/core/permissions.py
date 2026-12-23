@@ -21,7 +21,7 @@ from neurox.core.command_guard import (
     spellings,
 )
 from neurox.core.config import PermissionRules, home_dir
-from neurox.core.links import SeenLinks, is_plain, urls_in
+from neurox.core.links import SeenLinks, is_plain
 from neurox.core.paths import display_path, resolve_path
 from neurox.tools.base import Action, ActionKind, ToolError
 
@@ -56,10 +56,16 @@ class Decision:
 
 _ALLOW = Decision(Verdict.ALLOW)
 _ASK = Decision(Verdict.ASK)
+_COMPOSED = Decision(
+    Verdict.ASK,
+    "Bu adres mesajında ya da açılan sayfalarda görülmedi, model kendisi yazmış olabilir. İçine okuduğu bir "
+    "bilgi konmuş olabilir; adresin tamamına bak.",
+)
 _FILE_KINDS = {ActionKind.READ, ActionKind.WRITE, ActionKind.DELETE}
 _RULE = re.compile(r"^\s*(\w+)\s*(?:\[(.+?)\])?\s*\((.*)\)\s*$", re.DOTALL)
 _WEB_PAGES = (".html", ".htm", ".xhtml", ".mht", ".mhtml", ".svg", ".url")
 _DOWNLOADS = re.compile(r"https?://|\b(curl|wget|iwr|irm|invoke-(webrequest|restmethod))\b", re.IGNORECASE)
+_WEB = re.compile(r"\s*https?://", re.IGNORECASE)
 _WILDCARD = re.compile(r"[*?\[]")
 # Windows programları seçenekleri bitişik de alır: findstr /si, dir/b/s
 _RECURSES = re.compile(
@@ -178,6 +184,14 @@ def _command_denied_by(rule: Rule, command: str) -> bool:
     if "*" not in pattern:
         pattern += "*"
     return any(_fits(text, pattern) for text in spellings(command))
+
+
+def _goes_online(action: Action) -> bool:
+    if action.kind is ActionKind.APP:
+        return bool(_WEB.match(action.target))
+    return action.kind is ActionKind.SEARCH or (
+        action.kind is ActionKind.COMMAND and bool(_DOWNLOADS.search(action.target))
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -314,10 +328,9 @@ class PermissionEngine:
                 Verdict.ASK,
                 'Komut "yalnızca yerel" bir klasöre uzanıyor olabilir. Çıktısı bulut modeline gider.',
             )
-        if action.kind is ActionKind.SEARCH and self.touched_local_only:
+        if self.touched_local_only and _goes_online(action):
             return Decision(
-                Verdict.ASK,
-                'Bu sohbette "yalnızca yerel" bir klasör okundu. Aranan sözcükler ve adres internete gider.',
+                Verdict.ASK, 'Bu sohbette "yalnızca yerel" bir klasör okundu. Bu iş internete bilgi gönderir.'
             )
         if self.mode is Mode.BYPASS:
             return _ALLOW
@@ -356,27 +369,26 @@ class PermissionEngine:
 
     def _decide_page(self, target: str) -> Decision:
         """Arama sözcükleri ve bilinen adres serbesttir; modelin kendi yazdığı adres bilgi taşıyabilir."""
-        if not target.casefold().startswith(("http://", "https://")) or self.links.has(target):
+        if not _WEB.match(target) or self.links.has(target) or self.links.is_front_page(target):
             return _ALLOW
-        plain, named = is_plain(target), self.links.is_named_site(target)
-        if (plain and named) if self._read_private else (plain or named or not self.tainted):
-            return _ALLOW
-        return Decision(
-            Verdict.ASK,
-            "Bu adres mesajında ya da açılan sayfalarda yok, model kendisi yazdı. İçine okuduğu bir "
-            "bilgi konmuş olabilir; adresin tamamına bak.",
-        )
+        harmless = is_plain(target) or self.links.is_named_site(target) or not self.tainted
+        return _ALLOW if harmless and not self._read_private else _COMPOSED
 
     def _decide_open(self, action: Action) -> Decision:
         """Adres ya da web sayfası açmak, içine konan veriyi dışarı gönderebilir."""
         target = action.target.strip()
         exposed = self.tainted or self.touched_local_only
-        if scheme := re.match(r"([a-z][a-z0-9+.-]+):", target, re.IGNORECASE):
-            web = scheme[1].casefold() in ("http", "https")
-            if scheme[1].casefold() != "ms-settings" and not (web and is_plain(target) and not exposed):
+        if _WEB.match(target):
+            if exposed or not is_plain(target):
                 return Decision(Verdict.ASK, "Adres dışarıya veri taşıyabilir.")
-        elif exposed and target.casefold().endswith(_WEB_PAGES):
-            return Decision(Verdict.ASK, "Web sayfası dışarıya veri gönderebilir.")
+            known = self.links.has(target) or self.links.is_front_page(target)
+            return _ALLOW if known or not self._read_private else _COMPOSED
+        if re.match(r"(?!ms-settings:)[a-z][a-z0-9+.-]+:", target, re.IGNORECASE):
+            return Decision(Verdict.ASK, "Adres dışarıya veri taşıyabilir.")
+        if target.casefold().endswith(_WEB_PAGES):
+            own = self._read_private and self._inside(target, self._written)
+            if exposed or own:  # model, okuduğunu sayfanın içindeki bir adrese koymuş olabilir
+                return Decision(Verdict.ASK, "Web sayfası dışarıya veri gönderebilir.")
         return _ALLOW
 
     def _hard_block(self, action: Action) -> Block | None:
@@ -466,6 +478,7 @@ class PermissionEngine:
         return Verdict.ASK if named or any(may_meet(p, f) for p in wild for f in folders) else Verdict.ALLOW
 
     def note_executed(self, actions: Sequence[Action], *, cloud: bool = False) -> None:
+        moved = next((a for a in actions if a.kind is ActionKind.DELETE), None)
         for action in actions:
             if self._is_local_only(action, cloud=cloud) or self._reaches_local_only(action):
                 self.touched_local_only = True
@@ -473,18 +486,20 @@ class PermissionEngine:
                 self.tainted = True
             if action.kind in (ActionKind.READ, ActionKind.COMMAND):
                 self._read_private = True
-            elif action.kind is ActionKind.WRITE:
-                self._written.append(Path(action.target))
+            elif action.kind is ActionKind.WRITE and (self._is_own(moved) if moved else action.detail):
+                self._written.append(Path(action.target))  # boş klasör ve taşınan yabancı dosya sayılmaz
 
     def note_text(self, actions: Sequence[Action], text: str) -> None:
         """Dosyada yazan adres açılabilir; ajanın o dosyaya kendi yazdığı ise yine kendi adresidir."""
-        for action in actions:
-            own = self._inside(action.target, self._written) or (
-                action.recursive and any(self._inside(str(w), [Path(action.target)]) for w in self._written)
-            )
-            if action.kind is not ActionKind.READ or own:
-                return
-        self.links.add(urls_in(text))
+        if all(a.kind is ActionKind.READ and not self._is_own(a) for a in actions):
+            self.links.read(text)
+
+    def _is_own(self, action: Action) -> bool:
+        """Ajan bu dosyaya ya da bu klasörün içine bir şey yazdı mı?"""
+        within = [Path(action.target)] if action.recursive else []
+        return self._inside(action.target, self._written) or any(
+            self._inside(str(path), within) for path in self._written
+        )
 
     # --- kurallar ---------------------------------------------------------------------------
 

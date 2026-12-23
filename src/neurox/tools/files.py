@@ -25,6 +25,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 from send2trash import send2trash
 
+from neurox.core.links import SeenLinks
 from neurox.core.paths import (
     alias_folder,
     existing_name,
@@ -50,6 +51,8 @@ from neurox.tools.base import Action, ActionKind, Tool, ToolContext, ToolError, 
 
 MAX_READ_CHARS = 16_000
 MAX_PDF_BYTES = 100 * 1024 * 1024
+MIN_REPORT_CHARS = 300  # daha kısa yazı rapor sayılmaz
+_REPORT_SUFFIXES = (".txt", ".md", ".html", ".htm")
 MAX_DETAIL_CHARS = 8_000
 MAX_DIFF_LINES = 4_000
 MAX_EDIT_BYTES = 10 * 1024 * 1024
@@ -155,10 +158,10 @@ def _is_pdf(path: Path, ctx: ToolContext) -> bool:
         return file.read(5) == b"%PDF-"
 
 
-def _load_pdf(path: Path) -> str:
+def _load_pdf(path: Path) -> _extract.Page:
     if (size := path.stat().st_size) > MAX_PDF_BYTES:
         raise ToolError(f"PDF çok büyük ({human_size(size)}): {path}. uygulama_ac ile açabilirsin.")
-    return _extract.read_pdf(path.read_bytes()).text
+    return _extract.read_pdf(path.read_bytes())
 
 
 def _lines(text: str) -> list[str]:
@@ -347,7 +350,8 @@ class ReadTool(Tool[ReadArgs]):
         path = _find(args.yol, ctx)
         with _os_errors(path):
             if _is_pdf(path, ctx):
-                text, label = _load_pdf(path), "PDF"
+                page = _load_pdf(path)
+                text, label = page.text, page.note or "PDF"
             else:
                 _, decoded = _load_text(path, MAX_BLOB_BYTES, ctx)
                 text, label = decoded.text, decoded.label
@@ -402,6 +406,7 @@ class WriteTool(Tool[WriteArgs]):
     def describe(self, args: WriteArgs, ctx: ToolContext) -> list[Action]:
         path = resolve_path(args.yol, ctx.cwd)
         self._refuse_format(path)
+        _ask_for_sources(args.icerik, path, ctx)
         summary, detail = f"Yeni dosya oluştur: {path}", _clip(args.icerik)
         if not ctx.may_read(path):
             replaces = " (varsa bütün içeriği değişir)" if args.uzerine_yaz else ""
@@ -452,6 +457,22 @@ class WriteTool(Tool[WriteArgs]):
         if path.stat().st_size > MAX_BLOB_BYTES:
             raise ToolError(f"Dosya çok büyük, geri alma kopyası tutulamaz: {path}. Başka bir ad kullan.")
         return path.read_bytes()
+
+
+def _ask_for_sources(text: str, path: Path, ctx: ToolContext) -> None:
+    """Küçük model araştırma raporunda kaynak yazmayı üç seferde bir unutuyor (docs/olcumler.md)."""
+    if not ctx.uncited or len(text) < MIN_REPORT_CHARS or path.suffix.lower() not in _REPORT_SUFFIXES:
+        return
+    named = SeenLinks()
+    named.hear(text)
+    if not any(map(named.has, ctx.uncited)):
+        pages = "\n".join(f"- {url}" for url in ctx.uncited)
+        ctx.uncited.clear()
+        raise ToolError(
+            'Henüz yazılmadı: yazıda kaynak yok. Sonuna "Kaynaklar" başlığıyla yararlandığın sayfaların '
+            f"adresini ekleyip yeniden çağır:\n{pages}\nYazı internetteki bilgiye dayanmıyorsa ya da "
+            "kullanıcı kaynak istemediyse aynı çağrıyı yinele."
+        )
 
 
 def _encode_like(old: bytes, text: str, path: Path) -> tuple[bytes, str]:

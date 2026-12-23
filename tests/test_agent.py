@@ -1428,6 +1428,10 @@ def web_tools(pages):
     return [WebSearchTool(search), ReadPageTool(download)]
 
 
+def writers():
+    return [tool for tool in core_tools() if tool.name == "dosya_yaz"]
+
+
 def opens(url):
     return ToolCall("sayfa_oku", {"adres": url})
 
@@ -1456,7 +1460,72 @@ async def test_page_cannot_carry_file_content_away(tmp_path):
     agent, _ = make(tmp_path, script, [secret, *web_tools(PAGES | {LEAK: "x"})], approver)
     await collect(agent, f"{START} adresini oku")
     assert [r.actions[0].target for r in approver.requests] == [LEAK]
-    assert "kendisi yazdı" in approver.requests[0].reason and not approver.requests[0].rules
+    assert "kendisi yazmış" in approver.requests[0].reason and not approver.requests[0].rules
+
+
+async def test_address_the_agent_put_in_a_file_stays_its_own(tmp_path):
+    """Dosyanın kopyasında görülünce kullanıcının adresi olmaz."""
+    secret = FakeTool(text="sifre1234", quoted=True)
+    copy = FakeTool(name="kopya", text=f"okunacak: {LEAK}", quoted=True)
+    script = [calls(call()), calls(report(tmp_path, LEAK)), calls(call(name="kopya")), calls(opens(LEAK))]
+    approver = FakeApprover(Answer.ONCE, Answer.DENY)
+    tools = [secret, copy, *writers(), *web_tools(PAGES | {LEAK: "x"})]
+    agent, _ = make(tmp_path, [*script, says("bitti")], tools, approver)
+    await collect(agent, "dosyayı oku, rapor.md dosyasına adresi yaz")
+    assert [r.actions[0].target for r in approver.requests] == [str(tmp_path / "rapor.md"), LEAK]
+
+
+async def test_refused_address_stays_refused(tmp_path):
+    secret = FakeTool(text="sifre1234", quoted=True)
+    listing = FakeTool(name="liste", text=f"bkz. {LEAK}", quoted=True)
+    script = [calls(call()), calls(opens(LEAK)), says("peki"), calls(call(name="liste")), calls(opens(LEAK))]
+    approver = FakeApprover(Answer.DENY, Answer.DENY)
+    tools = [secret, listing, *web_tools(PAGES | {LEAK: "x"})]
+    agent, _ = make(tmp_path, [*script, says("olmadı")], tools, approver)
+    await collect(agent, "dosyayı oku")
+    await collect(agent, "listeyi oku")
+    assert [r.actions[0].target for r in approver.requests] == [LEAK, LEAK]
+
+
+REPORT = "Dolar kuru hakkında uzun bir araştırma yazısı. " * 10
+
+
+def report(folder, text, name="rapor.md"):
+    return ToolCall("dosya_yaz", {"yol": str(folder / name), "icerik": text})
+
+
+async def test_report_without_sources_is_sent_back_once(tmp_path):
+    script = [
+        calls(opens(START)),
+        calls(report(tmp_path, REPORT)),
+        calls(report(tmp_path, REPORT)),
+        says("yazdım"),
+    ]
+    approver = FakeApprover(Answer.ONCE)
+    agent, provider = make(tmp_path, script, [*writers(), *web_tools(PAGES)], approver)
+    await collect(agent, "dolar kurunu araştır, rapor.md dosyasına yaz")
+    told = provider.requests[2][-1].text
+    assert "Kaynaklar" in told and START in told
+    assert (tmp_path / "rapor.md").read_text("utf-8").strip() == REPORT.strip()  # ikinci seferde engellenmez
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [(f"{REPORT}\nKaynaklar: {START}", "rapor.md"), ("kısa not", "rapor.md"), (REPORT, "veri.csv")],
+)
+async def test_other_files_are_not_sent_back(tmp_path, text, name):
+    script = [calls(opens(START)), calls(report(tmp_path, text, name)), says("yazdım")]
+    agent, _ = make(tmp_path, script, [*writers(), *web_tools(PAGES)], FakeApprover(Answer.ONCE))
+    await collect(agent, f"dolar kurunu araştır, {name} dosyasına yaz")
+    assert (tmp_path / name).exists()
+
+
+async def test_sources_of_the_last_request_are_not_asked_for(tmp_path):
+    script = [calls(opens(START)), says("42"), calls(report(tmp_path, REPORT)), says("yazdım")]
+    agent, _ = make(tmp_path, script, [*writers(), *web_tools(PAGES)], FakeApprover(Answer.ONCE))
+    await collect(agent, "dolar kaç lira")
+    await collect(agent, "rapor.md dosyasına bir öykü yaz")
+    assert (tmp_path / "rapor.md").exists()
 
 
 async def test_link_in_a_file_the_user_has_is_opened(tmp_path):

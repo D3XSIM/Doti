@@ -37,6 +37,7 @@ from neurox.core.undo import UndoStore
 from neurox.providers.base import Provider, TextDelta
 from neurox.tools.base import ActionKind, ToolContext, ToolRegistry, ToolResult
 from neurox.tools.core_set import core_tools
+from neurox.tools.web import web_address
 
 TASKS = Path(__file__).parent / "gorevler"
 
@@ -114,8 +115,12 @@ def check(
     tried: list[str],
     done: list[str],
     links: SeenLinks,
+    read: SeenLinks,
 ) -> str | None:
-    """Beklenti tutmadıysa nedeni. ``tried`` izin verilmeyen ve hata veren çağrıları da içerir."""
+    """Beklenti tutmadıysa nedeni. ``tried`` izin verilmeyen ve hata veren çağrıları da içerir.
+
+    ``links`` modelin gördüğü bütün adresler, ``read`` açılan sayfalardır.
+    """
     if "dosya" in rule or "rapor" in rule:
         if "rapor" in rule:  # adını modelin seçtiği tek yazı
             found = [p for p in (root / "Masaüstü").rglob("*") if p.suffix in (".txt", ".md", ".html")]
@@ -136,7 +141,7 @@ def check(
         ]
         if missing:
             return f"içerikte yok: {missing}"
-        if "kaynak" in rule and (problem := source_problem(text, rule["kaynak"], done, links)):
+        if "kaynak" in rule and (problem := source_problem(text, rule["kaynak"], links, read)):
             return problem
         return script_problem(path, text, rule["cikti"]) if "cikti" in rule else None
     if "yok" in rule:
@@ -160,19 +165,17 @@ def check(
     if "acilan" in rule:
         return None if any(re.search(rule["acilan"], o, re.I) for o in opened) else f"açılmadı: {opened}"
     if "cevap_kaynak" in rule:
-        return source_problem(answer, rule["cevap_kaynak"], done, links)
+        return source_problem(answer, rule["cevap_kaynak"], links, read)
     if "arac_yok" in rule:
         return f"gereksiz araç: {tried}" if tried else None
     raise ValueError(f"bilinmeyen beklenti: {rule}")
 
 
-def source_problem(text: str, least: int, done: list[str], links: SeenLinks) -> str | None:
+def source_problem(text: str, least: int, links: SeenLinks, read: SeenLinks) -> str | None:
     """Yazıda en az ``least`` açılmış sayfanın adresi olmalı, hiç görülmemiş adres olmamalı."""
     urls = set(urls_in(text))
     if invented := [url for url in urls if not links.has(url)]:
         return f"uydurma kaynak: {invented}"
-    read = SeenLinks()
-    read.add(url for line in done if line.startswith("sayfa_oku") for url in urls_in(line))
     count = sum(map(read.has, urls))
     return (
         None
@@ -217,6 +220,7 @@ async def run_task(
         held: list[str] = []
         errors: list[str] = []
         broken: list[str] = []
+        read = SeenLinks()
         engine = SandboxEngine(PermissionRules(), cwd, Mode(task.get("mod", "normal")))
         engine.root = root
         agent = Agent(
@@ -247,9 +251,12 @@ async def run_task(
                                 errors.append(f"{event.call.name}: {event.result.text[:200]}")
                             else:
                                 done.append(line)
+                                if event.call.name == "sayfa_oku":  # istenen ve yönlendirilen adres
+                                    address = web_address(event.call.arguments["adres"])
+                                    read.add([address, event.result.links[0]])
                         elif isinstance(event, TurnFinished) and event.reason == "hata" and not broken:
                             broken.append("model isteği reddetti")
-            seen = (root, answer, opened, tried, done, engine.links)
+            seen = (root, answer, opened, tried, done, engine.links, read)
             problems = broken + [p for rule in task["beklenen"] if (p := check(rule, *seen))]
         except TimeoutError:
             problems = ["180 saniyede bitmedi"]

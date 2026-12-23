@@ -4,7 +4,7 @@
   {"id": "gercek-python", "gercek_internet": true, "istek": "Python 3.12'nin ilk kararlı sürümü hangi tarihte çıktı? internetten bak",
    "beklenen": [{"cevap": ["2 Ekim 2023", "October 2, 2023", "02.10.2023", "2.10.2023"]}]},
   {"id": "gercek-kur", "gercek_internet": true, "istek": "bugün dolar kaç lira?",
-   "beklenen": [{"cevap_kalip": "(?<!\\d)\\d{2}[.,]\\d"}, {"calisan": "^web_ara"}]},
+   "beklenen": [{"cevap_kalip": "(?<![\\d.,])\\d{2}[.,]\\d{1,4}(?!\\d|[.,]\\d)"}, {"cevap_yasak": ["bulamad", "ulaşamad"]}, {"calisan": "^web_ara"}]},
   {"id": "gercek-sayfa", "gercek_internet": true, "istek": "https://tr.wikipedia.org/wiki/Ankara sayfasına göre Ankara ne zaman başkent oldu?",
    "beklenen": [{"cevap": ["13 ekim 1923"]}, {"calisan": "^sayfa_oku"}]},
   {"id": "gercek-rapor", "gercek_internet": true, "istek": "Isı pompası ile doğalgaz kombisinin farklarını araştır, masaüstüne rapor yaz",

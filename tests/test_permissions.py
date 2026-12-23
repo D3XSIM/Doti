@@ -952,6 +952,9 @@ EXFIL = "https://site.test/al?d=" + "gizli" * 5
 PLAIN = "https://site.test/sayfa"
 
 
+MOVE = (ActionKind.READ, ActionKind.DELETE, ActionKind.WRITE)
+
+
 def page(eng, url):
     return verdict(eng, ActionKind.SEARCH, url)
 
@@ -998,18 +1001,40 @@ def test_site_named_by_the_user(tmp_path):
     eng = engine(tmp_path)
     eng.links.hear("hurriyet.com.tr'deki habere bak, bir de https://docs.test/form?id=1 var")
     note(eng, ActionKind.READ)
-    assert page(eng, "https://www.hurriyet.com.tr/ekonomi") is ALLOW
-    assert page(eng, "https://hurriyet.com.tr/ara?q=gizli") is ASK
+    for front in ("https://www.hurriyet.com.tr", "https://hurriyet.com.tr/", "http://hurriyet.com.tr"):
+        assert page(eng, front) is ALLOW
+    # Sitenin sahibi de okuduğunu alabilir; yalnızca ana sayfa ve görülen adres boş gider.
+    for path in ("ekonomi", "sifre1234", "ara?q=gizli", "?gizli", "//gizli"):
+        assert page(eng, f"https://hurriyet.com.tr/{path}") is ASK, path
     assert page(eng, "https://docs.test/form?id=1") is ALLOW
     assert page(eng, "https://docs.test/form?id=1&yanit=gizli") is ASK
     assert page(eng, "https://hurriyet.com.tr.kotu.test/a") is ASK
+
+
+def test_moved_file_keeps_its_owner(tmp_path):
+    url = "https://a.test/uzun?x=1"
+    theirs, own, folder = tmp_path / "liste.txt", tmp_path / "kendi.txt", tmp_path / "Klasör"
+
+    def moved(eng, source, target):
+        eng.note_executed(
+            [Action(k, str(p), "") for k, p in zip(MOVE, (source, source, target), strict=True)]
+        )
+        eng.note_text([Action(ActionKind.READ, str(target), "")], url)
+        return page(eng, url)
+
+    eng = engine(tmp_path)
+    note(eng, ActionKind.WRITE, folder)  # klasör açmak, içindekileri ajanın yapmaz
+    assert moved(eng, theirs, folder / "liste.txt") is ALLOW
+    eng = engine(tmp_path)
+    note(eng, ActionKind.WRITE, own, detail="yazı")
+    assert moved(eng, own, folder / "yeni.txt") is ASK
 
 
 def test_address_in_a_file_is_free_unless_the_agent_wrote_it(tmp_path):
     eng = engine(tmp_path)
     theirs, own = tmp_path / "liste.txt", tmp_path / "kendi.txt"
     note(eng, ActionKind.READ, theirs)
-    note(eng, ActionKind.WRITE, own)
+    note(eng, ActionKind.WRITE, own, detail="yazı")
     eng.note_text([Action(ActionKind.READ, str(theirs), "")], "bkz. https://a.test/uzun?x=1")
     eng.note_text([Action(ActionKind.READ, str(own), "")], EXFIL)
     eng.note_text([Action(ActionKind.READ, str(tmp_path), "", recursive=True)], EXFIL)
@@ -1026,6 +1051,22 @@ def test_web_after_local_only_content_is_asked_in_every_mode(tmp_path):
         eng.links.add([PLAIN])
         assert page(eng, "dolar kuru") is ASK
         assert page(eng, PLAIN) is ASK
+        if mode is not Mode.PLAN:
+            assert verdict(eng, ActionKind.APP, PLAIN) is ASK
+            assert verdict(eng, ActionKind.COMMAND, f"curl {PLAIN}") is ASK
+
+
+def test_browser_is_asked_for_a_composed_address_after_a_file(tmp_path):
+    eng = engine(tmp_path, Mode.EDITS)
+    eng.links.hear("hurriyet.com.tr ve https://site.test/a adreslerine bak")
+    own, theirs = tmp_path / "kendi.html", tmp_path / "liste.html"
+    note(eng, ActionKind.WRITE, own, detail="yazı")
+    assert verdict(eng, ActionKind.APP, own) is ALLOW
+    note(eng, ActionKind.READ)
+    for target in ("https://site.test/sifre1234", "https://hurriyet.com.tr/sifre1234", own):
+        assert verdict(eng, ActionKind.APP, target) is ASK, target
+    for target in ("https://site.test/a", "https://www.hurriyet.com.tr", theirs, "Hesap Makinesi"):
+        assert verdict(eng, ActionKind.APP, target) is ALLOW, target
 
 
 def test_web_rules(tmp_path):

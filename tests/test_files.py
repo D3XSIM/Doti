@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from neurox.core import undo
 from neurox.core.paths import existing_name, is_link
 from neurox.core.undo import UndoError, UndoStore
-from neurox.tools import files
+from neurox.tools import _extract, files
 from neurox.tools._job import finish_in_thread
 from neurox.tools.base import ActionKind, Tool, ToolContext, ToolError
 from neurox.tools.core_set import core_tools
@@ -888,6 +888,12 @@ async def test_pdf_is_read_as_text(ctx: ToolContext) -> None:
     assert "Toplam 1250 TL" in text and "[Sayfa 2]" in text and ", PDF)" in text
     with pytest.raises(ToolError, match="metin dosyası değil"):
         await run(ctx, "dosya_duzenle", yol="fatura.pdf", eski="1250", yeni="1")
+
+
+async def test_partly_read_pdf_says_so(ctx: ToolContext, monkeypatch) -> None:
+    monkeypatch.setattr(_extract, "MAX_PDF_PAGES", 1)
+    (ctx.cwd / "uzun.pdf").write_bytes(make_pdf("Bir", "Iki"))
+    assert "PDF 2 sayfa, yalnızca ilk 1 sayfası okundu" in await run(ctx, "dosya_oku", yol="uzun.pdf")
 
 
 async def test_broken_and_scanned_pdf(ctx: ToolContext) -> None:

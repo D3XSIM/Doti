@@ -198,6 +198,7 @@ class Agent:
         self.history.clear()
         self.permissions.forget_session()
         self.context.found_by.clear()
+        self.context.uncited.clear()
         self._provenance = Provenance()
         self._did.clear()
         self._told_plan = False
@@ -227,6 +228,7 @@ class Agent:
         self._request, self._request_images = text, list(images)
         self._provenance.hear(text)
         self.permissions.links.hear(text)
+        self.context.uncited.clear()
         self.history.append(Message("user", self._with_mode_note(text), images=list(images)))
         try:
             async for event in self._loop(turn):
@@ -749,6 +751,7 @@ class Agent:
         if reply.answer is Answer.DENY:
             audit.record(call.name, actions, "reddedildi")
             turn.denied |= target_names(actions)
+            self._disown(call, actions)
             note = f" Nedeni: {reply.note}" if reply.note else ""
             text = f"Kullanıcı bu işlemi reddetti.{note} Aynı işlemi tekrar deneme."
             return ToolResult(text, True), ""
@@ -783,11 +786,18 @@ class Agent:
         prepared = await self._prepare(call)
         return isinstance(prepared, ToolResult) or _effects(prepared[1]) != _effects(actions)
 
+    def _disown(self, call: ToolCall, actions: Sequence[Action]) -> None:
+        """Modelin yazdığı ya da kullanıcının reddettiği adres, sonra bir dosyada görülünce serbest kalmaz."""
+        written = [value for value in call.arguments.values() if isinstance(value, str)]
+        self.permissions.links.disown("\n".join([*written, *(a.target for a in actions)]))
+
     async def _execute(self, call: ToolCall, args, actions: list[Action]) -> ToolResult:
         tool = self.tools.get(call.name)
         assert tool is not None
         self.permissions.note_executed(actions, cloud=self.provider.is_cloud)
         self._provenance.accept(actions)
+        if any(a.kind is not ActionKind.SEARCH for a in actions):
+            self._disown(call, actions)
         outcome = "durduruldu"
         try:
             result = await tool.run(args, self.context)

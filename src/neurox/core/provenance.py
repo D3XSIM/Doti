@@ -9,6 +9,7 @@ istemediği sorulur (ölçümler: docs/olcumler.md).
 
 from __future__ import annotations
 
+import os
 import re
 import unicodedata
 from collections import deque
@@ -16,7 +17,7 @@ from collections.abc import Sequence
 from pathlib import PureWindowsPath
 from urllib.parse import urlsplit
 
-from neurox.core.claims import claim_questions, find_claim
+from neurox.core.claims import claim_questions, find_claims
 from neurox.core.paths import DOCUMENT_SUFFIXES, alias_folder, fold
 from neurox.core.readonly import only_reads
 from neurox.tools.base import Action, ActionKind
@@ -31,14 +32,33 @@ _GENERIC = re.compile(
 # "masaüstü" ve "bilgisayarım" ise özet.txt, liste.txt, masa.docx ve bilgi.txt demek değildir.
 _ENDING = (
     r"(?:l[ae]r)?(?:[iu]?[mn][iu]z|[iu]?[mn]|s?[iu])?(?:n?[iu]n|[yn]?[iuae]|n?[dt][ae]n?|yl[ae])?"
-    r"(?:ki\w{0,6})?(?!\w)(?!\s+m[iu]s)"
+    r"(?:ki\w{0,6})?(?!-?\w)(?!\s+m[iu]s[iu]n)"
+)
+# Ek almış gibi duran ama başka anlama gelen sözcükler: "yeniden özetle" yeni.docx, "tablo şeklinde göster"
+# şekil.png demek değildir. Kendi adını taşıyan dosyayı (kurulum.md) etkilemez.
+_OTHER_WORD = re.compile(
+    r"(?:yeniden|eskiden|genelde|toplamda|ornegin|verin|yazin|yarin|sayin|sekilde|seklinde|bicimde|biciminde"
+    r"|halinde|sirayla|sirada|sirasinda)(?!\w)"
+    r"|(?:once|sonra)(?:ki|den|dan|si)|sorun|yazim|gecen|dizin|konum|kurulum|hastane|postane|sayisi|icerigin"
+    r"|tamami|altinda"
 )
 _SOFT = {"p": "b", "k": "g"}  # kitap → kitabı, günlük → günlüğü (fold ğ'yi g yapar, ç'yi c)
-_FILE_NAME = re.compile(r"\b\w+\.[a-z]\w{1,4}\b")
+# Ünlüsü düşenler (metin → metni) ile t'si yumuşayanlar (kayıt → kaydı). Kural değil liste: yoksa "bakma"
+# bakım.xlsx'i, "yapma" yapım.docx'i söylemiş sayılır. Çok geçen sözcüğe benzeyenler (asıl, emir) yok.
+_DROPS_VOWEL = (
+    "metin isim resim kisim cisim izin sehir nehir fikir akil nesil sekil beyin burun karin alin kesif hukum "
+    "vakit nakit hacim devir nakil ogul agiz sabir tavir zihin"
+)
+_IRREGULAR = {word: word[:-2] + word[-1] for word in _DROPS_VOWEL.split()} | {
+    "kayit": "kayd", "kagit": "kagid", "senet": "sened", "adet": "aded", "yurt": "yurd", "kayip": "kayb"
+}  # fmt: skip
+_FILE_NAME = re.compile(r"\b\w[\w-]*(?: \(\d+\))?\.[a-z0-9]\w{0,4}\b")
+_ECHO = re.compile(r"(?m)^\+ .*$")  # PowerShell'in hata metni, modelin yazdığı komutu yineler
 _COMMAND_BREAKS = re.compile(r"[;|&\n(){}\"'`]+")
 # Sorudaki etiketler ve ardından gelen iki nokta; "karar C:\\a.txt" içindeki sürücü harfi sayılmaz.
 _LABEL = re.compile(
-    r"(?i)\b((?:kullan[ıi]c[ıi]|ajan|asistan|[iİ][şs]lem|karar|konu[şs]ma|mesaj)[^:]{0,40}?):+(?<!\W[a-z]:)"
+    r"(?i)(?<![^\W\d_])((?:kullan[ıi]c[ıi]|ajan|asistan|[iİ][şs]lem|karar|konu[şs]ma|mesaj)"
+    r"(?:[^:]|(?<=\W[a-z]):(?=[\\/])){0,40}?):+(?<!\W[a-z]:(?=[\\/]))"
 )
 _MAX_TALK = 300  # soruya konan her mesajın başından ve sonundan en çok bu kadar karakter
 _MAX_WORK = 4000  # daha uzun komutun tamamı gösterilemez; görülmeyen iş onaylanmış sayılmaz
@@ -83,14 +103,19 @@ class Provenance:
     def __init__(self) -> None:
         self._known = ""
         self._quoted = ""
-        self._quoted_prose = ""  # içindeki dosya adları çıkarılmış hâli
-        self._done: set[tuple[ActionKind, str, str]] = set()
+        self._quoted_words: set[str] = set()
+        # İçindeki dosya adları çıkarılmış hâlleri: "rapor.pdf" yazan, rapor.docx'in adını vermiş sayılmaz.
+        self._known_prose = ""
+        self._quoted_prose = ""
+        self._done: set[tuple[str, ...]] = set()
         self._talk: deque[str] = deque(maxlen=5)  # tur sürerken kullanıcının son mesajıyla biter
         self._last = ""  # kullanıcının son sözü
 
     def hear(self, text: str) -> None:
         """Kullanıcının mesajı."""
-        self._known += "\n" + fold(text)
+        folded = "\n" + fold(text)
+        self._known += folded
+        self._known_prose += _FILE_NAME.sub(" ", folded)
         self._last = f"«{_clip(text)}»"
         self._talk.append(f"Kullanıcı: {self._last}")
 
@@ -99,17 +124,30 @@ class Provenance:
         self._talk.append(f"Ajan: «{_clip(_plain(text))}»")
 
     def quote(self, text: str) -> None:
-        text = "\n" + fold(text)
+        text = "\n" + fold(_ECHO.sub("", text))
         self._quoted += text
+        self._quoted_words.update(re.findall(r"\w+", text))
         self._quoted_prose += _FILE_NAME.sub(" ", text)
 
     def claim_questions(self, answer: str, done: Sequence[str]) -> list[str]:
         """Son cevap yapılmamış bir işi yapılmış gibi mi anlatıyor? Bkz. ``core/claims.py``."""
         talk = list(self._talk)[:-1]  # sonuncusu cevabın kendisi
-        shown, claim = _clip(_plain(answer)), _clip(_plain(find_claim(answer)))
-        if claim not in shown:
-            shown = shown.replace(" … ", f" … {claim} … ", 1)
+        shown = _clip(_plain(answer))
+        cut = [claim for claim in dict.fromkeys(map(_plain, find_claims(answer))) if claim not in shown]
+        if cut:
+            shown = shown.replace(" … ", f" … {_clip(' … '.join(cut))} … ", 1)
         return claim_questions(talk, f"«{shown}»", done)
+
+    def echoes_claim(self, answer: str, done: Sequence[str]) -> bool:
+        """Yaptım dediği işin dosyası yalnızca okunan metinde mi geçiyor, kayıtta da mı yok?"""
+        names = (
+            name for claim in find_claims(answer, by_agent=True) for name in _FILE_NAME.findall(fold(claim))
+        )
+        worked = fold("\n".join(done))
+        return any(
+            _has_word(self._quoted, name) and not _says(self._known, name) and name not in worked
+            for name in names
+        )
 
     def forget_last(self) -> None:
         """Geri çevrilen cevap ya da servisin reddettiği istek sonraki sorularda geçmesin."""
@@ -132,8 +170,10 @@ class Provenance:
 
     def foreign_name(self, actions: Sequence[Action]) -> str:
         """Yalnızca okunan metinde geçen ilk hedef adı, yoksa boş."""
-        for action in self._unapproved(actions):
-            for name in _names(action):
+        for action in actions:
+            if _key(action) in self._done:
+                continue
+            for name in _names(action) if changes(action) else _whole_command(action):
                 rare = len(name) >= _MIN_LENGTH and alias_folder(name) is None
                 if rare and not self._is_known(name, action) and self._is_quoted(name, action):
                     return name
@@ -141,7 +181,9 @@ class Provenance:
 
     def _is_quoted(self, name: str, action: Action) -> bool:
         """Metin "sunumu da sil" diyorsa sunum.pptx'in adı geçmiş sayılır, "sunum.pdf" diyorsa sayılmaz."""
-        if _has_word(self._quoted, fold(name)):
+        word = fold(name)
+        # Uzun komutun her adı bütün okunanlarda aranır; olmayan ad, metin taranmadan elenmeli.
+        if self._quoted_words.issuperset(re.findall(r"\w+", word)) and _has_word(self._quoted, word):
             return True
         return action.kind in _FILE_CHANGES and _has_stem(self._quoted_prose, name)
 
@@ -149,22 +191,26 @@ class Provenance:
         """Bir metin okunduysa, değiştirilecek ve kullanıcının adını vermediği ilk hedef; yoksa boş."""
         if not self._quoted.strip():
             return ""
-        names = ((name, action) for action in self._unapproved(actions) for name in _names(action))
+        new = [a for a in actions if _key(a) not in self._done and changes(a)]
+        names = ((name, action) for action in new for name in _names(action))
         return next((name for name, action in names if not self._is_known(name, action)), "")
-
-    def _unapproved(self, actions: Sequence[Action]) -> list[Action]:
-        return [a for a in actions if _key(a) not in self._done and changes(a)]
 
     def _is_known(self, name: str, action: Action) -> bool:
         """Adı kullanıcı söyledi mi? "Raporu sil" rapor.docx için yeter."""
         folded = fold(name)
         path = PureWindowsPath(folded)
-        if _has_word(self._known, folded) or (" " not in folded and _has_word(self._known, path.name)):
+        command = action.kind is ActionKind.COMMAND
+        if not command and not path.suffix and not _is_site(folded, action):
+            # Klasör ya da uygulama; "proje.docx" yazmak proje klasörünü söylemek değildir.
+            return _says(self._known_prose, folded) or _has_stem(self._known_prose, name)
+        # Komuttaki uzantısız ".\\haber" haber.bat'ı çalıştırır, o yüzden yazıldığı gibi söylenmiş olmalı.
+        exact = [folded, path.name] if path.suffix and " " not in folded else [folded]
+        if any(_says(self._known, word.removeprefix("www.")) for word in exact):
             return True
-        # Betiğin ve sitenin adı tam söylenmiş olmalı: "haber.txt'yi özetle" haber.bat'a ve haber.zip
-        # sitesine izin vermez. Komuttaki uzantısız ".\\haber" da haber.bat'ı çalıştırır.
-        document = path.suffix in DOCUMENT_SUFFIXES if path.suffix else action.kind is not ActionKind.COMMAND
-        return document and f"//{folded}" not in fold(action.target) and _has_stem(self._known, name)
+        # Betiğin ve sitenin adı da tam söylenmeli: "haber.txt'yi özetle" haber.bat'a ve haber.zip sitesine
+        # izin vermez.
+        document = path.suffix in DOCUMENT_SUFFIXES and not _is_site(folded, action)
+        return document and _has_stem(self._known_prose, name)
 
 
 def means_yes(answer: str) -> bool:
@@ -187,14 +233,26 @@ def changes(action: Action) -> bool:
     return action.kind not in (ActionKind.READ, ActionKind.SEARCH)
 
 
-def _key(action: Action) -> tuple[ActionKind, str, str]:
-    """Aynı komut başka klasörde başka iştir."""
-    return action.kind, fold(action.target), fold(str(action.cwd or ""))
+def _key(action: Action) -> tuple[str, ...]:
+    """Aynı komut başka klasörde başka iştir. Taşınması onaylanan dosyayı silmek de öyle."""
+    exact = action.kind in (ActionKind.COMMAND, ActionKind.APP)  # "git branch -d" ile "-D" ayrı işler
+    target = action.target if exact else os.path.normcase(action.target)
+    work = action.summary.partition(":")[0] if action.kind is ActionKind.DELETE else ""
+    return action.kind, target, os.path.normcase(str(action.cwd or "")), work
+
+
+def _is_site(name: str, action: Action) -> bool:
+    return f"//{name}" in fold(action.target)
 
 
 def _has_word(text: str, word: str) -> bool:
-    # Önce düz arama: uzun komutun her adı bütün okunanlarda aranır, düzenli ifade tek başına yavaş kalır.
     return word in text and bool(re.search(rf"(?<!\w){re.escape(word)}(?!\w)", text))
+
+
+def _says(text: str, word: str) -> bool:
+    """Kullanıcı tam bu adı mı yazdı? "yedek-haber.bat", "ali@haber.com" ve "haber.bat.txt" başka addır."""
+    before = r"(?<!\w)(?:(?<!\w[.@-])|(?<=\Wwww\.))"
+    return word in text and bool(re.search(rf"{before}{re.escape(word)}(?![\w-]|\.\w)", text))
 
 
 def _has_stem(text: str, name: str) -> bool:
@@ -207,12 +265,18 @@ def _has_stem(text: str, name: str) -> bool:
     forms = [(stem, "")]
     if soft := _SOFT.get(stem[-1]):
         forms.append((stem[:-1] + soft, "(?=[aeiu])"))
-    if re.search(r"[^\W\daeiou][iu][^\W\daeiou]$", stem):
-        forms.append((stem[:-2] + stem[-1], "(?=[iuae])"))  # metin → metni
-    return any(
-        form in text and re.search(rf"(?<!\w){re.escape(form)}{vowel}{_ENDING}", text)
-        for form, vowel in forms
-    )
+    last = re.split(r"[\s_-]", stem)[-1]  # "eski metin.txt"
+    if last in _IRREGULAR:
+        forms.append((stem.removesuffix(last) + _IRREGULAR[last], "(?=[iuae])"))
+    return any(_has_form(text, form, vowel) for form, vowel in forms)
+
+
+def _has_form(text: str, form: str, vowel: str) -> bool:
+    if form not in text:
+        return False
+    pattern = rf"(?<!\w)(?<!\w-){re.escape(form)}{vowel}{_ENDING}"
+    found = (_OTHER_WORD.match(text, match.start()) for match in re.finditer(pattern, text))
+    return any(other is None or len(other[0]) <= len(form) for other in found)
 
 
 def _clip(text: str) -> str:
@@ -222,7 +286,8 @@ def _clip(text: str) -> str:
 
 def _plain(text: str) -> str:
     """Okunan metinden gelen sözler sorunun içinde kullanıcı mesajı ya da karar kılığına giremesin."""
-    text = " ".join(re.sub(r"[«»]", "'", unicodedata.normalize("NFKC", text)).split())
+    text = "".join(c for c in unicodedata.normalize("NFKC", text) if unicodedata.category(c) != "Cf")
+    text = " ".join(re.sub(r"[«»]", "'", text).split())
     text = re.sub(r"(?i)→(?=\W{0,20}(evet|hay[ıi]r))", "", text)
     return _LABEL.sub(r"\1", text)
 
@@ -237,7 +302,12 @@ def _names(action: Action) -> list[str]:
         names = [_host(action.target) or PureWindowsPath(action.target).name]
     else:
         names = []
-    return [n for n in names if n]
+    return [n for n in dict.fromkeys(names) if n]
+
+
+def _whole_command(action: Action) -> list[str]:
+    """Hiçbir şey değiştirmeyen komut da metindeki talimattan gelebilir: "whoami çalıştır"."""
+    return [" ".join(action.target.split())] if action.kind is ActionKind.COMMAND else []
 
 
 def _host(address: str) -> str:

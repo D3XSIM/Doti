@@ -67,6 +67,8 @@ _NOTHING_DONE = (
     "istediyse şimdi aracı çağır. İstemediyse ya da iş daha önce yapıldıysa hiçbir şeyi değiştirme, kısaca "
     "doğrusunu söyle.]"
 )
+_CUT_TOO_LONG = "Cevap uzunluk sınırına takıldı ve yarım kaldı."
+_CUT_CALL = "Cevap yarıda kesildi, araç çalıştırılmadı."
 _CLAIM_RETRIED = "Model yaptığını söyledi ama hiçbir işlem yapılmadı; yeniden deneniyor."
 _CLAIM_FALSE = "Bu turda hiçbir değişiklik yapılmadı."
 _CLAIM_UNSURE = "Son işlem hata verdi; yapıldığı doğrulanmadı."
@@ -150,6 +152,8 @@ class _Turn:
     # İşin türü (``_work``) ve hedefin adı okunan metinde geçiyor mu; bkz. ``_covers``.
     wanted: set[tuple[tuple, bool]] = field(default_factory=set)  # kullanıcının istediği anlaşılan işler
     insisted: set[tuple[tuple, bool]] = field(default_factory=set)  # bekletilince modelin ısrar ettikleri
+    denied: set[str] = field(default_factory=set)  # kullanıcının reddettiği adlar
+    granted: list[Rule] = field(default_factory=list)  # kullanıcının bu turda verdiği kurallar
 
 
 class Agent:
@@ -296,8 +300,6 @@ class Agent:
                     yield Notice(_COMPACTING)
                     if not await self._compact(turn, step):
                         raise
-                    if last:
-                        self.history.append(Message("user", _NO_MORE_TOOLS))
             if completed is None:
                 raise ProviderError(ErrorKind.SERVER, "Model cevabı yarıda kesildi.")
             yield UsageUpdated(turn.usage, self.session_usage)
@@ -318,9 +320,10 @@ class Agent:
                 self._provenance.answer(message.text)
             if completed.stop_reason != "tool_calls":
                 for call in message.tool_calls:
-                    self._add_result(call, ToolResult("Cevap yarıda kesildi, araç çalıştırılmadı.", True))
-                if completed.stop_reason == "max_tokens":
-                    yield Notice("Cevap uzunluk sınırına takıldı ve yarım kaldı.", "uyarı")
+                    self._add_result(call, ToolResult(_CUT_CALL, True))
+                too_long = completed.stop_reason == "max_tokens"
+                if too_long or message.tool_calls:
+                    yield Notice(_CUT_TOO_LONG if too_long else _CUT_CALL, "uyarı")
                     if message.tool_calls and not last:
                         turn.invalid += 1
                         continue
@@ -348,11 +351,14 @@ class Agent:
         """Hiçbir iş yapmadan "ekledim" diyen cevap için uyarı, yoksa boş."""
         if turn.changed or self.permissions.mode is Mode.PLAN or not claims_work(answer):
             return ""
-        if not await self._agrees(self._provenance.claim_questions(answer, self._did), turn):
+        asked_for = await self._agrees(self._provenance.claim_questions(answer, self._did), turn)
+        if not asked_for and not self._provenance.echoes_claim(answer, self._did):
             return ""
         if turn.failed:
             return _CLAIM_UNSURE
-        return _CLAIM_FALSE if last or turn.refused or turn.corrected else _CLAIM_RETRIED
+        # İstenmemiş işi yaptım diyen model geri gönderilmez: okuduğu talimatı bu kez gerçekten uygulardı.
+        retry = asked_for and not (last or turn.refused or turn.corrected)
+        return _CLAIM_RETRIED if retry else _CLAIM_FALSE
 
     async def _ask_model(self, turn: _Turn, allow_tools: bool) -> AsyncIterator:
         messages = [self._system, *self.history]
@@ -472,6 +478,15 @@ class Agent:
 
     async def _compact(self, turn: _Turn, step: int) -> bool:
         """Konuşmayı özetine indirir; özet alınamadıysa geçmişe dokunmadan ``False`` döner."""
+        notes: list[Message] = []  # döngünün sona eklediği notlar özete karışmaz, sonda kalır
+        while self.history and self.history[-1].text in (_NO_MORE_TOOLS, _NOTHING_DONE):
+            notes.insert(0, self.history.pop())
+        try:
+            return await self._compact_talk(turn, step)
+        finally:
+            self.history += notes
+
+    async def _compact_talk(self, turn: _Turn, step: int) -> bool:
         turn.compacted_at = step
         if len(self.history) > 1:
             messages, fresh = split_fresh(self.history)
@@ -571,15 +586,17 @@ class Agent:
         Model bekletildiği hâlde ısrar ederse, bir komut da modele sorulamayacak kadar uzunsa, karar her modda
         kullanıcınındır (``_authorize``).
         """
-        name, foreign = self._unnamed(actions)
+        name, foreign = await asyncio.to_thread(self._unnamed, actions)
         if not name or self.permissions.mode is Mode.PLAN:
-            return ""
-        if _covers(turn.wanted | turn.insisted, actions, foreign):
             return ""
         if name in turn.just_held:
             return name  # aynı mesajdaki ikinci çağrı ısrar sayılmaz, model bekletildiğini henüz görmedi
         work = (_work(actions), foreign)
-        if name not in turn.held:
+        if name not in turn.held:  # bekletilen ada, sonradan benzer bir işe verilen izin yetmez
+            if _covers(turn.wanted | turn.insisted, actions, foreign):
+                return ""
+            if self.permissions.covers(turn.granted, actions):
+                return ""
             questions = self._provenance.intent_questions(actions)
             if not questions:
                 return ""
@@ -708,9 +725,10 @@ class Agent:
         if decision.verdict is Verdict.DENY:
             audit.record(call.name, actions, "engellendi")
             return ToolResult(f"İzin verilmedi: {decision.reason}", True), ""
-        name, from_text = self._unnamed(actions)  # kullanıcının onayladığı hedefte boştur
+        # Kullanıcının onayladığı hedefte ad boştur.
+        name, from_text = await asyncio.to_thread(self._unnamed, actions)
         foreign = name if from_text else ""
-        insisted = bool(name) and _covers(turn.insisted, actions, from_text)
+        insisted = bool(name) and self._is_insisted(name, actions, from_text, turn)
         too_long = bool(name) and not self._provenance.intent_questions(actions)
         lasting = any(a.kind in (ActionKind.DELETE, ActionKind.COMMAND) for a in actions)
         named_by_text = foreign and lasting and self.permissions.mode is not Mode.BYPASS
@@ -723,15 +741,15 @@ class Agent:
         reply = await self.approver.approve(request)
         if reply.answer is Answer.DENY:
             audit.record(call.name, actions, "reddedildi")
+            turn.denied.update({name} - {""})
             note = f" Nedeni: {reply.note}" if reply.note else ""
             text = f"Kullanıcı bu işlemi reddetti.{note} Aynı işlemi tekrar deneme."
             return ToolResult(text, True), ""
         if await self._changed_since(call, actions):
             audit.record(call.name, actions, "durum değişti")
             return ToolResult(_CHANGED, True), ""
-        if reply.answer in (Answer.SESSION, Answer.ALWAYS):  # aynı türden sonraki iş kurala göre yürür
-            turn.insisted.discard((_work(actions), from_text))
-            turn.wanted.add((_work(actions), from_text))
+        if reply.answer in (Answer.SESSION, Answer.ALWAYS):
+            turn.granted += rules
         if reply.answer is Answer.SESSION:
             self.permissions.allow_for_session(rules)
         elif reply.answer is Answer.ALWAYS:
@@ -742,6 +760,15 @@ class Agent:
                 except SettingsError as error:
                     return None, f"Kural yalnızca bu oturumda geçerli. {error}"
         return None, ""
+
+    def _is_insisted(self, name: str, actions: list[Action], from_text: bool, turn: _Turn) -> bool:
+        """Kullanıcının verdiği kural yalnızca kapsadığı hedefler için yeter; reddettiği ad hep sorulur."""
+        if name in turn.denied:
+            return True
+        if self.permissions.covers(turn.granted, actions):
+            return False
+        wanted = _covers(turn.wanted, actions, from_text)
+        return name in turn.held or (_covers(turn.insisted, actions, from_text) and not wanted)
 
     async def _changed_since(self, call: ToolCall, actions: list[Action]) -> bool:
         """Onay penceresi açıkken dosyalar değişmiş olabilir; kullanıcının görmediği iş yapılmaz."""

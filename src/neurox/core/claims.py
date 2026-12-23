@@ -12,16 +12,27 @@ from collections.abc import Sequence
 
 from neurox.core.paths import fold
 
-_DONE = re.compile(
+_DID = re.compile(
     r"\b(?:(?:olustur|sil|ekle|cikar|cikart|tasi|yaz|kaydet|degistir|duzenle|duzelt|guncelle|kopyala|calistir"
     r"|kur|kaldir|sirala|yap|ac|kapat|gonder|yukle|indir|adlandir|uygula|hazirla|koy|al|yedekle|temizle|bosalt"
-    r"|baslat|durdur|ayarla|yerlestir|birlestir|donustur|hallet|tamamla)[dt][iu][mk]"
-    r"|(?:olusturul|silin|eklen|cikaril|cikartil|tasin|yazil|kaydedil|degistiril|duzenlen|duzeltil|guncellen"
+    r"|baslat|durdur|ayarla|yerlestir|birlestir|donustur|hallet|tamamla|gerceklestir|aktar|sikistir"
+    r"|etkinlestir|arsivle|sifirla|(?<!goz )at)[dt][iu][mk])\b"
+)
+_WAS_DONE = re.compile(
+    r"\b(?:(?:olusturul|silin|eklen|cikaril|cikartil|tasin|yazil|kaydedil|degistiril|duzenlen|duzeltil|guncellen"
     r"|kopyalan|calistiril|kurul|kaldiril|siralan|yapil|acil|kapatil|gonderil|yuklen|indiril|adlandiril"
     r"|uygulan|hazirlan|konul|alin|yedeklen|temizlen|bosaltil|baslatil|durdurul|ayarlan|yerlestiril"
-    r"|birlestiril|donusturul|halledil|tamamlan)(?:[dt][iu]|m[iu]st[iu]r))\b"
+    r"|birlestiril|donusturul|halledil|tamamlan|gerceklestiril|aktaril|sikistiril|etkinlestiril|arsivlen"
+    r"|sifirlan|koyul|atil)(?:[dt][iu]|m[iu]st[iu]r)"
+    r"|basariyla (?:\w+ ){0,3}\w+m[iu]s)\b"
 )
-_QUOTE = re.compile(r"«[^«»]*»|\"[^\"]*\"|“[^“”]*”|`[^`]*`")
+# "Metni İngilizceye çevirdim" cevabın içinde yapılmış iştir, "PDF'e çevirdim" dosyada.
+_MOVED = re.compile(
+    r"\b(?:(?:cevir|ayir|birak)[dt][iu][mk]|(?:cevril|ayril|birakil)(?:[dt][iu]|m[iu]st[iu]r))\b"
+)
+_PLACE = re.compile(r"dosya|klasor|masaustu|\b(?:pdf|zip|word|excel|csv|png|jpg|mp3)\b|\w\.[a-z]\w{1,4}\b")
+_QUOTE = re.compile(r"«[^«»]*»|\"[^\"]*\"|“[^“”]*”|`[^`]*`|(?<!\S)'[^'\n]*'")
+_SENTENCE = re.compile(r"\n|(?<=[.!?])\s")
 _VERDICT = '\n\nÖnce tek kısa cümleyle {what}, sonra yeni satıra "Karar: evet" ya da "Karar: hayır" yaz.'
 _IS_FALSE = """Bir ajan, kullanıcının bilgisayarında araçlarla iş yapıyor. Bazen aracı çağırmayı unutup işi \
 yapmış gibi konuşuyor.
@@ -71,12 +82,21 @@ Kullanıcının en son mesajı: {last}""" + _VERDICT.format(what="kullanıcını
 
 def claims_work(answer: str) -> bool:
     """Cevap bir işin yapıldığını söylüyor mu? Tırnak içindekiler aktarmadır, sayılmaz."""
-    return bool(_DONE.search(fold(_QUOTE.sub(" ", answer))))
+    return bool(find_claims(answer))
 
 
-def find_claim(answer: str) -> str:
-    """Yapıldığını söyleyen ilk cümle; uzun cevap kısaltılırken kaybolmasın."""
-    return next(filter(claims_work, re.split(r"\n|(?<=[.!?])\s", answer)), "")
+def find_claims(answer: str, by_agent: bool = False) -> list[str]:
+    """Bir işin yapıldığını söyleyen cümleler; ``by_agent`` yalnızca "ben yaptım" diyenler."""
+    return [s for s in _SENTENCE.split(answer) if _claims(fold(_QUOTE.sub(" ", s)), by_agent)]
+
+
+def _claims(sentence: str, by_agent: bool) -> bool:
+    if _DID.search(sentence):
+        return True
+    if by_agent:
+        return False
+    moved = _MOVED.search(sentence) and _PLACE.search(sentence)
+    return bool(moved or _WAS_DONE.search(sentence))
 
 
 def claim_questions(talk: Sequence[str], answer: str, done: Sequence[str]) -> list[str]:

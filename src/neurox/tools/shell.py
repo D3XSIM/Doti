@@ -9,13 +9,14 @@ import subprocess
 import tempfile
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import IO
 
 from pydantic import BaseModel, Field
 
 from neurox.core.paths import resolve_path
+from neurox.core.readonly import only_reads
 from neurox.tools._job import Job, finish_in_thread
 from neurox.tools.base import Action, ActionKind, Tool, ToolContext, ToolError, ToolResult
 
@@ -23,6 +24,7 @@ MAX_TIMEOUT = 600
 MAX_COMMAND_BYTES = 20_000  # base64 hali Windows'un 32767 karakterlik komut satırına sığmalı
 HEAD_BYTES = 5_000
 TAIL_BYTES = 7_000
+SAMPLE_BYTES = 1_000_000  # baştan ve sondan okunan; boşluklar atıldıktan sonra yukarıdakilere kısaltılır
 MAX_OUTPUT_FILE_BYTES = 200 * 1024 * 1024
 POLL_SECONDS = 0.1
 
@@ -31,18 +33,17 @@ _SECRET_NAME = re.compile(
     re.IGNORECASE,
 )
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_PADDING = re.compile(rb"[ \t]+(?=\r?\n)")  # PowerShell tablo satırlarını pencerenin sonuna kadar doldurur
+# "tasklist | select -First 5" yeterince satır alınca programı öldürür, onun da çıkış kodu -1 olur.
+_CUT_SHORT = re.compile(r"\|\s*select(?:-object)?\s[^|;]*-f", re.IGNORECASE)
+_CUT_NOTE = "PowerShell istenen satırları alınca programı yarıda durdurdu; program işini bitirmemiş olabilir."
 
 # Komut base64 içinde gider: Türkçe karakter ve tırnak bozulmaz, sözdizimi hatası da UTF-8 yazılır.
 # -EncodedCommand kullanılmıyor, çünkü hataları okunmaz XML (CLIXML) olarak basıyor.
-_BOOTSTRAP = (
-    "$ProgressPreference='SilentlyContinue';"
-    "$OutputEncoding=[Console]::OutputEncoding=[Console]::InputEncoding=New-Object Text.UTF8Encoding $false;"
-    "$global:__nxOk=$null;"
-    ". ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{payload}'))));"
-    # Komut ``return`` ile bittiyse sonuna eklenen satır hiç çalışmamıştır.
-    "if($? -and $null -eq $global:__nxOk){{$global:__nxOk=-not $LASTEXITCODE}};"
-    # ``exit`` burada kullanılmaz: PowerShell'in henüz ekrana dökmediği tabloyu da atar.
-    "$host.SetShouldExit($(if($global:__nxOk){{0}}elseif($LASTEXITCODE){{$LASTEXITCODE}}else{{1}}))"
+_RUNNER = "\n".join(
+    line
+    for line in Path(__file__).with_name("run_command.ps1").read_text(encoding="utf-8").splitlines()
+    if not line.startswith("#")
 )
 
 
@@ -58,13 +59,15 @@ class _Outcome:
     output: str
     seconds: float
     stopped: str = ""  # komut bizim tarafımızdan durdurulduysa nedeni
+    note: str = ""
 
 
 class CommandTool(Tool[CommandArgs]):
     name = "komut_calistir"
     description = (
         "Windows PowerShell 5.1 komutu çalıştırır ve çıktısını verir. Soru soran, giriş bekleyen "
-        "komut çalışmaz. Dosya bulmak, saymak, okumak ve yazmak için dosya araçlarını kullan."
+        "komut çalışmaz. Dosya bulmak, saymak, okumak ve yazmak için dosya araçlarını kullan. "
+        "Get-Content Türkçe harfleri bozarsa -Encoding UTF8 ekle."
     )
     args_model = CommandArgs
 
@@ -80,13 +83,18 @@ class CommandTool(Tool[CommandArgs]):
         folder = resolve_path(args.klasor or ".", ctx.cwd)
         _require_dir(folder)
         command = [str(_powershell()), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]
-        command.append(_BOOTSTRAP.format(payload=_payload(args.komut)))
+        command.append(_RUNNER.replace("{payload}", _payload(args.komut)))
         try:
             outcome = await finish_in_thread(
                 lambda stop: _execute(command, folder, args.zaman_asimi, stop), _status
             )
         except OSError as exc:
             raise ToolError(f"Komut başlatılamadı: {exc.strerror or exc}") from exc
+        if outcome.exit_code == -1 and _CUT_SHORT.search(args.komut):
+            only_looked = only_reads(args.komut)
+            outcome = replace(
+                outcome, exit_code=0 if only_looked else -1, note="" if only_looked else _CUT_NOTE
+            )
         return ToolResult(
             _report(outcome, folder), is_error=outcome.exit_code != 0, quoted=bool(outcome.output)
         )
@@ -100,8 +108,7 @@ def _require_dir(folder: Path) -> None:
 def _payload(command: str) -> str:
     if not command.strip():
         raise ToolError("komut boş olamaz.")
-    # Komutun başarısı bloğun içinde okunmalı; dışarıda $? bloğun kendisini gösterir.
-    data = f"{command}\n$global:__nxOk=$?".encode("utf-8", "replace")
+    data = command.encode("utf-8", "replace")
     if len(data) > MAX_COMMAND_BYTES:
         raise ToolError("Komut çok uzun. Daha kısa adımlara böl; dosya içeriği yazmak için dosya_yaz kullan.")
     return base64.b64encode(data).decode("ascii")
@@ -137,7 +144,9 @@ def _execute(command: list[str], folder: Path, timeout: float, stop: threading.E
             else:
                 job.release()
         seconds = time.monotonic() - started
-        return _Outcome(None if reason else process.returncode, _read_output(output), seconds, reason)
+        code = process.returncode
+        code = code - 2**32 if code >= 2**31 else code  # Windows "exit -1"i 4294967295 olarak verir
+        return _Outcome(None if reason else code, _read_output(output.name), seconds, reason)
 
 
 def _wait(process: subprocess.Popen[bytes], output: IO[bytes], deadline: float, stop: threading.Event) -> str:
@@ -156,16 +165,24 @@ def _wait(process: subprocess.Popen[bytes], output: IO[bytes], deadline: float, 
             return "Çıktı çok büyüdü"
 
 
-def _read_output(output: IO[bytes]) -> str:
-    size = output.seek(0, os.SEEK_END)
-    output.seek(0)
-    if size <= HEAD_BYTES + TAIL_BYTES:
-        return _clean(output.read(size))
-    head = output.read(HEAD_BYTES)
-    output.seek(size - TAIL_BYTES)
-    tail = output.read(TAIL_BYTES)
+def _read_output(path: str) -> str:
+    # Komutun açtığı dosya konumu, arkada kalan süreçle ortaktır; ayrı açılmazsa araya onun yazdığı girer.
+    with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_TEMPORARY)) as output:
+        size = output.seek(0, os.SEEK_END)
+        output.seek(0)
+        if size <= 2 * SAMPLE_BYTES:
+            head = tail = _PADDING.sub(b"", output.read(size))
+            size = len(head)
+        else:
+            head = _PADDING.sub(b"", output.read(SAMPLE_BYTES))
+            output.seek(size - SAMPLE_BYTES)
+            tail = _PADDING.sub(b"", output.read(SAMPLE_BYTES))
     skipped = size - HEAD_BYTES - TAIL_BYTES
-    return f"{_clean(head)}\n[… ortadan {skipped} bayt çıkarıldı …]\n{_clean(tail)}"
+    if skipped <= 0:
+        return _clean(head)
+    return (
+        f"{_clean(head[:HEAD_BYTES])}\n[… ortadan {skipped} bayt çıkarıldı …]\n{_clean(tail[-TAIL_BYTES:])}"
+    )
 
 
 def _clean(data: bytes) -> str:
@@ -180,7 +197,7 @@ def _status(outcome: _Outcome) -> str:
     duration = f"{outcome.seconds:.1f} sn".replace(".", ",")
     if outcome.stopped:
         return f"{outcome.stopped}: komut ve başlattığı bütün süreçler {duration} sonra durduruldu."
-    return f"Çıkış kodu: {outcome.exit_code} ({duration})"
+    return " ".join(filter(None, [f"Çıkış kodu: {outcome.exit_code} ({duration})", outcome.note]))
 
 
 def _report(outcome: _Outcome, folder: Path) -> str:

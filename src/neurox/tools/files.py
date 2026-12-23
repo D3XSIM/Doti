@@ -117,13 +117,25 @@ def decode_text(data: bytes) -> TextFile | None:
     return None if controls * 100 > len(text) else TextFile(text, "cp1254")
 
 
+def _starts_as_utf8(path: Path) -> bool:
+    """Windows PowerShell işaretsiz dosyayı ANSI sayar, UTF-8 olduğunu ona söylemek gerekir."""
+    with path.open("rb") as file:
+        start = file.read(64 * 1024)
+    try:
+        codecs.getincrementaldecoder("utf-8")().decode(start)  # sonda yarım kalan harf hata sayılmaz
+    except UnicodeDecodeError:
+        return False
+    return b"\0" not in start
+
+
 def _load_text(path: Path, max_bytes: int, ctx: ToolContext) -> tuple[bytes, TextFile]:
     _require_file(path, ctx)
     size = path.stat().st_size
     if size > max_bytes:
+        encoding = " -Encoding UTF8" if _starts_as_utf8(path) else ""
         raise ToolError(
             f"Dosya çok büyük ({human_size(size)}): {path}. Bir bölümünü komut_calistir ile al: "
-            f"Get-Content -LiteralPath '{path}' -TotalCount 100"
+            f"Get-Content -LiteralPath '{path}' -TotalCount 100{encoding}"
         )
     data = path.read_bytes()
     decoded = decode_text(data)

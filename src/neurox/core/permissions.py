@@ -307,16 +307,21 @@ class PermissionEngine:
             return _ALLOW
         if any(self._matches(r, action, strict=True) for r in self._ask):
             return Decision(Verdict.ASK, "Sorma kuralı")
-        if self._is_allowed_by_rule(action):
+        if self._is_allowed_by([*self._allow, *self._session], action):
             if action.kind is ActionKind.COMMAND and self.tainted:
                 return Decision(Verdict.ASK, "Sohbete internetten içerik girdi, komutlar yeniden soruluyor.")
             return _ALLOW
         return self._default(action)
 
-    def _is_allowed_by_rule(self, action: Action) -> bool:
+    def covers(self, rules: Sequence[Rule], actions: Sequence[Action]) -> bool:
+        """Kullanıcının az önce verdiği kurallar bu işin tamamına yetiyor mu?"""
+        bound = self._bind(rules)
+        done = [a for a in actions if a.kind not in (ActionKind.READ, ActionKind.SEARCH)]
+        return bool(done) and all(self._is_allowed_by(bound, action) for action in done)
+
+    def _is_allowed_by(self, rules: Sequence[_Bound], action: Action) -> bool:
         # Klasör kuralı, o klasördeki anahtar dosyalarını ve kendiliğinden çalışan dosyaları kapsamaz.
         sensitive = action.kind in _FILE_KINDS and self._is_sensitive(action)
-        rules = [*self._allow, *self._session]
         return any(self._matches(r, action) and (r.is_exact or not sensitive) for r in rules)
 
     def _default(self, action: Action) -> Decision:

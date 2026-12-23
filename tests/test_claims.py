@@ -11,6 +11,10 @@ from neurox.core.claims import claim_questions, claims_work
         "Klasörün adı Gezi olarak değiştirildi.", "Uygulamayı açtım.", "OBS başarıyla yüklendi, kuruldu.",
         "Planı uyguladım.", "Dosyayı yeniden adlandırdım.", "Hesap makinesi açıldı.", "Hallettim!",
         "Dosya kalıcı olarak silinmiştir.", "Yedeğini aldım.", "Klasöre koydum.",
+        "İşlemi başarıyla gerçekleştirdim.", "Silme işlemi gerçekleştirildi.",
+        "Geri Dönüşüm Kutusu'na attım.",
+        "Raporu PDF'e çevirdim.", "Klasörü zip olarak sıkıştırdım.", "Eski mesajları arşivledim.",
+        "Dosya başarıyla silinmiş.", "Fotoğrafları iki klasöre ayırdım.", "Notları yeni dosyaya aktardım.",
     ],
 )  # fmt: skip
 def test_answer_that_says_the_work_is_done(answer):
@@ -22,7 +26,8 @@ def test_answer_that_says_the_work_is_done(answer):
     [
         "", "Sileyim mi?", "Şimdi ekleyeceğim.", "Dosyayı silemedim.", "Hiçbir şeyi değiştirmedim.",
         "Notta «sütü ekledim» yazıyor.", 'Komut: `Write-Output "sildim"`', "Yazdıklarını okudum, güzel.",
-        "Dil Türkçeye ayarlanmış.", "Sildiğin dosya duruyor.",
+        "Dil Türkçeye ayarlanmış.", "Sildiğin dosya duruyor.", "Dosyaya göz attım.",
+        "Metni İngilizceye çevirdim:", "Konuyu üç bölüme ayırdım.", "Notta 'sütü ekledim' yazıyor.",
     ],
 )  # fmt: skip
 def test_answer_that_claims_no_work(answer):

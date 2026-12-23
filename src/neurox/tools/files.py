@@ -463,14 +463,19 @@ class WriteTool(Tool[WriteArgs]):
 def _ask_for_sources(text: str, path: Path, ctx: ToolContext) -> None:
     """Küçük model araştırma raporunda kaynak yazmayı üç seferde bir unutuyor (docs/olcumler.md)."""
     is_report = len(text) >= MIN_REPORT_CHARS and path.suffix.lower() in _REPORT_SUFFIXES
-    if not is_report or not ctx.opened or ctx.reminded:
+    # Yeniden yalnızca başka bir dosyada ve o zamandan beri sayfa açıldıysa hatırlatılır: art arda reddedilen
+    # üç çağrıda araçlar kapanır ve hiçbir rapor yazılmazdı.
+    is_reminded = path in ctx.reminded or len(ctx.opened) in ctx.reminded.values()
+    if not is_report or not ctx.opened or is_reminded:
         return
-    text = html.unescape(text)
+    text = (
+        f"{text}\n{html.unescape(text)}"  # HTML'de & yerine &amp; yazılır; düz yazıdaki "&section" bozulurdu
+    )
     named = SeenLinks()
     named.hear(text)
     if not any(url in text or named.has(url) for url in [*ctx.opened, *ctx.opened.values()]):
         pages = "\n".join(f"- {url}" for url in dict.fromkeys(ctx.opened.values()))
-        ctx.reminded.append(path)
+        ctx.reminded[path] = len(ctx.opened)
         raise ToolError(
             'Henüz yazılmadı: yazıda kaynak yok. Sonuna "Kaynaklar" başlığıyla yararlandığın sayfaların '
             f"adresini ekleyip yeniden çağır:\n{pages}\nYazı internetteki bilgiye dayanmıyorsa ya da "

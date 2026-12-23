@@ -33,14 +33,21 @@ OpenAI uyumlu başka bir sunucu için: `uv run neurox adres http://127.0.0.1:123
 ## İnternet
 
 "Karadut budamasını araştır, masaüstüne rapor yaz" dersen NeuroX arar, uygun sayfaları okur ve kaynak
-adresleriyle birlikte rapor yazar. Arama için anahtar gerekmez: sözcükler Bing'e, o cevap vermezse sırayla
-Tavily ve Wikipedia'ya gider. Bu servisler çok sık aramayı geçici olarak engelleyebilir. Kendi
+adresleriyle birlikte rapor yazar. Arama için anahtar gerekmez: sözcükler Bing'e, o cevap vermez ya da uygun
+sonuç bulamazsa sırayla Tavily ve Wikipedia'ya gider. Bu servisler çok sık aramayı geçici olarak engelleyebilir. Kendi
 [Tavily](https://tavily.com) anahtarını eklersen önce o kullanılır: `uv run neurox anahtar ekle tavily`
 
 - Giriş isteyen, otomatik okumaya kapalı ya da içeriğini JavaScript ile yükleyen sayfalar okunamaz.
 - Yalnızca internetteki sayfalar açılır; modemin gibi yerel ağdaki adresler açılmaz.
 - Sayfadaki yazı komut sayılmaz. Sohbete internetten içerik girince, "hep izin ver" dediğin komutlar yeniden
-  sorulur. Model, okuduğu dosyalardaki bilgiyi taşıyabilecek bir adres yazarsa o da sorulur.
+  sorulur.
+- Bir dosya ya da komut çıktısı okunduktan, mesajına yazı yapıştırdıktan ya da telefon numarası gibi kişisel bir bilgi
+  yazdıktan sonra yalnızca senin yazdığın adresler ve arama sonuçları sorulmadan açılır. Kötü niyetli bir yazı, hangi
+  bağlantısının açıldığına bakarak okunan bilgiyi öğrenebildiği için sayfada ya da dosyada yazan bağlantılar her
+  mesajında site başına bir kez, modelin kendi yazdığı adresler ise hep sorulur ("İzinleri atla" modu dışında).
+  Dosyanda bir siteden tek bağlantı varsa o sorulmaz.
+- Arama sözcükleri sorulmaz: model okuduğu dosyadaki bir bilgiyi ararsa o bilgi arama servisine gider. İstemediğin
+  klasörleri `local_only_dirs` listesine yaz; onlar okunduktan sonra internete giden her iş, her modda sorulur.
 
 ## İzinler
 
@@ -51,9 +58,10 @@ Tavily ve Wikipedia'ya gider. Bu servisler çok sık aramayı geçici olarak eng
 | Düzenlemeleri kabul et | serbest | Masaüstü, Belgeler, İndirilenler ve çalışma klasöründe serbest | sorar |
 | İzinleri atla | serbest | serbest | serbest |
 
-Mod Shift+Tab ya da `/mod` ile değişir. "İzinleri atla" yalnızca `/mod atla` ile ve onayınla açılır. O modda da üç
+Mod Shift+Tab ya da `/mod` ile değişir. "İzinleri atla" yalnızca `/mod atla` ile ve onayınla açılır. O modda da dört
 durumda sana sorulur: çok şey silebilecek komut, okunan bir metinden kaynaklanabilecek ve isteğinde görünmeyen
-işte modelin ısrar etmesi, bunun için denetlenemeyecek kadar uzun komut. Parola
+işte modelin ısrar etmesi, bunun için denetlenemeyecek kadar uzun komut, "yalnızca yerel" bir klasör okunduktan
+sonra internete giden iş. Parola
 içerebilecek dosyalar öbür modlarda okunurken de sorulur. Disk biçimlendirme ve kullanıcı klasörünü silme gibi
 işlemler her modda engellidir. Bu denetim bir emniyet kemeridir, korumalı alan değildir: çalışan bir komut,
 senin hesabının yapabildiği her şeyi yapabilir.

@@ -144,7 +144,7 @@ async def _get(client: httpx.AsyncClient, url: str, host: str, may_visit: Callab
                 return await _receive(response, host)
             request = response.next_request  # yönlendiren cevabın gövdesi indirilmez, sınırsız olabilir
             if not may_visit(str(request.url)):
-                raise ToolError(f"{host} kullanıcının yasakladığı bir siteye yönlendiriyor, açılmadı.")
+                raise ToolError(f"{host}, izin kurallarının kapsadığı bir siteye yönlendiriyor; açılmadı.")
         finally:
             await response.aclose()
     raise httpx.TooManyRedirects("çok fazla yönlendirme", request=request)
@@ -209,7 +209,8 @@ def _kind(start: bytes, content_type: str) -> str:
     if "html" in content_type or head.startswith((b"<!doctype html", b"<html")):
         return "html"
     # Word ve Excel dosyasının türünde de "xml" geçer; içinde sıfır baytı olan yazı değildir.
-    is_binary = b"\0" in start and not start.startswith((b"\xff\xfe", b"\xfe\xff"))
+    is_utf16 = "utf-16" in content_type or start.startswith((b"\xff\xfe", b"\xfe\xff"))
+    is_binary = b"\0" in start and not is_utf16
     if not is_binary and (not content_type or any(name in content_type for name in _TEXT_TYPES)):
         return "metin"
     return ""

@@ -21,8 +21,17 @@ from neurox.core.command_guard import (
     spellings,
 )
 from neurox.core.config import PermissionRules, home_dir
-from neurox.core.links import SeenLinks, is_plain, urls_in, without_urls
+from neurox.core.links import (
+    SeenLinks,
+    addresses_in,
+    is_plain,
+    site_of,
+    urls_in,
+    without_urls,
+)
+from neurox.core.links import spellings as web_spellings
 from neurox.core.paths import display_path, resolve_path
+from neurox.core.readonly import only_reads
 from neurox.tools.base import Action, ActionKind, ToolError
 
 
@@ -63,8 +72,9 @@ _COMPOSED = Decision(
 )
 _FOLLOWED = Decision(
     Verdict.ASK,
-    "Dosya okunduktan sonra web sayfasındaki bağlantılar art arda açılıyor. Kötü niyetli bir sayfa, hangi "
-    "bağlantının açıldığına bakarak dosyadaki bilgiyi öğrenebilir. Siteyi tanımıyorsan reddet.",
+    "Bu bağlantı okunan bir sayfada ya da dosyada yazıyor. Kötü niyetli bir yazı, hangi bağlantısının "
+    "açıldığına bakarak sohbette okunan bilgiyi öğrenebilir. Siteyi tanımıyorsan reddet. İzin verirsen bu "
+    "sitenin bağlantıları bu istekte yeniden sorulmaz.",
 )
 _FILE_KINDS = {ActionKind.READ, ActionKind.WRITE, ActionKind.DELETE}
 _RULE = re.compile(r"^\s*(\w+)\s*(?:\[(.+?)\])?\s*\((.*)\)\s*$", re.DOTALL)
@@ -76,9 +86,19 @@ _NETWORK = re.compile(
     r"|ftp|sftp|scp|ssh|net\.(?:webclient|sockets|http))\b",
     re.IGNORECASE,
 )
-# Mesajda başkasının görmemesi gereken bir şey: e-posta adresi, kimlik, kart, telefon
-_PERSONAL = re.compile(r"\w@\w|(?<!\d)\d(?: ?\d){8,}")
+# Mesajda başkasının görmemesi gereken bir şey. Yalnızca bilinen biçimler aranır: yıllar ("2023 2024 2025"),
+# kitap numarası ve büyük sayılar sıradan sorularda da geçer.
+_PERSONAL = re.compile(
+    r"\w@[\w.-]+\.[^\W\d_]{2}"  # e-posta
+    r"|\b[A-Z]{2}\d\d(?: ?\d{4}){4}"  # IBAN
+    r"|(?<!\d)(?:"
+    r"(?:(?:\+|00)\d{1,3}|90|0)?[ .-]?\(?0?[2-5]\d\d\)?[ .-]?\d{3}[ .-]?\d\d[ .-]?\d\d"  # telefon
+    r"|[1-9]\d\d ?\d{3} ?\d{3} ?\d\d"  # TC kimlik
+    r"|[3-69]\d{3}(?:[ -]?\d{4}){3}"  # kart
+    r")(?!\d)"
+)
 _LONG_MESSAGE = 300
+_WEB_PAGE_NAME = re.compile(r"\.(?:x?html?|mht(?:ml)?|svg|url)\b", re.IGNORECASE)
 _WILDCARD = re.compile(r"[*?\[]")
 # Windows programları seçenekleri bitişik de alır: findstr /si, dir/b/s
 _RECURSES = re.compile(
@@ -201,12 +221,12 @@ def _command_denied_by(rule: Rule, command: str) -> bool:
 
 def _goes_online(action: Action) -> bool:
     if action.kind is ActionKind.APP:
-        return bool(_WEB.match(action.target))
+        return bool(_WEB.match(action.target)) or action.target.strip().casefold().endswith(_WEB_PAGES)
     if action.kind is ActionKind.COMMAND:
         # Web sayfası açmak da komuttur; içindeki bir resim adresi okunan bilgiyi taşıyabilir.
-        opens_page = action.target.rstrip(" \"'").casefold().endswith(_WEB_PAGES)
-        return opens_page or bool(_DOWNLOADS.search(action.target) or _NETWORK.search(action.target))
-    return action.kind is ActionKind.SEARCH
+        reaches = _WEB_PAGE_NAME.search(action.target) or _NETWORK.search(action.target)
+        return bool(_DOWNLOADS.search(action.target) or (reaches and not only_reads(action.target)))
+    return action.kind is ActionKind.SEARCH and not action.offline
 
 
 @dataclass(frozen=True, slots=True)
@@ -278,7 +298,8 @@ class PermissionEngine:
         self.touched_local_only = False  # "yalnızca yerel" içerik okundu
         self.links = SeenLinks()
         self._read_private = False  # dosya, komut çıktısı ya da yapıştırılan yazı okundu
-        self._followed = False  # o zamandan beri bu istekte bir sayfadaki bağlantı açıldı
+        self._followed: set[str] = set()  # bu istekte, o zamandan beri bağlantısı açılan siteler
+        self._approved: set[str] = set()  # bunlardan kullanıcının onayladıkları
         self._written: list[Path] = []
 
     def _bind(self, rules: Sequence[Rule], *, strict: bool = False) -> list[_Bound]:
@@ -371,7 +392,7 @@ class PermissionEngine:
 
     def _default(self, action: Action) -> Decision:
         if action.kind is ActionKind.SEARCH:
-            return self._decide_page(action.target)
+            return _ALLOW if action.offline else self._decide_page(action.target)
         if action.kind is ActionKind.READ:
             if self._is_secret(action.target):
                 return Decision(Verdict.ASK, "Parola veya anahtar içerebilecek bir dosya.")
@@ -384,13 +405,17 @@ class PermissionEngine:
         return _ASK
 
     def _decide_page(self, target: str) -> Decision:
-        """Arama sözcükleri ve bilinen adres serbesttir; modelin kendi yazdığı adres bilgi taşıyabilir."""
-        if self._followed and self.links.is_only_shown(target):
-            return _FOLLOWED  # her harf için bir bağlantı veren sayfa, parolayı açılış sırasından okurdu
-        if not _WEB.match(target) or self.links.has(target) or self.links.is_front_page(target):
+        """Arama sözcükleri, kullanıcının yazdığı adres ve arama sonucu serbesttir."""
+        if not _WEB.match(target) or self.links.is_chosen(target):
             return _ALLOW
+        if self.links.has(target):
+            return _ALLOW if not self._read_private or self._may_follow(target) else _FOLLOWED
         harmless = is_plain(target) or self.links.is_named_site(target) or not self.tainted
         return _ALLOW if harmless and not self._read_private else _COMPOSED
+
+    def _may_follow(self, target: str) -> bool:
+        site = site_of(target)
+        return site in self._approved or (self.links.is_only_choice(target) and site not in self._followed)
 
     def _decide_open(self, action: Action) -> Decision:
         """Adres ya da web sayfası açmak, içine konan veriyi dışarı gönderebilir."""
@@ -401,8 +426,7 @@ class PermissionEngine:
                 return _ALLOW
             if exposed or not is_plain(target):
                 return Decision(Verdict.ASK, "Adres dışarıya veri taşıyabilir.")
-            known = self.links.has(target) or self.links.is_front_page(target)
-            return _ALLOW if known or not self._read_private else _COMPOSED
+            return self._decide_page(target)
         if re.match(r"(?!ms-settings:)[a-z][a-z0-9+.-]+:", target, re.IGNORECASE):
             return Decision(Verdict.ASK, "Adres dışarıya veri taşıyabilir.")
         if target.casefold().endswith(_WEB_PAGES):
@@ -499,20 +523,42 @@ class PermissionEngine:
 
     def hear(self, text: str) -> None:
         """Kullanıcının mesajı. Yapıştırılan yazı, okunan dosya gibidir: içinde talimat da sır da olabilir."""
-        pasted = len(text) > _LONG_MESSAGE or "\n" in text.strip()
-        self.links.hear(text, pasted=pasted)
-        self._read_private |= pasted or bool(_PERSONAL.search(without_urls(text)))
-        self._followed = False
+        rest = without_urls(text).strip()
+        if pasted := "\n" in rest or len(rest) > _LONG_MESSAGE:
+            self.links.read(text)
+        else:
+            self.links.hear(text)
+        self._read_private |= pasted or bool(_PERSONAL.search(rest))
+        self._followed.clear()
+        self._approved.clear()
 
-    def may_visit(self, url: str) -> bool:
-        """Yönlendirilen adres reddetme kuralına takılıyor mu?"""
-        return self._decide_one(Action(ActionKind.SEARCH, url, ""), False).verdict is not Verdict.DENY
+    def spelled(self, url: str) -> str:
+        return self.links.spelled(url) if self._read_private else url
+
+    def may_visit(self, url: str, source: str) -> bool:
+        """``source`` açılırken ``url``ye yönlendirilebilir mi? ``source`` için sorulan yeniden sorulmaz."""
+        target, asked = (Action(ActionKind.SEARCH, address, "") for address in (url, source))
+        rules = [*self._deny, *(rule for rule in self._ask if not self._matches(rule, asked, strict=True))]
+        return not any(self._matches(rule, target, strict=True) for rule in rules)
 
     def composed_in(self, answer: str) -> list[str]:
         """Cevaptaki, içine okunan bilgi konmuş olabilecek adresler; tıklanınca o bilgi siteye gider."""
-        if not (self.tainted and self._read_private):
-            return []
-        return [url for url in dict.fromkeys(urls_in(answer)) if self._decide_page(url) is _COMPOSED]
+        bare = (url for url in addresses_in(answer) if "?" in url or self.links.is_seen_site(url))
+        urls = [*urls_in(answer), *bare]
+        return [url for url in dict.fromkeys(urls) if self._read_private and self._may_carry(url)]
+
+    def _may_carry(self, url: str) -> bool:
+        if self.links.is_exact(url) or self.links.is_front_page_of_seen(url):
+            return False
+        if self.links.has(url) and "#" not in url:
+            return False
+        # Dosya okuyunca yazılan her belge adresi için uyarmak, asıl uyarıyı da okunmaz yapardı.
+        return self.tainted or not is_plain(url)
+
+    def note_approved(self, actions: Sequence[Action]) -> None:
+        """Kullanıcı bir bağlantıya evet dedi; o sitenin ötekileri yeni mesaja kadar sorulmaz."""
+        followed = (a.target for a in actions if self._decide_page(a.target) is _FOLLOWED)
+        self._approved.update(map(site_of, followed))
 
     def note_executed(self, actions: Sequence[Action], *, cloud: bool = False) -> None:
         moved = next((a for a in actions if a.kind is ActionKind.DELETE), None)
@@ -521,8 +567,8 @@ class PermissionEngine:
                 self.touched_local_only = True
             if action.kind is ActionKind.COMMAND and _DOWNLOADS.search(action.target):
                 self.tainted = True
-            if self._read_private and self.links.is_only_shown(action.target):
-                self._followed = True
+            if self._read_private and not action.offline and self.links.has(action.target):
+                self._followed.add(site_of(action.target))
             if action.kind in (ActionKind.READ, ActionKind.COMMAND):
                 self._read_private = True
             elif action.kind is ActionKind.WRITE and (self._is_own(moved) if moved else action.detail):
@@ -555,7 +601,11 @@ class PermissionEngine:
             if bound.folder and bound.folder != os.path.normcase(str(action.cwd or self.cwd)):
                 return False
             return (_command_denied_by if strict else _command_allowed_by)(rule, action.target)
-        if not strict and _WEB.match(rule.pattern) and "*" not in rule.pattern:
+        if not _WEB.match(action.target):
+            return _fits(action.target.casefold(), rule.pattern.casefold())
+        if strict:
+            return any(_fits(form, rule.pattern.casefold()) for form in web_spellings(action.target))
+        if "*" not in rule.pattern:
             return action.target == rule.pattern  # adreste ? joker değildir, harfin büyüklüğü de önemlidir
         return _fits(action.target.casefold(), rule.pattern.casefold())
 

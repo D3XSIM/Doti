@@ -71,8 +71,8 @@ _CUT_TOO_LONG = "Cevap uzunluk sınırına takıldı ve yarım kaldı."
 _CUT_CALL = "Cevap yarıda kesildi, araç çalıştırılmadı."
 _CLAIM_RETRIED = "Model yaptığını söyledi ama hiçbir işlem yapılmadı; yeniden deneniyor."
 _COMPOSED_LINK = (
-    "Cevaptaki şu adres açılan sayfalarda yok, model kendisi yazdı. Tıklamadan önce içinde sana ait bir "
-    "bilgi olup olmadığına bak:"
+    "Cevaptaki şu adres okunan sayfalarda ve dosyalarda geçmiyor. Tıklamadan önce içinde sana ait bir bilgi "
+    "olup olmadığına bak:"
 )
 _CLAIM_FALSE = "Bu turda hiçbir değişiklik yapılmadı."
 _CLAIM_UNSURE = "Son işlem hata verdi; yapıldığı doğrulanmadı."
@@ -159,6 +159,7 @@ class _Turn:
     wanted: set[tuple[tuple, bool]] = field(default_factory=set)  # kullanıcının istediği anlaşılan işler
     insisted: set[tuple[tuple, bool]] = field(default_factory=set)  # bekletilince modelin ısrar ettikleri
     denied: set[str] = field(default_factory=set)  # kullanıcının reddettiği adlar
+    pointed_out: set[str] = field(default_factory=set)  # cevapta geçen, uyarısı verilmiş adresler
     granted: list[Rule] = field(default_factory=list)  # kullanıcının bu turda verdiği kurallar
 
 
@@ -179,6 +180,7 @@ class Agent:
         self.context = context
         context.may_read = lambda path: self.permissions.may_read(path, cloud=self.provider.is_cloud)
         context.may_visit = self.permissions.may_visit
+        context.spelled = self.permissions.spelled
         self.approver = approver
         self.config = config or AgentConfig()
         self.session_usage = Usage()
@@ -330,8 +332,9 @@ class Agent:
                 self.history.append(message)
             if message.text and not message.tool_calls:
                 self._provenance.answer(message.text)
-                if composed := self.permissions.composed_in(message.text):
-                    yield Notice(f"{_COMPOSED_LINK} {', '.join(composed)}", "uyarı")
+            if composed := set(self.permissions.composed_in(message.text)) - turn.pointed_out:
+                turn.pointed_out |= composed
+                yield Notice(f"{_COMPOSED_LINK} {', '.join(sorted(composed))}", "uyarı")
             if completed.stop_reason != "tool_calls":
                 for call in message.tool_calls:
                     self._add_result(call, ToolResult(_CUT_CALL, True))
@@ -768,6 +771,7 @@ class Agent:
             audit.record(call.name, actions, "durum değişti")
             return ToolResult(_CHANGED, True), ""
         turn.denied -= target_names(actions)  # kullanıcı fikrini değiştirdi
+        self.permissions.note_approved(actions)
         if reply.answer in (Answer.SESSION, Answer.ALWAYS):
             turn.granted += rules
         if reply.answer is Answer.SESSION:

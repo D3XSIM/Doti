@@ -132,3 +132,7 @@ async def test_real_name_of_a_look_alike_site_is_shown():
 
 def test_blank_letters_are_made_visible():
     assert visible("a\u3164b\u2800c") == "a\\u3164b\\u2800c"
+    assert visible("haber\ufe01\U000e0163\u180b\u0378") == "haber\\ufe01\\U000e0163\\u180b\\u0378"
+    assert visible("haber\ufe0f") == "haber\\ufe0f"
+    assert visible("⚠\ufe0f 1\ufe0f\u20e3 ❤\ufe0f") == "⚠\ufe0f 1\ufe0f\u20e3 ❤\ufe0f"  # emoji bozulmaz
+    assert visible("⚠\ufe0f\ufe0f") == "⚠\ufe0f\\ufe0f"

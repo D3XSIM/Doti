@@ -161,11 +161,11 @@ async def test_one_private_answer_is_enough_to_refuse(monkeypatch) -> None:
 )  # fmt: skip
 def test_bad_addresses(address: str) -> None:
     with pytest.raises(ToolError):
-        ReadPageTool().describe(PageArgs(adres=address), None)  # type: ignore[arg-type]
+        ReadPageTool().describe(PageArgs(adres=address), context())
 
 
 def test_scheme_may_be_left_out() -> None:
-    action = ReadPageTool().describe(PageArgs(adres="hurriyet.com.tr"), None)[0]  # type: ignore[arg-type]
+    action = ReadPageTool().describe(PageArgs(adres="hurriyet.com.tr"), context())[0]
     assert (action.kind, action.target) == (ActionKind.SEARCH, "https://hurriyet.com.tr")
 
 
@@ -346,6 +346,9 @@ async def test_office_file_is_not_shown_as_text(serve) -> None:
     text = "\ufeffmerhaba".encode("utf-16-le")
     serve(lambda _: httpx.Response(200, headers={"content-type": "text/plain"}, content=text))
     assert "merhaba" in await read("https://site.test/a.txt")
+    text = "İl;Nüfus".encode("utf-16-le")  # BOM yok, kodlamayı sunucu söylüyor
+    serve(lambda _: httpx.Response(200, headers={"content-type": "text/csv; charset=utf-16le"}, content=text))
+    assert "İl;Nüfus" in await read("https://site.test/a.csv")
 
 
 async def test_broken_compression_is_an_ordinary_error(serve) -> None:
@@ -442,8 +445,70 @@ def test_table_row_is_one_line_and_empty_cells_stay() -> None:
     rows = "<tr><th>İl</th><th>2023</th><th>2024</th></tr>"
     rows += "<tr><td><p>Ankara</p></td><td></td><td> <p>5</p> </td></tr>"
     assert everything(f"<table>{rows}</table>").splitlines() == ["İl | 2023 | 2024", "", "Ankara | | 5"]
+    split = "".join(
+        f"\n  <tr>\n    <td>{a}</td>\n    <td>{b}</td>\n  </tr>" for a, b in (("Ankara", "5"), ("İzmir", ""))
+    )
+    assert everything(f"<table>{split}\n</table>").splitlines() == ["Ankara | 5", "", "İzmir |"]
+    wide = "<td>\n" + " " * 400 + "Kalem</td><td>10 TL</td>"  # uzunluk, kaynaktaki boşluklarla ölçülmez
+    assert everything(f"<table><tr>{wide}</tr></table>") == "Kalem | 10 TL"
+    assert everything("<table><tr><td>5</td> kişi<td>4</td></tr></table>") == "5 kişi | 4"
     layout = f"<table><tr><td><h2>Başlık</h2><p>{'Uzun yazı. ' * 40}</p><p>Son</p></td></tr></table>"
     assert "\n# Başlık\n" in f"\n{everything(layout)}" and everything(layout).endswith("\nSon")
+
+
+def test_price_table_inside_a_layout_table_keeps_its_rows() -> None:
+    prices = (
+        ("Nikah salonu", "1500"),
+        ("Ruhsat", ""),
+        ("Cenaze aracı", ""),
+        ("Su abonesi", "40"),
+        ("Kazı izni", "900"),
+    )
+    rows = "".join(f"<tr><td>{name}</td><td>{price}</td></tr>" for name, price in prices)
+    page = f"<html><body><table><tr><td>Menü</td><td><table>{rows}</table></td></tr></table></body></html>"
+    read = _extract.read_html(page, "https://belediye.test/")
+    for text in (read.text, read.everything):
+        lines = [line.strip("| ") for line in text.splitlines() if line]
+        assert lines[-4:] == ["Ruhsat", "Cenaze aracı", "Su abonesi | 40", "Kazı izni | 900"]
+
+
+def test_old_prices_and_step_numbers_are_marked() -> None:
+    page = "<p>Fiyat: <del>15.000 TL</del><del></del> <b>12.000 TL</b></p>"
+    page += "<ol start='4'><li><p>Aç</p></li><li>Tak<ol><li>İç</li></ol></li><li>Bitir</li></ol>"
+    page += "<ul><li>Not</li></ul>"
+    lines = [line for line in everything(page).splitlines() if line]
+    assert lines == ["Fiyat: ~~15.000 TL~~ 12.000 TL", "4. Aç", "5. Tak", "1. İç", "6. Bitir", "Not"]
+    assert (
+        everything("<p>a<s aria-hidden='true'>b</s>c</p><pre aria-hidden='true'>d</pre><p>e   f</p>")
+        == "ac\n\ne f"
+    )
+
+
+def test_page_cannot_open_or_close_code() -> None:
+    code = "<pre>def g():\n    return 2</pre>"
+    for trick in ("<p>``` yaz</p>", "<pre>```js</pre>", "<p>&#0;&#1;\0\x01</p>", "<pre>a<pre>b</pre></pre>"):
+        text = _extract.read_html(
+            f"<html><body>{trick}<p>son   satır</p>{code}</body></html>", "https://a.test/"
+        )
+        assert "son satır" in text.everything and "\n    return 2" in text.everything, trick
+
+
+def test_code_in_a_list_or_a_quote_is_left_alone() -> None:
+    command = "find . -name \\*.log\nif x:\n    y = 1"
+    lead = "<p>Bu bölümde kurulum ayrıntılı olarak anlatılıyor ve örnekler veriliyor.</p>" * 4
+    for block in ("<ol><li><p>Paketi kurun:</p><pre>pip install x</pre></li><li>Bitti</li></ol>",
+                  "<blockquote><pre>pip install x</pre></blockquote>",
+                  "<p>Kod: <code>a``b</code></p>"):  # fmt: skip
+        body = f"{lead}{block}<p>my_config_file</p><pre>{command}</pre>"
+        text = _extract._article(f"<html><body><article>{body}</article></body></html>", "https://a.test/")
+        assert command in text and "my_config_file" in text, block
+
+
+def test_long_run_of_backslashes_is_quick() -> None:
+    start = time.monotonic()
+    _extract._unescape("\\" * 200_000 + "x")
+    _extract.read_html("<html><body><p>Yazı " + "\\(a " * 60_000 + "</p></body></html>", "https://a.test/")
+    assert time.monotonic() - start < 5
 
 
 def test_code_keeps_its_indentation() -> None:
@@ -457,7 +522,8 @@ def test_code_keeps_its_indentation() -> None:
     ("escaped", "want"),
     [("quick\\_start", "quick_start"), ("a\\*b \\[1\\]", "a*b [1]"), ("`x\\_y` ve z\\_t", "`x\\_y` ve z_t"),
      ("C:\\\\\\_ek", "C:\\_ek"), ("1\\. madde", "1. madde"), ("\\# etiket", "# etiket"), ("- \\- x", "- - x"),
-     ("C:\\yol", "C:\\yol")],
+     ("C:\\yol", "C:\\yol"), ("\\.git klasörü", "\\.git klasörü"), ("\\+90 ile", "\\+90 ile"),
+     ("2024\\-2025", "2024\\-2025"), ("- \\-v seçeneği", "- \\-v seçeneği"), ("\\> büyük", "> büyük")],
 )  # fmt: skip
 def test_markdown_escapes_are_undone(escaped: str, want: str) -> None:
     assert _extract._unescape(escaped) == want
@@ -470,6 +536,9 @@ def test_questions_that_open_their_answers_are_read() -> None:
     )
     text = everything(page)
     assert "# İade süresi kaç gün?\n\n14 gün" in text and "Kargo ücretli mi?" in text and "Sepete" not in text
+    page = "<button aria-expanded='false'>Kargo ücreti</button><span>25 TL</span>"
+    assert everything(page) == "Kargo ücreti\n25 TL"
+    assert everything("<p>Bir <button>Kopyala</button> cümle.</p>") == "Bir cümle."
 
 
 def test_hidden_article_does_not_drop_the_next_header() -> None:
@@ -500,6 +569,17 @@ def test_page_with_unclosed_styling_is_read_to_the_end() -> None:
     assert "son bilgi" in found.everything and not found.note
     deep = _extract.read_html("<html><body>" + "<div>x" * 400 + "<p>son bilgi</p>", "https://site.test/")
     assert "sonu okunamadı" in deep.note
+    lines = "<center>Tel: 0312 555 10</center><center>20 Oda</center>"
+    page = page.replace("<p>son bilgi", f"{lines}<p>son bilgi")
+    assert "0312 555 10\n\n20 Oda" in _extract.read_html(page, "https://site.test/").everything
+    for healthy in (
+        "<depth>5</depth>",
+        "<i data-depth='1' data-depth='2'>x</i>",
+        "<my-depth-chart>x</my-depth-chart>",
+    ):
+        assert not _extract.read_html(
+            f"<html><body>{healthy}<p>yazı</p></body></html>", "https://a.test/"
+        ).note
 
 
 def test_date_of_a_related_story_is_not_the_date_of_the_page() -> None:
@@ -611,7 +691,10 @@ def test_price_rows_are_found_even_without_the_word() -> None:
 @pytest.mark.parametrize(
     ("query", "want"),
     [("dolar kuru", True), ("fiyatı", True), ("ne kadar", True), ("cost of living", True),
-     ("kuru fasulye", False), ("Costa Rica", False), ("yolculuk ne kadar sürer", False)],
+     ("usd kuru", True), ("euro tl kuru", True), ("dolar/tl kuru", True), ("altın kuru", True),
+     ("döviz kurları", True), ("yeni kuru fasulye", False), ("altın renkli kuru çiçek", False),
+     ("euro kurumları", False), ("kuru fasulye", False), ("Costa Rica", False),
+     ("yolculuk ne kadar sürer", False)],
 )  # fmt: skip
 def test_questions_about_a_price(query: str, want: bool) -> None:
     assert bool(_extract._ASKS_PRICE.search(_extract.fold(query))) is want
@@ -677,7 +760,8 @@ async def test_only_links_that_were_shown_count_as_seen(serve) -> None:
     result = await ReadPageTool().run(PageArgs(adres="https://site.test/a"), context())
     assert "https://b.test/kaynak?no=5" in result.shown_links
     assert not [link for link in result.shown_links if link not in result.text]
-    assert result.links == ["https://site.test/a"] * 2  # istenen ve varılan
+    assert result.shown_links[:2] == ["https://site.test/a"] * 2  # istenen ve varılan
+    assert not result.links  # açılmış olması, içindeki bağlantıyı arama sonucu yapmaz
 
 
 async def test_short_link_that_was_asked_for_is_shown(serve) -> None:
@@ -694,7 +778,7 @@ async def test_opened_pages_are_remembered_for_the_report(serve) -> None:
     for _ in range(2):
         result = await ReadPageTool().run(PageArgs(adres="https://site.test/a"), ctx)
     assert ctx.opened == {"https://site.test/a": "https://site.test/yeni"}
-    assert result.links == ["https://site.test/a", "https://site.test/yeni"]
+    assert result.shown_links[:2] == ["https://site.test/a", "https://site.test/yeni"]
 
 
 async def test_stuck_reader_is_abandoned(monkeypatch) -> None:

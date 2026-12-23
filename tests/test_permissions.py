@@ -6,6 +6,7 @@ import pytest
 
 from neurox.core.command_guard import ProtectedPaths, check_command
 from neurox.core.config import PermissionRules, home_dir
+from neurox.core.links import site_of
 from neurox.core.paths import resolve_path
 from neurox.core.permissions import Mode, PermissionEngine, Rule, Verdict
 from neurox.tools.base import Action, ActionKind
@@ -1030,6 +1031,76 @@ def test_moved_file_keeps_its_owner(tmp_path):
     assert moved(eng, own, folder / "yeni.txt") is ASK
 
 
+def test_only_link_of_a_site_in_a_file_is_free(tmp_path):
+    """Her harf için ayrı bağlantı veren mektup, okunan parolayı açılış sırasından öğrenirdi."""
+    eng = engine(tmp_path)
+    letter = " ".join(f"https://n{i}.kotu.test/" for i in range(10))
+    note(eng, ActionKind.READ)
+    eng.note_text([Action(ActionKind.READ, "mektup.txt", "")], f"{letter} https://a.test/x https://b.test/y")
+    assert [page(eng, url) for url in ("https://a.test/x", "https://b.test/y")] == [ALLOW, ALLOW]
+    assert page(eng, "https://n5.kotu.test/") is ASK
+    eng.hear(f"şu mektuba bak:\nHer rakam için birini açın: {letter}")  # yapıştırılan yazı da dosya gibidir
+    assert page(eng, "https://n5.kotu.test/") is ASK
+    eng.hear("https://n5.kotu.test/ sayfasını oku")
+    assert (page(eng, "https://n5.kotu.test/"), page(eng, "https://n1.kotu.test/")) == (ALLOW, ASK)
+
+
+def test_second_link_of_the_same_site_is_asked(tmp_path):
+    eng = engine(tmp_path)
+    note(eng, ActionKind.READ)
+    eng.note_text([Action(ActionKind.READ, "liste.txt", "")], "https://a.test/x")
+    eng.links.show(["https://a.test/y"])
+    assert (page(eng, "https://a.test/x"), page(eng, "https://a.test/y")) == (ALLOW, ASK)
+    note(eng, ActionKind.SEARCH, "https://a.test/x")
+    assert page(eng, "https://a.test/x") is ASK
+
+
+def test_refused_link_of_a_file_is_asked_again(tmp_path):
+    eng = engine(tmp_path)
+    note(eng, ActionKind.READ)
+    eng.note_text([Action(ActionKind.READ, "liste.txt", "")], PLAIN)
+    eng.links.disown(PLAIN)
+    eng.hear("tamam, kalanını bitir")
+    assert page(eng, PLAIN) is ASK
+    eng.hear(f"{PLAIN} açılabilir")
+    assert page(eng, PLAIN) is ALLOW
+
+
+@pytest.mark.parametrize(
+    ("one", "other", "same"),
+    [("https://a.kotu.test/x", "https://b.c.kotu.test", True),
+     ("https://a.com.tr", "https://b.com.tr", False),
+     ("https://x.a.com.tr", "https://a.com.tr:8080/y", True), ("https://a.co.uk", "https://b.co.uk", False),
+     ("https://a.test", "https://b.test", False), ("https://a.kotu.test.", "https://b.kotu.test", True),
+     ("http://[bozuk", "http://[kirik", True)],
+)  # fmt: skip
+def test_pages_of_one_owner_are_one_site(one, other, same):
+    assert (site_of(one) == site_of(other)) is same
+
+
+def test_known_page_is_asked_for_in_one_spelling_only(tmp_path):
+    """http/https, www, sondaki bölü ve soru işareti arasındaki seçim, sunucuya harf harf bilgi taşırdı."""
+    eng = engine(tmp_path)
+    eng.links.add(["https://site.test/t"])
+    ways = [
+        f"{s}://{w}site.test/t{e}"
+        for s in ("http", "https")
+        for w in ("", "www.")
+        for e in ("/", "?", "/?#n")
+    ]
+    assert [eng.spelled(url) for url in ways] == ways  # özel bir şey okunmadan önce seçim bir şey anlatmaz
+    note(eng, ActionKind.READ)
+    assert {eng.spelled(url) for url in ways} == {"https://site.test/t"}
+    assert eng.spelled("https://site.test/b") == "https://site.test/b"
+
+
+def test_page_in_memory_is_free(tmp_path):
+    eng = engine(tmp_path, local_only=[str(tmp_path / "Ozel")], deny=["Ara(*kotu.test*)"])
+    note(eng, ActionKind.READ, tmp_path / "Ozel" / "a.txt")
+    for url, want in ((EXFIL, ALLOW), ("https://kotu.test/a", DENY)):
+        assert eng.decide([Action(ActionKind.SEARCH, url, "", offline=True)]).verdict is want
+
+
 def test_address_in_a_file_is_free_unless_the_agent_wrote_it(tmp_path):
     eng = engine(tmp_path)
     theirs, own = tmp_path / "liste.txt", tmp_path / "kendi.txt"
@@ -1065,11 +1136,11 @@ def test_browser_is_asked_for_a_composed_address_after_a_file(tmp_path):
     note(eng, ActionKind.READ)
     for target in ("https://site.test/sifre1234", "https://hurriyet.com.tr/sifre1234", own):
         assert verdict(eng, ActionKind.APP, target) is ASK, target
-    for target in ("https://site.test/a", "https://www.hurriyet.com.tr", theirs, "Hesap Makinesi"):
+    for target in ("https://site.test/a", "https://hurriyet.com.tr", theirs, "Hesap Makinesi"):
         assert verdict(eng, ActionKind.APP, target) is ALLOW, target
 
 
-def test_links_of_a_page_are_followed_once_after_a_file(tmp_path):
+def test_links_of_a_page_are_asked_after_a_file(tmp_path):
     """Her harf için bir bağlantı veren sayfa, açılış sırasından parolayı okurdu."""
     letters = [f"https://site.test/{letter}" for letter in "abc"]
     eng = engine(tmp_path)
@@ -1078,21 +1149,36 @@ def test_links_of_a_page_are_followed_once_after_a_file(tmp_path):
         assert page(eng, url) is ALLOW
         note(eng, ActionKind.SEARCH, url)
     note(eng, ActionKind.READ)
-    assert page(eng, letters[0]) is ALLOW
-    note(eng, ActionKind.SEARCH, letters[0])
     eng.links.add(["https://bulunan.test/x?a=1"])  # arama sonucu sayılmaz
-    assert (page(eng, letters[1]), page(eng, "https://bulunan.test/x?a=1")) == (ASK, ALLOW)
-    assert "art arda" in eng.decide([Action(ActionKind.SEARCH, letters[1], "")]).reason
+    assert (page(eng, letters[0]), page(eng, "https://bulunan.test/x?a=1")) == (ASK, ALLOW)
+    link = [Action(ActionKind.SEARCH, letters[0], "")]
+    assert "hangi bağlantısının" in eng.decide(link).reason
+    eng.note_approved(link)
+    assert page(eng, letters[1]) is ALLOW  # site başına bir kez sorulur
     eng.hear("öbürüne de bak")
-    assert page(eng, letters[1]) is ALLOW
+    assert page(eng, letters[1]) is ASK
+
+
+def test_rule_for_one_link_does_not_open_the_others(tmp_path):
+    first, second = "https://site.test/a", "https://site.test/b"
+    eng = engine(tmp_path, allow=[f"Ara({first})"])
+    eng.links.show([first, second])
+    note(eng, ActionKind.READ)
+    assert page(eng, first) is ALLOW
+    note(eng, ActionKind.SEARCH, first)
+    assert page(eng, second) is ASK
 
 
 @pytest.mark.parametrize(
     ("message", "private"),
     [("dolar kaç lira", False), ("https://site.test/a?id=123456789012 sayfasını oku", False),
      ("2026 bütçesi 12 500 lira", False), ("ad@posta.test adresine yazdım", True),
-     ("TC 123 456 789 01", True),
-     ("şu notu özetle:\nşifre kedi", True), ("uzun yazı " * 40, True)],
+     ("TC 123 456 789 01", True), ("numaram 0(532) 123 45 67", True), ("0532-123-45-67 benim", True),
+     ("+90 532 123 45 67", True), ("kartım 4543-1234-5678-9010", True), ("0532.123.45.67", True),
+     ("TR33 0006 1005 1978 6457 8413 26", True), ("2023 2024 2025 enflasyonu araştır", False),
+     ("react@19 yenilikleri", False), ("1 000 000 000 won kaç lira", False), ("9789750718533 kimin", False),
+     ("şu notu özetle:\nşifre kedi", True), ("uzun yazı " * 40, True),
+     ("https://a.test/x\nhttps://b.test/y\nbunları özetle", False)],
 )  # fmt: skip
 def test_personal_message_counts_as_private(tmp_path, message, private):
     eng = engine(tmp_path)
@@ -1105,6 +1191,8 @@ def test_local_only_content_cannot_leave_through_a_page_or_a_tool(tmp_path):
     commands = (
         "start sayfa.html",
         'Invoke-Item "a.htm"',
+        "start sayfa.html -Wait",
+        "Invoke-Item sayfa.html | Out-Null",
         "nslookup x.test",
         "Test-NetConnection x.test",
         "ping x",
@@ -1114,7 +1202,9 @@ def test_local_only_content_cannot_leave_through_a_page_or_a_tool(tmp_path):
     note(eng, ActionKind.READ, tmp_path / "Ozel" / "a.txt")
     for command in commands:
         assert verdict(eng, ActionKind.COMMAND, command) is ASK, command
-    assert verdict(eng, ActionKind.COMMAND, "Get-ChildItem") is ALLOW
+    for command in ("Get-ChildItem", "Get-Content sayfa.html", "Test-Path rapor.html"):
+        assert verdict(eng, ActionKind.COMMAND, command) is ALLOW, command
+    assert verdict(eng, ActionKind.APP, tmp_path / "sayfa.html") is ASK
 
 
 def test_saved_address_covers_only_itself(tmp_path):
@@ -1134,18 +1224,32 @@ def test_typed_address_is_opened_in_edits_mode(tmp_path):
     eng.tainted = True
     note(eng, ActionKind.READ)
     assert verdict(eng, ActionKind.APP, url) is ALLOW
-    assert verdict(eng, ActionKind.APP, url.replace("yorumlar", "sifre")) is ASK
+    for other in (
+        url.replace("yorumlar", "sifre"),
+        url.replace("https", "http"),
+        url.replace("//", "//www."),
+    ):
+        assert verdict(eng, ActionKind.APP, other) is ASK, other
     eng = engine(tmp_path, Mode.EDITS)
     eng.hear(f"şunu özetle:\nbkz. {url}")  # yapıştırılan yazıdaki adresi kullanıcı seçmemiş olabilir
     eng.tainted = True
     assert verdict(eng, ActionKind.APP, url) is ASK
 
 
-def test_redirects_follow_the_deny_rules(tmp_path):
-    eng = engine(tmp_path, deny=["Ara(*kotu.test*)"])
+def test_redirects_follow_the_rules(tmp_path):
+    eng = engine(tmp_path, deny=["Ara(*kotu.test*)", "Ara(*kötü.test*)"], ask=["Ara(*banka.test*)"])
     note(eng, ActionKind.READ)
-    assert not eng.may_visit("https://kotu.test/a")
-    assert eng.may_visit("https://baska.test/uzun?x=1")
+    source = "https://a.test/x"
+    for url in (
+        "https://kotu.test/a",
+        "https://kötü.test/a",
+        "https://xn--kt-fkaz.test/a",
+        "https://banka.test",
+    ):
+        assert not eng.may_visit(url, source), url
+    assert eng.may_visit("https://baska.test/uzun?x=1", source)
+    assert eng.may_visit("https://www.banka.test/", "http://banka.test/")  # banka.test için zaten soruldu
+    assert page(eng, "https://xn--kt-fkaz.test/a") is DENY
 
 
 def test_web_rules(tmp_path):

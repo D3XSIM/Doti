@@ -35,7 +35,12 @@ _CONTROL = re.compile(
 )
 _BIDI = re.compile("[\u202a-\u202e\u2066-\u2069]")
 
-_BLANK = "\u034f\u115f\u1160\u2800\u3164\uffa0"  # harf sayılan ama boş görünen karakterler
+# Harf ya da işaret sayılan ama ekranda görünmeyen karakterler. U+FE0F emojilerin parçasıdır, orada kalır.
+_BLANK = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0e\uffa0\U000e0100-\U000e01ef]"
+    "|(?<=[\x00-\x7f\\w\ufe0f])\ufe0f(?!\u20e3)"
+)
+_HIDDEN = ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp")
 
 _FINISH = {
     "adım_sınırı": "Adım sınırına ulaşıldı. Devam etmek için “devam et” yaz.",
@@ -55,11 +60,11 @@ def visible(text: str) -> str:
     ``clean`` burada kullanılamaz; sildiği parça yine de çalışırdı.
     """
     lines = text.replace("\r\n", "\n").replace("\r", "␍\n")
+    blanks = {match.start() for match in _BLANK.finditer(lines)}
     return "".join(
-        c if c in "\n\t" or (unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co", "Zl", "Zp")
-                             and c not in _BLANK)
+        c if c in "\n\t" or (unicodedata.category(c) not in _HIDDEN and i not in blanks)
         else c.encode("unicode_escape", "surrogatepass").decode("ascii")
-        for c in lines
+        for i, c in enumerate(lines)
     )  # fmt: skip
 
 

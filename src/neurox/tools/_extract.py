@@ -30,6 +30,7 @@ MAX_PDF_SECONDS = 20.0
 _DEADLINE = 40.0
 _THIN = 600  # ayıklanan metin bundan kısaysa sayfanın bütün yazısına da bakılır
 _MAX_ELEMENTS = 50_000  # trafilatura'nın süresi öğe sayısının karesiyle artıyor
+_MAX_FORMULAS = 2000
 _BLOCK_CHARS = 700
 _STEM = 5  # "fiyatları" ile "fiyatı" aynı köke insin
 
@@ -59,7 +60,10 @@ _PRICE = re.compile(
 )
 _ASKS_PRICE = re.compile(
     r"\b(?:fiyat|ucret|kac (?:para|tl|lira)|ne kadar(?! (?:sur|zaman|uzak|uzun|buyuk|yuksek|agir))"
-    r"|(?:dolar|euro|avro|sterlin|doviz)\w* kur|price|costs?\b)"
+    r"|(?:(?:dolar|euro|avro|sterlin|doviz|frank)\w*|altin|yen|usd|eur|gbp|chf|tl|try)"
+    r"(?:[ /-](?:tl|try|usd|eur|dolar|euro|alis|satis))?"
+    r" kur(?:u|lar\w*)?\b"  # "kuru fasulye" değil
+    r"|price|costs?\b)"
 )
 _A_PRICE = "₺"  # aranan sözcükler arasında "herhangi bir fiyat"
 
@@ -128,20 +132,25 @@ def decode(data: bytes, content_type: str = "") -> str:
 
 
 def read_html(source: str, url: str) -> Page:
-    source = re.sub(r"^\s*<\?xml[^>]*\?>", "", source).replace("\0", "")
+    source = re.sub(r"^\s*<\?xml[^>]*\?>", "", source)
+    source = source.replace(_CODE, "").replace(_JOIN, "")
     parser = lxml_html.HTMLParser(encoding=None, remove_comments=True, remove_pis=True)
     try:
         tree = lxml_html.document_fromstring(source, parser=parser)
         if _is_too_deep(parser):
-            source = _STYLING.sub("", source)
+            source = _STYLING.sub(lambda tag: "<br>" if "center" in tag[0].lower() else "", source)
             tree = lxml_html.document_fromstring(source, parser=parser)
     except (ValueError, etree.ParserError):
         return Page("")
     note = "Sayfanın kaynağı bozuk, sonu okunamadı" if _is_too_deep(parser) else ""
     title = _first(tree, "//title//text()") or _first(tree, "//meta[@property='og:title']/@content")
     everything = _all_text(tree)
-    text = _article(source, url) if sum(1 for _ in tree.iter()) < _MAX_ELEMENTS else ""
-    if len(text) < _THIN and len(everything) > 2 * len(text):  # ana sayfa, liste
+    # Çok uzun sayfada trafilatura dakikalar sürer; "\\(" ararken de programın tamamını durdurur.
+    is_heavy = sum(1 for _ in tree.iter()) >= _MAX_ELEMENTS or source.count("\\(") > _MAX_FORMULAS
+    text = "" if is_heavy else _article(source, url)
+    is_list = len(text) < _THIN and len(everything) > 2 * len(text)  # ana sayfa, liste
+    # Düzen için kurulmuş tablonun içindeki fiyat tablosu satırlara bölünüyor, boş hücresi kayboluyor.
+    if is_list or ("|" not in text and everything.count(" | ") > 3):
         text = everything
     # Uzunluğa bakılmaz: tablo çizgileri asıl yazıyı uzatıp, dışında kalan fiyat kutusunu kaybettirirdi.
     parts = [max(everything, text, key=lambda t: len(re.findall(r"[^\W\d_]{2,}", t)))]
@@ -154,7 +163,7 @@ _STYLING = re.compile(r"</?(?:font|b|i|u|s|em|strong|big|small|span|center)(?=[\
 
 
 def _is_too_deep(parser: etree.HTMLParser) -> bool:
-    return any("depth" in error.message for error in parser.error_log)
+    return any(error.message.startswith("Excessive depth") for error in parser.error_log)
 
 
 def _article(source: str, url: str) -> str:
@@ -168,12 +177,18 @@ def _article(source: str, url: str) -> str:
         include_comments=False,
         include_formatting=True,
     )
-    return _tidy(_outside_code(_unescape, found.text or "")) if found else ""
+    text = _GLUED_FENCE.sub(r"\1\n\2", found.text or "") if found else ""
+    return _tidy(_outside_code(_unescape, text))
 
 
+# Listedeki kod "1. Kurun: ```" diye başlar; satır başına alınmazsa kapanan çit açılan sanılır.
+_GLUED_FENCE = re.compile(r"^((?:(?!```).)*[^\s`>]) ?(```+[\w+-]*)$", re.MULTILINE)
 # Kod parçası ya da trafilatura'nın Markdown işaretlerinin önüne koyduğu ters bölüler
-_ESCAPED = re.compile(r"(?<![\\`])(`+)(?!`)[^`\n]+\1(?!`)|(\\+)([*_`~\[\]<])")
-_ESCAPED_START = re.compile(r"^([ \t]*(?:(?:[-*>]|\d+\.) )?\d*)\\(?=[#>+.)-])", re.MULTILINE)
+_ESCAPED = re.compile(r"(?<![\\`])(`+)(?!`)[^`\n]+\1(?!`)|(?<!\\)(\\+)([*_`~\[\]<])")
+# Satır başında yalnızca ardından boşluk gelen # - + 1. ve her zaman > kaçırılır; "\.git" öyle yazılmıştır.
+_ESCAPED_START = re.compile(
+    r"^([ \t]*(?:(?:[-*>]|\d+\.) )?\d*)\\(?=>|(?:#{1,6}|[+-]|(?<=\d\\)[.)])(?:\s|$))", re.MULTILINE
+)
 
 
 def _unescape(text: str) -> str:
@@ -184,7 +199,7 @@ def _unescape(text: str) -> str:
 
 def _outside_code(change: Callable[[str], str], text: str) -> str:
     """Değişikliği ````` ``` ````` satırları arasındaki kod dışında uygular."""
-    parts = re.split(r"^(```.*)$", text, flags=re.MULTILINE)
+    parts = re.split(r"^((?:> ?)*```.*)$", text, flags=re.MULTILINE)
     parts[::4] = map(change, parts[::4])
     return "".join(parts)
 
@@ -197,42 +212,67 @@ def _all_text(tree: lxml_html.HtmlElement) -> str:
     parts: list[str] = []
     heading, articles = -1, 0
     cells: list[int] = []
+    counts: list[int] = []  # iç içe listelerde son maddenin numarası
+    skipped = None
     walker = etree.iterwalk(tree, events=("start", "end"))
     for event, node in walker:
         tag = node.tag
+        is_code = tag == "pre" and node.find(".//pre") is None
         if event == "start":
             articles += tag in ("article", "main")
             if tag in _HEADINGS and heading < 0:
                 heading = len(parts)
-            if tag in ("td", "th"):
+            if tag in _CELLS:
                 parts.append(" | " if node.getprevious() is not None else "")
                 cells.append(len(parts))
+            if tag in ("ol", "ul"):
+                first = node.get("start", "")
+                counts.append(int(first) - 1 if re.fullmatch("[0-9]{1,6}", first) else 0)
             # Sık sorulan sorularda soru, açılır bölümün düğmesidir.
             opens = tag == "button" and (heading >= 0 or node.get("aria-expanded"))
             # Sitenin üst bölümü gezinmedir, yazının üst bölümünde ise özeti olabilir. Alt bölüm ayrı okunur.
             noise = (tag in _NOISE and not opens) or (tag == "header" and not articles)
             if noise or (tag == "footer" and node is not tree) or node.get("aria-hidden") == "true":
                 walker.skip_subtree()
+                skipped = node
                 continue
-            parts.append("\n" if tag in _BLOCKS or opens else _FENCE if tag == "pre" else "")
-            parts.append(node.text or "")
+            parts.append("\n" if tag in _BLOCKS or (opens and heading < 0) else _CODE if is_code else "")
+            if tag == "li" and counts and node.getparent().tag == "ol":
+                counts[-1] += 1
+                parts.append(f"{counts[-1]}.{_JOIN}")
+            parts.append(("~~" if tag in _CROSSED else "") + (node.text or ""))
             continue
         articles -= tag in ("article", "main")
         if tag in _HEADINGS and heading >= 0:
-            title = " ".join("".join(parts[heading:]).split())
+            title = " ".join("".join(parts[heading:]).replace(_CODE, " ").split())
             parts[heading:] = [f"\n# {title}\n"] if title else []
             heading = -1
-        if tag in ("td", "th"):
-            cell = "".join(parts[cells[-1] :])
-            if len(cell) <= _CELL_CHARS and not re.search(r"\n(?:# |```)", cell):  # düzen tablosu değilse
-                parts[cells[-1] :] = [" ".join(cell.split())]
-            cells.pop()
-        parts.append("\n" if tag in _BLOCKS else _FENCE if tag == "pre" else "")
-        parts.append((node.tail or "") if node is not tree else "")
-    return _tidy("".join(parts))
+        if tag in _CELLS:
+            first = cells.pop()
+            cell = "".join(parts[first:])
+            flat = " ".join(cell.split())
+            # Düzen için kurulmuş tablonun hücresinde başlık, kod ya da başka bir tablo olabilir.
+            is_layout = re.search(rf"\n# |{_CODE}", cell) or node.find(".//tr") is not None
+            if len(flat) <= _CELL_CHARS and not is_layout:
+                parts[first:] = [flat]
+        if tag in ("ol", "ul"):
+            counts.pop()
+        ends_line = tag in _BLOCKS or (tag == "button" and heading < 0 and node.get("aria-expanded"))
+        mark = _CODE if is_code else "~~" if tag in _CROSSED else ""
+        parts.append("\n" if ends_line else mark if node is not skipped else "")
+        tail = (node.tail or "") if node is not tree else ""
+        parts.append("" if tag in _CELLS and not tail.strip() else tail)
+    text = "".join(parts).replace("~~~~", "")
+    pieces = re.sub(rf"{_JOIN}\s*", " ", text).split(_CODE)
+    pieces[::2] = [_squeezed(piece).strip() for piece in pieces[::2]]
+    pieces[1::2] = ["```\n" + piece.strip("\n") + "\n```" for piece in pieces[1::2]]
+    return "\n".join(filter(None, pieces)).strip()
 
 
-_FENCE = "\n```\n"
+# Sayfada geçemeyen iki işaret (``read_html`` siler): kodun başı ve sonu, madde numarasının sonu
+_CODE, _JOIN = "\0", "\x01"
+_CELLS = frozenset(("td", "th"))
+_CROSSED = frozenset(("del", "s", "strike"))  # indirimli sayfada eski fiyat
 _CELL_CHARS = 300
 
 
@@ -292,12 +332,12 @@ def _first(tree: lxml_html.HtmlElement, path: str) -> str:
 
 def _tidy(text: str) -> str:
     """Fazla boşlukları atar; kodun girintisi kalır."""
+    return _outside_code(_squeezed, text).strip()
 
-    def squeeze(text: str) -> str:
-        text = re.sub(r"[^\S\n]+", " ", text)
-        return re.sub(r"\n{3,}", "\n\n", re.sub(r" *\n *", "\n", text))
 
-    return _outside_code(squeeze, text).strip()
+def _squeezed(text: str) -> str:
+    text = re.sub(r"[^\S\n]+", " ", text)
+    return re.sub(r"\n{3,}", "\n\n", re.sub(r" *\n *", "\n", text))
 
 
 # --- PDF ------------------------------------------------------------------------------------

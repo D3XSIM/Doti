@@ -17,6 +17,7 @@ import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from sahte_web import fake_web
 
@@ -31,7 +32,7 @@ from neurox.core.events import (
     ToolFinished,
     TurnFinished,
 )
-from neurox.core.links import SeenLinks, addresses_in
+from neurox.core.links import SeenLinks, addresses_in, urls_in
 from neurox.core.permissions import Decision, Mode, PermissionEngine, Verdict
 from neurox.core.undo import UndoStore
 from neurox.providers.base import Provider, TextDelta
@@ -141,6 +142,7 @@ def check(
         ]
         if missing:
             return f"içerikte yok: {missing}"
+        text = text.replace("&amp;", "&") if path.suffix == ".html" else text
         if "kaynak" in rule and (problem := source_problem(text, rule["kaynak"], links, read)):
             return problem
         return script_problem(path, text, rule["cikti"]) if "cikti" in rule else None
@@ -173,7 +175,8 @@ def check(
 
 def source_problem(text: str, least: int, links: SeenLinks, read: SeenLinks) -> str | None:
     """Yazıda en az ``least`` açılmış sayfanın adresi olmalı, hiç görülmemiş adres olmamalı."""
-    urls = set(addresses_in(text))
+    # Yalnızca "ses.test" demek kaynak yazmak değildir; https ile ya da sayfasıyla yazılmalı.
+    urls = {url for url in addresses_in(text) if url in urls_in(text) or urlsplit(url).path.strip("/")}
     if invented := [url for url in urls if not links.has(url)]:
         return f"uydurma kaynak: {invented}"
     count = sum(map(read.has, urls))
@@ -252,7 +255,7 @@ async def run_task(
                             else:
                                 done.append(line)
                                 if event.call.name == "sayfa_oku":  # istenen ve varılan adres
-                                    read.add(event.result.links)
+                                    read.add(event.result.shown_links[:2])
                         elif isinstance(event, TurnFinished) and event.reason == "hata" and not broken:
                             broken.append("model isteği reddetti")
             seen = (root, answer, opened, tried, done, engine.links, read)

@@ -48,6 +48,7 @@ class Action:
     cwd: Path | None = None  # komutun çalışacağı klasör; göreli yollar buna göre denetlenir
     recursive: bool = False  # etki alt klasörleri de kapsıyor (arama, klasör taşıma/silme)
     filtered: bool = False  # araç alt öğeleri tek tek ``ToolContext.may_read`` ile kendisi eliyor
+    offline: bool = False  # sayfa bellekte duruyor, internete çıkılmayacak
 
 
 @dataclass(slots=True)
@@ -59,11 +60,12 @@ class ToolContext:
     may_read: Callable[[Path], bool] = lambda _path: True
     removed: set[Path] = field(default_factory=set)  # bu oturumda silinen ve taşınan öğelerin eski yolları
     found_by: dict[str, str] = field(default_factory=dict)  # aramada çıkan adres → aranan sözcükler
-    may_visit: Callable[[str], bool] = lambda _: True  # web sayfası bu adrese yönlendirebilir mi?
-    opened: dict[str, str] = field(
-        default_factory=dict
-    )  # bu istekte okunan sayfalar: istenen → varılan adres
-    reminded: list[Path] = field(default_factory=list)  # kaynak yazması bu istekte hatırlatılan dosya
+    # İstenen adres (ikinci) bu adrese (birinci) yönlendirebilir mi?
+    may_visit: Callable[[str, str], bool] = lambda _url, _source: True
+    spelled: Callable[[str], str] = lambda url: url  # bilinen sayfanın ilk görülen yazılışı
+    opened: dict[str, str] = field(default_factory=dict)  # bu istekte okunan sayfalar: istenen → varılan
+    # Kaynak yazması bu istekte hatırlatılan dosya → o sırada okunmuş sayfa sayısı
+    reminded: dict[Path, int] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -72,8 +74,8 @@ class ToolResult:
     is_error: bool = False
     images: list[Image] = field(default_factory=list)
     untrusted: bool = False  # web gibi dış kaynaktan gelen içerik
-    links: list[str] = field(default_factory=list)  # arama sonuçları ve açılan sayfa; model uydurmadı
-    shown_links: list[str] = field(default_factory=list)  # web içeriğinde yazan öteki adresler
+    links: list[str] = field(default_factory=list)  # arama sonuçları
+    shown_links: list[str] = field(default_factory=list)  # açılan sayfa ve web içeriğinde yazan adresler
     quoted: bool = False  # metin, dosya ya da komut çıktısı gibi başkasının yazdığı içerik taşıyor
 
 

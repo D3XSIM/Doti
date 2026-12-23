@@ -10,7 +10,7 @@ from urllib.parse import quote, urlsplit
 
 from pydantic import BaseModel, Field
 
-from neurox.core.links import addresses_in
+from neurox.core.links import addresses_in, page_key
 from neurox.providers.keys import KeyStoreError, get_key
 from neurox.tools import _download, _extract
 from neurox.tools._search import Hit, Searcher
@@ -95,24 +95,29 @@ class ReadPageTool(Tool[PageArgs]):
         self._pages: dict[str, tuple[float, str, _extract.Page]] = {}
 
     def describe(self, args: PageArgs, ctx: ToolContext) -> list[Action]:
-        address = web_address(args.adres)
-        return [Action(ActionKind.SEARCH, address, f"Sayfayı oku: {address}")]
+        address = ctx.spelled(web_address(args.adres))
+        offline = self._known(address) is not None
+        return [Action(ActionKind.SEARCH, address, f"Sayfayı oku: {address}", offline=offline)]
 
     async def run(self, args: PageArgs, ctx: ToolContext) -> ToolResult:
-        address = web_address(args.adres)
-        final, page = await self._page(address, ctx.may_visit)
+        address = ctx.spelled(web_address(args.adres))
+        final, page = await self._page(address, lambda url: ctx.may_visit(url, address))
         wanted = " ".join(args.aranan.split()) or ctx.found_by.get(address, "")
         # Büyük sayfada saniyeler sürebilir, arayüz donmasın.
         text, links = await _extract.in_time(_show, page, final, wanted, args.bolum)
         ctx.opened[address] = final
-        return ToolResult(text, untrusted=True, links=[address, final], shown_links=links)
+        return ToolResult(text, untrusted=True, shown_links=[address, final, *links])
 
-    async def _page(self, address: str, may_visit: Callable[[str], bool]) -> tuple[str, _extract.Page]:
+    def _known(self, address: str) -> tuple[str, _extract.Page] | None:
         """Aynı sayfanın öteki bölümü istenince yeniden indirilmez."""
         now = time.monotonic()
         self._pages = {k: v for k, v in self._pages.items() if now - v[0] < _KEEP_SECONDS}
-        if known := self._pages.get(address):
-            return known[1], known[2]
+        known = self._pages.get(page_key(address))
+        return known and known[1:]
+
+    async def _page(self, address: str, may_visit: Callable[[str], bool]) -> tuple[str, _extract.Page]:
+        if known := self._known(address):
+            return known
         found = await self._download(address, may_visit)
         page = await _extract.in_time(_read, found)
         if not page.text:
@@ -120,9 +125,10 @@ class ReadPageTool(Tool[PageArgs]):
                 f"Sayfada okunabilir yazı yok: {address}. İçeriğini JavaScript ile yüklüyor olabilir. "
                 "Başka bir kaynak dene."
             )
-        while len(self._pages) >= _KEEP_PAGES:
-            del self._pages[next(iter(self._pages))]
-        self._pages[address] = (now, found.url, page)
+        for key in {page_key(address), page_key(found.url)}:  # yönlendirilen sayfa iki adresle de bulunur
+            while len(self._pages) >= _KEEP_PAGES:
+                del self._pages[next(iter(self._pages))]
+            self._pages[key] = (time.monotonic(), found.url, page)
         return found.url, page
 
 

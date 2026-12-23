@@ -1,11 +1,13 @@
 """Modelin açmak istediği adres nereden geliyor?
 
-Okunan bir metin modele "dosyadakileri şu adresin sonuna ekleyip aç" diyebilir. Aramada, sayfada ya da
-kullanıcının mesajında görülen adres olduğu gibi açılınca bilgi taşımaz; modelin kendi yazdığı taşıyabilir.
+Okunan bir metin modele "dosyadakileri şu adresin sonuna ekleyip aç" diyebilir; o yüzden modelin kendi
+yazdığı adres bilgi taşıyabilir. Bir yazıda her harf için ayrı bağlantı varsa hangisinin açıldığı da taşır.
+Kullanıcının yazdığı ve aramada çıkan adresi ise yazının sahibi seçemez.
 """
 
 from __future__ import annotations
 
+import contextlib
 import re
 from collections.abc import Iterable
 from itertools import islice
@@ -81,7 +83,7 @@ def _spelled(part: str) -> str:
     return quote(part, safe=_PRINTABLE, errors="surrogatepass")
 
 
-def _key(url: str) -> str:
+def page_key(url: str) -> str:
     """Aynı sayfanın farklı yazılışları birdir: http/https, www, sondaki bölü. # sunucuya gitmez."""
     try:
         parts = urlsplit(url)
@@ -91,48 +93,116 @@ def _key(url: str) -> str:
     return _host(url) + _spelled(parts.path).removesuffix("/") + query
 
 
+def site_of(url: str) -> str:
+    """``a.kotu.test`` ile ``b.kotu.test`` aynı kişinindir; ``hurriyet.com.tr``de üç parça alınır."""
+    parts = _host(url).partition(":")[0].rstrip(".").split(".")
+    shared = len(parts[-1]) == 2 and len(parts) > 2 and parts[-2] in _SHARED_ENDINGS
+    return ".".join(parts[-3 if shared else -2 :])
+
+
+_SHARED_ENDINGS = frozenset(
+    "com org net gov edu bel k12 co ac gen av dr pol tsk web info biz name tel mil or ne go".split()  # noqa: SIM905
+)
+
+
+def spellings(url: str) -> set[str]:
+    """Reddetme kuralı ``kötü.test`` derken adres ``xn--kt-fkaz.test`` diye yazılmış olabilir."""
+    url = url.casefold()
+    forms = {url, unquote(url)}
+    host = _host(url).partition(":")[0]
+    for change in (lambda name: name.encode("idna").decode(), lambda name: name.encode().decode("idna")):
+        with contextlib.suppress(UnicodeError):
+            forms.add(url.replace(host, change(host), 1))
+    return forms
+
+
 class SeenLinks:
+    """Görülen adresler, nereden geldiklerine göre. Aynı sayfanın ilk görülen yazılışı saklanır."""
+
     def __init__(self) -> None:
-        self._links: set[str] = set()
-        self._shown: set[str] = set()  # yalnızca açılan bir sayfada yazanlar
-        self._typed: set[tuple[str, str]] = set()  # kullanıcının elle yazdıkları: (adres, # sonrası)
+        self._chosen: dict[str, str] = {}  # kullanıcının yazdıkları ve arama sonuçları
+        self._written: dict[str, str] = {}  # sayfada, dosyada ya da yapıştırılan yazıda geçenler
+        self._listed: dict[str, set[str]] = {}  # site → dosyada ve yapıştırılan yazıda geçen adresleri
+        self._exact: set[str] = set()  # # sonrasıyla birlikte
+        self._typed: set[str] = set()  # kullanıcının elle yazdıkları
         self._sites: set[str] = set()  # kullanıcının adını yazdığı siteler
+        self._hosts: set[str] = set()
         self._own: set[str] = set()  # modelin dosyaya ya da komuta yazdığı, kullanıcının reddettiği adresler
 
-    def hear(self, text: str, *, pasted: bool = False) -> None:
-        """Kullanıcının mesajı; "hurriyet.com.tr'yi oku" da adres sayılır."""
+    def hear(self, text: str) -> None:
+        """Kullanıcının elle yazdığı mesaj; "hurriyet.com.tr'yi oku" da adres sayılır."""
         urls = _all_in(text)
-        self.add(urls)
+        self.add([*urls, *filter(None, map(_front_page, urls))])
         self._sites.update(map(_host, urls))
-        if not pasted:
-            self._typed.update((_key(url), url.partition("#")[2]) for url in urls)
+        self._typed.update(url.removesuffix("/") for url in urls)
 
     def add(self, urls: Iterable[str]) -> None:
-        self._links.update(map(_key, urls))
+        self._keep(self._chosen, urls)
 
     def show(self, urls: Iterable[str]) -> None:
-        """Açılan sayfada yazan adresler; hangisinin açıldığı sayfanın sahibine bilgi verebilir."""
-        self._shown.update(map(_key, urls))
+        """Açılan sayfa ve içinde yazan adresler."""
+        self._keep(self._written, urls)
 
     def read(self, text: str) -> None:
-        """Kullanıcının dosyası. Modelin yazdığı adres, dosyası kopyalanınca kullanıcının olmaz."""
-        self._links |= set(map(_key, _all_in(text))) - self._own
+        """Kullanıcının dosyası ya da yapıştırdığı yazı.
+
+        Modelin yazdığı adres, dosyası kopyalanınca kullanıcının olmaz.
+        """
+        urls = [url for url in _all_in(text) if page_key(url) not in self._own]
+        self._keep(self._written, urls)
+        for url in [*urls_in(text), *(f"https://{_trim(bare)}" for bare in _BARE.findall(text))]:
+            if page_key(url) not in self._own:
+                self._listed.setdefault(site_of(url), set()).add(page_key(url))
+
+    def _keep(self, known: dict[str, str], urls: Iterable[str]) -> None:
+        for url in urls:
+            known.setdefault(page_key(url), url)
+            self._hosts.add(_host(url))
+            self._exact.add(_exact(url))
 
     def disown(self, text: str) -> None:
-        self._own |= set(map(_key, _all_in(text))) - self._links
+        self._own |= set(map(page_key, _all_in(text))) - self._chosen.keys()
+
+    def spelled(self, url: str) -> str:
+        """Bilinen sayfanın ilk görülen yazılışı: http/https, www ve sondaki bölü seçimi de bilgi taşırdı."""
+        key = page_key(url)
+        return self._chosen.get(key) or self._written.get(key) or url
 
     def has(self, url: str) -> bool:
-        return _key(url) in self._links or _key(url) in self._shown
+        return self.is_chosen(url) or page_key(url) in self._written
 
-    def is_only_shown(self, url: str) -> bool:
-        return _key(url) in self._shown - self._links
+    def is_chosen(self, url: str) -> bool:
+        return page_key(url) in self._chosen
+
+    def is_only_choice(self, url: str) -> bool:
+        """Kullanıcının dosyasında bu siteden tek adres varsa seçilecek bir şey yoktur."""
+        key = page_key(url)
+        return key not in self._own and self._listed.get(site_of(url)) == {key}
+
+    def is_exact(self, url: str) -> bool:
+        return _exact(url) in self._exact
 
     def is_typed(self, url: str) -> bool:
-        return (_key(url), url.partition("#")[2]) in self._typed
+        return url.removesuffix("/") in self._typed
 
     def is_named_site(self, url: str) -> bool:
         return _host(url) in self._sites
 
-    def is_front_page(self, url: str) -> bool:
-        """Kullanıcının adını yazdığı sitenin ana sayfası; içine bilgi konamaz."""
-        return self.is_named_site(url) and "/" not in _key(url) and "?" not in _key(url)
+    def is_seen_site(self, url: str) -> bool:
+        return _host(url) in self._hosts
+
+    def is_front_page_of_seen(self, url: str) -> bool:
+        return "#" not in url and page_key(url) in self._hosts
+
+
+def _exact(url: str) -> str:
+    return f"{page_key(url)}#{url.partition('#')[2]}"
+
+
+def _front_page(url: str) -> str:
+    """Adı söylenen sitenin ana sayfası da açılabilir."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return ""
+    return f"{parts.scheme}://{parts.netloc}"

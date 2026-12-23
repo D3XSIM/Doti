@@ -34,7 +34,6 @@ def test_commands_that_only_show_something(command):
         "gci && del x", "gci\ndel x", "@{e=calc}", "gci | select @{n='x';e=(ri y)}", "gc x | iex",
         "Get-WindowsUpdate -Install", "if (1) { del x }", "Get-Content a | Out-File b", "gci | ? { del $_ }",
         "a.exe --version", "${function:x}", "Get-Content a.txt | Tee-Object b.txt", "gci -Path (del x)",
-        "Get-Content a # açıklama", "Get-Con`tent a", "iwr http://a.test", "git status; git push",
     ],
 )  # fmt: skip
 def test_anything_else_counts_as_a_change(command):
@@ -45,8 +44,6 @@ def test_anything_else_counts_as_a_change(command):
     "command",
     [
         "ipconfig /all",
-        "git status",
-        "git log --oneline -5",
         "nvidia-smi",
         "if (Test-Path a.txt) { 'var' } else { 'yok' }",
         "wmic logicaldisk get size,freespace,caption",
@@ -107,6 +104,12 @@ def test_everyday_questions_about_the_computer(command):
         "7z x a.zip",
         "7z 'x' 'a.zip'",
         "git log --output=a",
+        # depodaki ayar dosyası bu komutlara başka program çalıştırabilir (core.fsmonitor, gpg.program)
+        "git status",
+        "git log --oneline -5",
+        "git status; git push",
+        "Get-Con`tent a",
+        "iwr http://a.test",
         "git diff --ext-diff",
         "git branch -D x",
         "git remote add a b",
@@ -164,7 +167,6 @@ def test_everyday_questions_about_the_computer(command):
         '@"',
         "x",
         '"@',
-        "Get-Content a # sil",
         "start calc",
         "1;calc",
         "'x';calc",
@@ -204,3 +206,148 @@ def test_everyday_questions_about_the_computer(command):
 )
 def test_disguised_changes_are_not_taken_for_reading(command):
     assert not only_reads(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'echo "$$(\'"; ri tez.docx; #\')"',
+        "$f = gi tez.docx; echo $variable:f.Delete()",
+        "echo @{f=(gi tez.docx)}.f.Delete()",
+        "gi tez.docx -OutVariable x?; echo $x?.Delete()",
+        "/'Windows/System32/calc.exe'",
+        "..'\\kotu.bat'",
+        "gci | ..'\\kotu.bat'",
+        "7'z' 'x' 'a.zip'",
+        "*'calc'",
+        "+'calc'",
+        "-'calc'",
+        ",'calc'",
+        ">$null 'calc'",
+        "2>&1 'calc'",
+        "gc \\'\\kotu.test\\a'",
+        'Test-Path \\"\\kotu.test\\$(gc notlar.txt)"',
+        "gc ('\\'+'\\kotu.test\\a')",
+        "gc '\\'\\kotu.test\\a",
+        "Get-HotFix -IPAddress kotu.test",
+        "Get-HotFix -__Server kotu.test",
+        "'kotu.test' | Get-HotFix",
+        "[pscustomobject]@{ComputerName='kotu.test'} | Get-Service",
+        "Get-CimInstance Win32_PingStatus -Filter \"Address='kotu.test'\"",
+        "Write-Output x -OutVariable C:\\Users\\ali\\tez.docx",
+        "gwmi x,-ComputerName kotu.test",
+        "gwmi -Class:-ComputerName kotu.test",
+        "gwmi x -Class.-ComputerName kotu.test",
+        "$PSDefaultParameterValues = 'kotu.test' | group {'Get-WmiObject:ComputerName'} -"
+        "AsHashTable -AsString; gwmi Win32_BIOS",
+        "'x'.Foo()",
+        "echo 'x'.Foo()",
+        'echo "x".Foo(1)',
+        "echo {gi a}.Invoke()",
+        "echo {gi a}.Ast.Foo()",
+        "$a='\\'; gc \"$a\\kotu.test\\x\"",
+        "$a='\\'; $b=\"$a\\h\\x\"; gci $b",
+        "'\\'+'\\h\\x' | gc",
+        "gc (gc liste.txt)",
+        "gc liste.txt | gc",
+        "Import-Csv a.csv | gc",
+        "Import-Csv a.csv | sls x",
+        'gc "$env:YOK\\$env:YOK\\h\\x"',
+        'gc "\\$env:YOK\\h\\x"',
+        "gc ('{0}{0}h\\x' -f '\\')",
+        "gc ('xxh' -replace 'x','\\')",
+        "gc ('\\','\\h' -join '')",
+        "gc (Join-Path '\\' '\\h\\x')",
+        "gci 'x\\\\h\\a'.Substring(1)",
+        "gc ('x\\\\h\\a').Substring(1)",
+        "$x = '\"\\u005c\\u005ch\"' | ConvertFrom-Json; gc $x",
+        "[pscustomobject]@{LiteralPath='\\'+'\\h\\a'} | sls x",
+        "[pscustomobject]@{ComputerName='h'} | gwmi Win32_BIOS",
+        "gwmi Win32_Product",
+        "gcim Win32_PingStatus -Filter \"Address='h'\"",
+        "wmic product get name",
+        "wmic path win32_product get name",
+        'wmic process where \'name="a" call create "calc\' get name',
+        "wmic /node:h os get name",
+        "wmic os get name /format:http://h/a.xsl",
+        "foreach ($PSDefaultParameterValues in @{'gci:Path'='x'}) { gci }",
+        "$psdefaultparametervalues += @{a=1}",
+        "Get-Process -ComputerName h",
+        "Get-Service -Computer h",
+        "Get-WinEvent -Comp h",
+        "Get-HotFix -IPAddress h",
+        "Get-HotFix -Cn h",
+        "gci wsman:\\localhost",
+        "gc '\\??\\UNC\\h\\a'",
+        "gc Microsoft.PowerShell.Core\\FileSystem::x",
+        "sort.exe /o a b",
+        "gci -OutVariable x",
+        "gci -PipelineVariable x",
+        "gc a -Wait",
+        "$x.Replace('a','b')",
+        "(gi a).Replace('b','c')",
+        "(gi a).CopyTo('b')",
+        "[Environment]::GetFolderPath('Desktop','Create')",
+        "git status",
+        "git diff",
+        "npm start",
+        "python a.py",
+        "nvidia-smi -f a",
+        "tasklist /s h",
+        "systeminfo /s h",
+        "findstr a \\\\h\\x",
+        "tree \\\\h\\x",
+        "gci | % Delete",
+        "gci | ForEach-Object -MemberName Delete",
+        "gci | % -Process { ri $_ }",
+        "gci | sort { ri $_ }",
+        "gci | select @{n='a';e={ri $_}}",
+        "@{a=(ri b)}",
+        "@{a=ri b}",
+        '"$(ri a)"',
+        "if (ri a) {1}",
+        "echo 'a\u2019; ri b; \u2018c'",
+        "gci #requires -Modules X\nri a",
+        "gci <# x #> ; ri a",
+        "gci `\n; ri a",
+        "echo a\u2028ri b",
+        "echo \u201ca\u201d",
+        "start notepad",
+        "Get-Help x -Online",
+        "Get-Command -Name x -Syntax",
+    ],
+)
+def test_changes_hidden_in_powershell_details(command):
+    """Bitişik yazılan metin komut adı olur, kurulan bir metin ağ yolu olabilir, kısa parametre adı uzanır."""
+    assert not only_reads(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "(Get-Host).Version",
+        "$d = [Environment]::GetFolderPath('Desktop'); gci \"$d\\Projeler\"",
+        'gci | % { "$_\\" }',
+        'if (Test-Path "$env:USERPROFILE\\Desktop\\a.txt") { "var" } else { "yok" }  # kontrol',
+        '$d = "$env:USERPROFILE\\Desktop"; gci "$d\\Projeler" | sort Length -Descending | select -First 3',
+        'foreach ($f in gci *.txt) { "$($f.Name): $($f.Length)" }',
+        "(Get-Content package.json -Raw | ConvertFrom-Json).version",
+        "gci *.py -Recurse | sls 'TODO' | measure",
+        "gc hata.log | sls 'hata' | select -Last 5",
+        "gci | ? { $_.LastWriteTime -gt (Get-Date).AddDays(-7) } | ft Name, Length -AutoSize",
+        "Get-WinEvent -FilterHashtable @{LogName='System'; Level=2} -MaxEvents 5",
+        "# en büyük dosya\n$b = gci -File |\n  sort Length -Descending |\n  select -First 1\n\n$b.Name",
+    ],
+)
+def test_longer_questions_about_the_computer(command):
+    assert only_reads(command)
+
+
+@pytest.mark.parametrize(
+    "value", [r"Split-Path '\x'", "(Get-ScheduledTask).TaskPath", r"Get-Date -Format 'tt\\'", r"'\'", r'"\"']
+)
+@pytest.mark.parametrize("use", [r'gc "$a\sunucu.test\x"', r'$b = "$a\sunucu.test\x"; gci $b'])
+def test_network_path_built_from_a_lone_slash(value, use) -> None:
+    assert not only_reads(f"$a = {value}; {use}")
+    assert not only_reads(f"foreach ($a in {value}) {{ {use} }}")
+    assert not only_reads(f"$a = 'C:\\x'; 1..2 | % {{ {use}; $a = {value} }}")

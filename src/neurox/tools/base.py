@@ -59,8 +59,11 @@ class ToolContext:
     may_read: Callable[[Path], bool] = lambda _path: True
     removed: set[Path] = field(default_factory=set)  # bu oturumda silinen ve taşınan öğelerin eski yolları
     found_by: dict[str, str] = field(default_factory=dict)  # aramada çıkan adres → aranan sözcükler
-    # Bu istekte açılan sayfalar; yazılan rapor hiçbirini anmıyorsa model bir kez uyarılır, liste boşalır.
-    uncited: list[str] = field(default_factory=list)
+    may_visit: Callable[[str], bool] = lambda _: True  # web sayfası bu adrese yönlendirebilir mi?
+    opened: dict[str, str] = field(
+        default_factory=dict
+    )  # bu istekte okunan sayfalar: istenen → varılan adres
+    reminded: list[Path] = field(default_factory=list)  # kaynak yazması bu istekte hatırlatılan dosya
 
 
 @dataclass(slots=True)
@@ -69,7 +72,8 @@ class ToolResult:
     is_error: bool = False
     images: list[Image] = field(default_factory=list)
     untrusted: bool = False  # web gibi dış kaynaktan gelen içerik
-    links: list[str] = field(default_factory=list)  # web içeriğindeki adresler; model uydurmadı
+    links: list[str] = field(default_factory=list)  # arama sonuçları ve açılan sayfa; model uydurmadı
+    shown_links: list[str] = field(default_factory=list)  # web içeriğinde yazan öteki adresler
     quoted: bool = False  # metin, dosya ya da komut çıktısı gibi başkasının yazdığı içerik taşıyor
 
 

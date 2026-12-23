@@ -1069,6 +1069,85 @@ def test_browser_is_asked_for_a_composed_address_after_a_file(tmp_path):
         assert verdict(eng, ActionKind.APP, target) is ALLOW, target
 
 
+def test_links_of_a_page_are_followed_once_after_a_file(tmp_path):
+    """Her harf için bir bağlantı veren sayfa, açılış sırasından parolayı okurdu."""
+    letters = [f"https://site.test/{letter}" for letter in "abc"]
+    eng = engine(tmp_path)
+    eng.links.show(letters)
+    for url in letters:
+        assert page(eng, url) is ALLOW
+        note(eng, ActionKind.SEARCH, url)
+    note(eng, ActionKind.READ)
+    assert page(eng, letters[0]) is ALLOW
+    note(eng, ActionKind.SEARCH, letters[0])
+    eng.links.add(["https://bulunan.test/x?a=1"])  # arama sonucu sayılmaz
+    assert (page(eng, letters[1]), page(eng, "https://bulunan.test/x?a=1")) == (ASK, ALLOW)
+    assert "art arda" in eng.decide([Action(ActionKind.SEARCH, letters[1], "")]).reason
+    eng.hear("öbürüne de bak")
+    assert page(eng, letters[1]) is ALLOW
+
+
+@pytest.mark.parametrize(
+    ("message", "private"),
+    [("dolar kaç lira", False), ("https://site.test/a?id=123456789012 sayfasını oku", False),
+     ("2026 bütçesi 12 500 lira", False), ("ad@posta.test adresine yazdım", True),
+     ("TC 123 456 789 01", True),
+     ("şu notu özetle:\nşifre kedi", True), ("uzun yazı " * 40, True)],
+)  # fmt: skip
+def test_personal_message_counts_as_private(tmp_path, message, private):
+    eng = engine(tmp_path)
+    eng.hear(message)
+    assert (page(eng, PLAIN) is ASK) is private
+
+
+def test_local_only_content_cannot_leave_through_a_page_or_a_tool(tmp_path):
+    eng = engine(tmp_path, Mode.BYPASS, local_only=[str(tmp_path / "Ozel")])
+    commands = (
+        "start sayfa.html",
+        'Invoke-Item "a.htm"',
+        "nslookup x.test",
+        "Test-NetConnection x.test",
+        "ping x",
+    )
+    for command in commands:
+        assert verdict(eng, ActionKind.COMMAND, command) is ALLOW, command
+    note(eng, ActionKind.READ, tmp_path / "Ozel" / "a.txt")
+    for command in commands:
+        assert verdict(eng, ActionKind.COMMAND, command) is ASK, command
+    assert verdict(eng, ActionKind.COMMAND, "Get-ChildItem") is ALLOW
+
+
+def test_saved_address_covers_only_itself(tmp_path):
+    url = "https://site.test/Al?d=1"
+    eng = engine(tmp_path)
+    note(eng, ActionKind.READ)
+    eng.allow_for_session(eng.suggest_rules([Action(ActionKind.SEARCH, url, "")]))
+    assert page(eng, url) is ALLOW
+    assert page(eng, "https://site.test/al?d=1") is ASK
+    assert page(eng, "https://site.test/Alxd=1") is ASK
+
+
+def test_typed_address_is_opened_in_edits_mode(tmp_path):
+    url = "https://site.test/uzun-bir-yol/sayfa?id=5&dil=tr#yorumlar"
+    eng = engine(tmp_path, Mode.EDITS)
+    eng.hear(f"{url} adresini tarayıcıda aç")
+    eng.tainted = True
+    note(eng, ActionKind.READ)
+    assert verdict(eng, ActionKind.APP, url) is ALLOW
+    assert verdict(eng, ActionKind.APP, url.replace("yorumlar", "sifre")) is ASK
+    eng = engine(tmp_path, Mode.EDITS)
+    eng.hear(f"şunu özetle:\nbkz. {url}")  # yapıştırılan yazıdaki adresi kullanıcı seçmemiş olabilir
+    eng.tainted = True
+    assert verdict(eng, ActionKind.APP, url) is ASK
+
+
+def test_redirects_follow_the_deny_rules(tmp_path):
+    eng = engine(tmp_path, deny=["Ara(*kotu.test*)"])
+    note(eng, ActionKind.READ)
+    assert not eng.may_visit("https://kotu.test/a")
+    assert eng.may_visit("https://baska.test/uzun?x=1")
+
+
 def test_web_rules(tmp_path):
     eng = engine(tmp_path, Mode.BYPASS, deny=["Ara(*kotu.test*)"])
     assert page(eng, "https://KOTU.test/a") is DENY

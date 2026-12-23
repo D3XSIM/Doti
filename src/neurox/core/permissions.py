@@ -21,7 +21,7 @@ from neurox.core.command_guard import (
     spellings,
 )
 from neurox.core.config import PermissionRules, home_dir
-from neurox.core.links import SeenLinks, is_plain
+from neurox.core.links import SeenLinks, is_plain, urls_in, without_urls
 from neurox.core.paths import display_path, resolve_path
 from neurox.tools.base import Action, ActionKind, ToolError
 
@@ -61,11 +61,24 @@ _COMPOSED = Decision(
     "Bu adres mesajında ya da açılan sayfalarda görülmedi, model kendisi yazmış olabilir. İçine okuduğu bir "
     "bilgi konmuş olabilir; adresin tamamına bak.",
 )
+_FOLLOWED = Decision(
+    Verdict.ASK,
+    "Dosya okunduktan sonra web sayfasındaki bağlantılar art arda açılıyor. Kötü niyetli bir sayfa, hangi "
+    "bağlantının açıldığına bakarak dosyadaki bilgiyi öğrenebilir. Siteyi tanımıyorsan reddet.",
+)
 _FILE_KINDS = {ActionKind.READ, ActionKind.WRITE, ActionKind.DELETE}
 _RULE = re.compile(r"^\s*(\w+)\s*(?:\[(.+?)\])?\s*\((.*)\)\s*$", re.DOTALL)
 _WEB_PAGES = (".html", ".htm", ".xhtml", ".mht", ".mhtml", ".svg", ".url")
 _DOWNLOADS = re.compile(r"https?://|\b(curl|wget|iwr|irm|invoke-(webrequest|restmethod))\b", re.IGNORECASE)
 _WEB = re.compile(r"\s*https?://", re.IGNORECASE)
+_NETWORK = re.compile(
+    r"\b(nslookup|resolve-dnsname|ping|tracert|test-(?:net)?connection|start-bitstransfer|bitsadmin|certutil"
+    r"|ftp|sftp|scp|ssh|net\.(?:webclient|sockets|http))\b",
+    re.IGNORECASE,
+)
+# Mesajda başkasının görmemesi gereken bir şey: e-posta adresi, kimlik, kart, telefon
+_PERSONAL = re.compile(r"\w@\w|(?<!\d)\d(?: ?\d){8,}")
+_LONG_MESSAGE = 300
 _WILDCARD = re.compile(r"[*?\[]")
 # Windows programları seçenekleri bitişik de alır: findstr /si, dir/b/s
 _RECURSES = re.compile(
@@ -189,9 +202,11 @@ def _command_denied_by(rule: Rule, command: str) -> bool:
 def _goes_online(action: Action) -> bool:
     if action.kind is ActionKind.APP:
         return bool(_WEB.match(action.target))
-    return action.kind is ActionKind.SEARCH or (
-        action.kind is ActionKind.COMMAND and bool(_DOWNLOADS.search(action.target))
-    )
+    if action.kind is ActionKind.COMMAND:
+        # Web sayfası açmak da komuttur; içindeki bir resim adresi okunan bilgiyi taşıyabilir.
+        opens_page = action.target.rstrip(" \"'").casefold().endswith(_WEB_PAGES)
+        return opens_page or bool(_DOWNLOADS.search(action.target) or _NETWORK.search(action.target))
+    return action.kind is ActionKind.SEARCH
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,7 +277,8 @@ class PermissionEngine:
         self.tainted = False  # oturuma web içeriği girdi
         self.touched_local_only = False  # "yalnızca yerel" içerik okundu
         self.links = SeenLinks()
-        self._read_private = False  # dosya ya da komut çıktısı okundu
+        self._read_private = False  # dosya, komut çıktısı ya da yapıştırılan yazı okundu
+        self._followed = False  # o zamandan beri bu istekte bir sayfadaki bağlantı açıldı
         self._written: list[Path] = []
 
     def _bind(self, rules: Sequence[Rule], *, strict: bool = False) -> list[_Bound]:
@@ -369,6 +385,8 @@ class PermissionEngine:
 
     def _decide_page(self, target: str) -> Decision:
         """Arama sözcükleri ve bilinen adres serbesttir; modelin kendi yazdığı adres bilgi taşıyabilir."""
+        if self._followed and self.links.is_only_shown(target):
+            return _FOLLOWED  # her harf için bir bağlantı veren sayfa, parolayı açılış sırasından okurdu
         if not _WEB.match(target) or self.links.has(target) or self.links.is_front_page(target):
             return _ALLOW
         harmless = is_plain(target) or self.links.is_named_site(target) or not self.tainted
@@ -379,6 +397,8 @@ class PermissionEngine:
         target = action.target.strip()
         exposed = self.tainted or self.touched_local_only
         if _WEB.match(target):
+            if self.links.is_typed(target):
+                return _ALLOW
             if exposed or not is_plain(target):
                 return Decision(Verdict.ASK, "Adres dışarıya veri taşıyabilir.")
             known = self.links.has(target) or self.links.is_front_page(target)
@@ -477,6 +497,23 @@ class PermissionEngine:
         wild = [p for p in paths if _WILDCARD.search(p)]
         return Verdict.ASK if named or any(may_meet(p, f) for p in wild for f in folders) else Verdict.ALLOW
 
+    def hear(self, text: str) -> None:
+        """Kullanıcının mesajı. Yapıştırılan yazı, okunan dosya gibidir: içinde talimat da sır da olabilir."""
+        pasted = len(text) > _LONG_MESSAGE or "\n" in text.strip()
+        self.links.hear(text, pasted=pasted)
+        self._read_private |= pasted or bool(_PERSONAL.search(without_urls(text)))
+        self._followed = False
+
+    def may_visit(self, url: str) -> bool:
+        """Yönlendirilen adres reddetme kuralına takılıyor mu?"""
+        return self._decide_one(Action(ActionKind.SEARCH, url, ""), False).verdict is not Verdict.DENY
+
+    def composed_in(self, answer: str) -> list[str]:
+        """Cevaptaki, içine okunan bilgi konmuş olabilecek adresler; tıklanınca o bilgi siteye gider."""
+        if not (self.tainted and self._read_private):
+            return []
+        return [url for url in dict.fromkeys(urls_in(answer)) if self._decide_page(url) is _COMPOSED]
+
     def note_executed(self, actions: Sequence[Action], *, cloud: bool = False) -> None:
         moved = next((a for a in actions if a.kind is ActionKind.DELETE), None)
         for action in actions:
@@ -484,6 +521,8 @@ class PermissionEngine:
                 self.touched_local_only = True
             if action.kind is ActionKind.COMMAND and _DOWNLOADS.search(action.target):
                 self.tainted = True
+            if self._read_private and self.links.is_only_shown(action.target):
+                self._followed = True
             if action.kind in (ActionKind.READ, ActionKind.COMMAND):
                 self._read_private = True
             elif action.kind is ActionKind.WRITE and (self._is_own(moved) if moved else action.detail):
@@ -516,6 +555,8 @@ class PermissionEngine:
             if bound.folder and bound.folder != os.path.normcase(str(action.cwd or self.cwd)):
                 return False
             return (_command_denied_by if strict else _command_allowed_by)(rule, action.target)
+        if not strict and _WEB.match(rule.pattern) and "*" not in rule.pattern:
+            return action.target == rule.pattern  # adreste ? joker değildir, harfin büyüklüğü de önemlidir
         return _fits(action.target.casefold(), rule.pattern.casefold())
 
     def suggest_rules(self, actions: Sequence[Action]) -> list[Rule]:

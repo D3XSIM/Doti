@@ -22,6 +22,7 @@ from lxml import etree
 from lxml import html as lxml_html
 
 from neurox.core.paths import fold
+from neurox.core.provenance import ENDING
 from neurox.tools.base import ToolError
 
 MAX_PDF_PAGES = 300
@@ -36,12 +37,11 @@ _META_CHARSET = re.compile(rb"""<meta[^>]+charset\s*=\s*["']?\s*([\w.:-]+)""", r
 _HEADER_CHARSET = re.compile(r"""charset\s*=\s*["']?([\w.:-]+)""", re.IGNORECASE)
 # form sayılmaz: ASP.NET ile yapılmış kurum sitelerinde bütün sayfa tek bir formun içindedir.
 _NOISE = frozenset(
-    "head script style noscript template svg canvas iframe button select textarea nav footer aside "  # noqa: SIM905
-    "dialog".split()
+    "head script style noscript template svg canvas iframe button select textarea nav aside dialog".split()  # noqa: SIM905
 )
 _BLOCKS = frozenset(
-    "p div li ul ol dl dt dd br hr tr table section article main blockquote pre header form "  # noqa: SIM905
-    "figcaption caption address details summary".split()
+    "p div li ul ol dl dt dd br hr tr table section article main blockquote header footer form "  # noqa: SIM905
+    "fieldset legend center figure figcaption caption address details summary".split()
 )
 _HEADINGS = frozenset(("h1", "h2", "h3", "h4", "h5", "h6"))
 FILLER_WORDS = frozenset(  # aramada ayırt edici olmayan sözcükler
@@ -52,12 +52,15 @@ FILLER_WORDS = frozenset(  # aramada ayırt edici olmayan sözcükler
 
 
 _ABOUT_PAGE = re.compile(r"Article|Posting|Page|Report")  # JSON-LD'de sayfanın kendisini anlatan türler
+# İkisi de ``fold`` edilmiş yazıda aranır. Tabloda sayı ile birimi ayrı hücrelerde olabilir.
 _PRICE = re.compile(
-    r"\d\s*(?:(?:tl|try|₺|usd|eur|\$|€|£)(?!\w)|(?:bin |milyon )?(?:türk )?(?:lira|euro|avro|dolar|sterlin))"
-    r"|[$€£₺]\s*\d",
-    re.IGNORECASE,
+    r"\d[\s|]*(?:(?:bin|milyon|milyar)\s+)?"
+    r"(?:(?:tl|try|₺|usd|eur|\$|€|£)(?!\w)|(?:turk )?(?:lira|euro|avro|dolar|sterlin))|[$€£₺]\s*\d"
 )
-_ASKS_PRICE = re.compile(r"\b(?:fiyat|ucret|kac (?:para|tl|lira)|ne kadar|kuru?\b|price|cost)")
+_ASKS_PRICE = re.compile(
+    r"\b(?:fiyat|ucret|kac (?:para|tl|lira)|ne kadar(?! (?:sur|zaman|uzak|uzun|buyuk|yuksek|agir))"
+    r"|(?:dolar|euro|avro|sterlin|doviz)\w* kur|price|costs?\b)"
+)
 _A_PRICE = "₺"  # aranan sözcükler arasında "herhangi bir fiyat"
 
 
@@ -106,7 +109,8 @@ def decode(data: bytes, content_type: str = "") -> str:
         if data.startswith(bom):
             return data.decode(codec, errors="replace")
     named = [m[1] for m in [_HEADER_CHARSET.search(content_type)] if m]
-    named += [m[1].decode("ascii", "ignore") for m in [_META_CHARSET.search(data[:4096])] if m]
+    in_page = [m[1].decode("ascii", "ignore") for m in [_META_CHARSET.search(data[:4096])] if m]
+    named += ["utf-8" if name.lower().startswith("utf-16") else name for name in in_page]  # yoksa okunamazdı
     for name in named:
         try:
             # Tarayıcılar gibi: "iso-8859-9" yazan sayfa gerçekte Windows kodlamasıdır.
@@ -115,7 +119,7 @@ def decode(data: bytes, content_type: str = "") -> str:
         except (LookupError, ValueError):
             continue
     try:
-        return data.decode("utf-8")
+        return codecs.getincrementaldecoder("utf-8")().decode(data)  # sonu harfin ortasında kesilmiş olabilir
     except UnicodeDecodeError:
         return data.decode("cp1254", errors="replace")
 
@@ -125,17 +129,32 @@ def decode(data: bytes, content_type: str = "") -> str:
 
 def read_html(source: str, url: str) -> Page:
     source = re.sub(r"^\s*<\?xml[^>]*\?>", "", source).replace("\0", "")
+    parser = lxml_html.HTMLParser(encoding=None, remove_comments=True, remove_pis=True)
     try:
-        parser = lxml_html.HTMLParser(encoding=None, remove_comments=True, remove_pis=True)
         tree = lxml_html.document_fromstring(source, parser=parser)
+        if _is_too_deep(parser):
+            source = _STYLING.sub("", source)
+            tree = lxml_html.document_fromstring(source, parser=parser)
     except (ValueError, etree.ParserError):
         return Page("")
+    note = "Sayfanın kaynağı bozuk, sonu okunamadı" if _is_too_deep(parser) else ""
     title = _first(tree, "//title//text()") or _first(tree, "//meta[@property='og:title']/@content")
     everything = _all_text(tree)
     text = _article(source, url) if sum(1 for _ in tree.iter()) < _MAX_ELEMENTS else ""
     if len(text) < _THIN and len(everything) > 2 * len(text):  # ana sayfa, liste
         text = everything
-    return Page(text, max(everything, text, key=len), title, _date(tree), _links(tree, url))
+    # Uzunluğa bakılmaz: tablo çizgileri asıl yazıyı uzatıp, dışında kalan fiyat kutusunu kaybettirirdi.
+    parts = [max(everything, text, key=lambda t: len(re.findall(r"[^\W\d_]{2,}", t)))]
+    parts += [_all_text(footer) for footer in tree.xpath("//footer[not(ancestor::footer)]")]  # telefon, adres
+    return Page(text, "\n\n".join(filter(None, parts)), title, _date(tree), _links(tree, url), note)
+
+
+# Eski sayfalarda kapatılmamış <font> ve <b> birikir; ayrıştırıcı 256 iç içe öğeden sonrasını atar.
+_STYLING = re.compile(r"</?(?:font|b|i|u|s|em|strong|big|small|span|center)(?=[\s/>])[^<>]*>", re.IGNORECASE)
+
+
+def _is_too_deep(parser: etree.HTMLParser) -> bool:
+    return any("depth" in error.message for error in parser.error_log)
 
 
 def _article(source: str, url: str) -> str:
@@ -149,34 +168,72 @@ def _article(source: str, url: str) -> str:
         include_comments=False,
         include_formatting=True,
     )
-    return _tidy(found.text or "") if found else ""
+    return _tidy(_outside_code(_unescape, found.text or "")) if found else ""
+
+
+# Kod parçası ya da trafilatura'nın Markdown işaretlerinin önüne koyduğu ters bölüler
+_ESCAPED = re.compile(r"(?<![\\`])(`+)(?!`)[^`\n]+\1(?!`)|(\\+)([*_`~\[\]<])")
+_ESCAPED_START = re.compile(r"^([ \t]*(?:(?:[-*>]|\d+\.) )?\d*)\\(?=[#>+.)-])", re.MULTILINE)
+
+
+def _unescape(text: str) -> str:
+    """``pip install my\\_package`` ve ``quick\\_start`` olduğu gibi yazılsın; model aynen kopyalıyor."""
+    text = _ESCAPED.sub(lambda m: m[0] if m[1] else "\\" * (len(m[2]) // 2) + m[3], text)
+    return _ESCAPED_START.sub(r"\1", text)
+
+
+def _outside_code(change: Callable[[str], str], text: str) -> str:
+    """Değişikliği ````` ``` ````` satırları arasındaki kod dışında uygular."""
+    parts = re.split(r"^(```.*)$", text, flags=re.MULTILINE)
+    parts[::4] = map(change, parts[::4])
+    return "".join(parts)
 
 
 def _all_text(tree: lxml_html.HtmlElement) -> str:
-    """Gezinme ve düğmeler dışındaki bütün yazı; ``h1``-``h6`` başlıkları ``#`` ile başlar."""
+    """Gezinme ve düğmeler dışındaki bütün yazı; ``h1``-``h6`` başlıkları ``#`` ile başlar.
+
+    Tablo satırı tek satırdır ve boş hücresi de görünür: ``Ankara | | 5``.
+    """
     parts: list[str] = []
     heading, articles = -1, 0
+    cells: list[int] = []
     walker = etree.iterwalk(tree, events=("start", "end"))
     for event, node in walker:
         tag = node.tag
         if event == "start":
-            # Sitenin üst bölümü gezinmedir, yazının üst bölümünde ise özeti olabilir.
-            if tag in _NOISE or (tag == "header" and not articles) or node.get("aria-hidden") == "true":
-                walker.skip_subtree()
-                continue
             articles += tag in ("article", "main")
             if tag in _HEADINGS and heading < 0:
                 heading = len(parts)
-            parts.append(("\n" if tag in _BLOCKS else "") + (node.text or ""))
+            if tag in ("td", "th"):
+                parts.append(" | " if node.getprevious() is not None else "")
+                cells.append(len(parts))
+            # Sık sorulan sorularda soru, açılır bölümün düğmesidir.
+            opens = tag == "button" and (heading >= 0 or node.get("aria-expanded"))
+            # Sitenin üst bölümü gezinmedir, yazının üst bölümünde ise özeti olabilir. Alt bölüm ayrı okunur.
+            noise = (tag in _NOISE and not opens) or (tag == "header" and not articles)
+            if noise or (tag == "footer" and node is not tree) or node.get("aria-hidden") == "true":
+                walker.skip_subtree()
+                continue
+            parts.append("\n" if tag in _BLOCKS or opens else _FENCE if tag == "pre" else "")
+            parts.append(node.text or "")
             continue
         articles -= tag in ("article", "main")
         if tag in _HEADINGS and heading >= 0:
             title = " ".join("".join(parts[heading:]).split())
             parts[heading:] = [f"\n# {title}\n"] if title else []
             heading = -1
-        parts.append("\n" if tag in _BLOCKS else " " if tag in ("td", "th") else "")
-        parts.append(node.tail or "")
+        if tag in ("td", "th"):
+            cell = "".join(parts[cells[-1] :])
+            if len(cell) <= _CELL_CHARS and not re.search(r"\n(?:# |```)", cell):  # düzen tablosu değilse
+                parts[cells[-1] :] = [" ".join(cell.split())]
+            cells.pop()
+        parts.append("\n" if tag in _BLOCKS else _FENCE if tag == "pre" else "")
+        parts.append((node.tail or "") if node is not tree else "")
     return _tidy("".join(parts))
+
+
+_FENCE = "\n```\n"
+_CELL_CHARS = 300
 
 
 def _date(tree: lxml_html.HtmlElement) -> str:
@@ -212,7 +269,9 @@ def _json_date(source: str) -> str:
 
 
 def _links(tree: lxml_html.HtmlElement, url: str) -> list[tuple[str, str]]:
-    base = urljoin(url, _first(tree, "//base/@href"))
+    base = url
+    with contextlib.suppress(ValueError):  # "https://[bozuk"; hatanın metnini sayfa yazmış olurdu
+        base = urljoin(url, _first(tree, "//base/@href"))
     found: dict[str, str] = {}
     for node in tree.xpath("//a[@href]"):
         try:
@@ -232,8 +291,13 @@ def _first(tree: lxml_html.HtmlElement, path: str) -> str:
 
 
 def _tidy(text: str) -> str:
-    text = re.sub(r"[^\S\n]+", " ", text)
-    return re.sub(r"\n{3,}", "\n\n", re.sub(r" *\n *", "\n", text)).strip()
+    """Fazla boşlukları atar; kodun girintisi kalır."""
+
+    def squeeze(text: str) -> str:
+        text = re.sub(r"[^\S\n]+", " ", text)
+        return re.sub(r"\n{3,}", "\n\n", re.sub(r" *\n *", "\n", text))
+
+    return _outside_code(squeeze, text).strip()
 
 
 # --- PDF ------------------------------------------------------------------------------------
@@ -243,7 +307,7 @@ def read_pdf(data: bytes) -> Page:
     from pypdf import PdfReader
 
     start = time.monotonic()
-    parts = []
+    parts, broken = [], []
     try:
         reader = PdfReader(io.BytesIO(data))
         if reader.is_encrypted and not reader.decrypt(""):
@@ -252,20 +316,29 @@ def read_pdf(data: bytes) -> Page:
         for number, page in enumerate(reader.pages[:MAX_PDF_PAGES], 1):
             if time.monotonic() - start > MAX_PDF_SECONDS:
                 break
-            if text := _tidy(page.extract_text()):
-                parts.append(f"[Sayfa {number}]\n{text}")
             read = number
+            try:
+                text = _tidy(page.extract_text())
+            except Exception:  # tek bozuk sayfa ötekileri okutmamazlık etmesin
+                broken.append(str(number))
+                continue
+            if text:
+                parts.append(f"[Sayfa {number}]\n{text}")
         title = str((reader.metadata.title if reader.metadata else "") or "").strip()
     except ToolError:
         raise
     except Exception as error:  # bozuk dosyada pypdf her türden hata atabiliyor
         raise ToolError(f"PDF açılamadı, dosya bozuk olabilir ({type(error).__name__}).") from None
+    if broken and not parts:
+        raise ToolError("PDF açılamadı, dosya bozuk olabilir.")
     if not parts:
         raise ToolError(
             "PDF'te yazı yok, taranmış görüntü olabilir. uygulama_ac ile kullanıcıya gösterebilirsin."
         )
-    note = f"PDF {total} sayfa, yalnızca ilk {read} sayfası okundu" if read < total else ""
-    return Page("\n\n".join(parts), title=title, note=note)
+    notes = [f"PDF {total} sayfa, yalnızca ilk {read} sayfası okundu"] if read < total else []
+    if broken:
+        notes.append(f"Bozuk olduğu için okunamayan sayfalar: {', '.join(broken[:20])}")
+    return Page("\n\n".join(parts), title=title, note=". ".join(notes))
 
 
 # --- aranan yerler --------------------------------------------------------------------------
@@ -279,7 +352,11 @@ def search_terms(query: str) -> list[str]:
 
 
 def mentions(text: str, terms: Sequence[str], stem: int = _STEM) -> set[str]:
-    words = set(re.findall(r"\w+", fold(text)))
+    return _matching(fold(text), terms, stem)
+
+
+def _matching(folded: str, terms: Sequence[str], stem: int = _STEM) -> set[str]:
+    words = set(re.findall(r"\w+", folded))
     for word in [w for w in words if _MIXED.search(w)]:  # "RTX5070" ile "RTX 5070"
         words.update(_RUNS.findall(word))
     softened = {_soft(word) for word in words}
@@ -292,7 +369,7 @@ def mentions(text: str, terms: Sequence[str], stem: int = _STEM) -> set[str]:
         start, roots = _shape(term, stem)
         return not roots.isdisjoint(softened) or any(word.startswith(start) for word in softened)
 
-    return {t for t in terms if (_PRICE.search(text) if t == _A_PRICE else found(t))}
+    return {t for t in terms if (_PRICE.search(folded) if t == _A_PRICE else found(t))}
 
 
 _MIXED = re.compile(r"\d[^\W\d_]|[^\W\d_]\d")
@@ -317,8 +394,13 @@ def _shape(term: str, stem: int) -> tuple[str, frozenset[str]]:
 def passages(text: str, query: str, room: int) -> str:
     """Aranan sözcüklerin en yoğun geçtiği bölümler, metindeki sırasıyla. Hiç geçmiyorsa boş."""
     terms = search_terms(query) + ([_A_PRICE] if _ASKS_PRICE.search(fold(query)) else [])
+    # Sözcüğün kendisi, benzeyenlerden ("altın" için "altı ay") ayrı ve daha seyrek bir terim sayılır.
+    exact = {t: re.compile(rf"(?<!\w){re.escape(t)}{ENDING}") for t in terms if t != _A_PRICE}
     blocks = _split(text)
-    found = [mentions(block, terms) for block in blocks]
+    found = []
+    for block in blocks:
+        folded = fold(block)
+        found.append(_matching(folded, terms) | {f"={t}" for t, word in exact.items() if word.search(folded)})
     spread = Counter(term for terms_here in found for term in terms_here)
     # Her yerde geçen sözcük (sayfanın konusu) az, seyrek geçen (asıl soru) çok sayılır.
     worth = {t: math.log(1 + len(blocks) / n) for t, n in spread.items()}
@@ -345,7 +427,7 @@ def _split(text: str) -> list[str]:
         if block.strip() and ((full and not headed) or size > 2 * _BLOCK_CHARS):
             blocks.append(block.strip("\n"))
             block = ""
-        block += line + "\n"
+        block += line + "\n" if block or line.strip() else ""
         headed = heading or (headed and not line.strip())
     return [*blocks, block.strip("\n")] if block.strip() else blocks
 

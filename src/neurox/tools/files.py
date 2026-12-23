@@ -8,6 +8,7 @@ import contextlib
 import ctypes
 import difflib
 import fnmatch
+import html
 import os
 import re
 import shutil
@@ -461,13 +462,15 @@ class WriteTool(Tool[WriteArgs]):
 
 def _ask_for_sources(text: str, path: Path, ctx: ToolContext) -> None:
     """Küçük model araştırma raporunda kaynak yazmayı üç seferde bir unutuyor (docs/olcumler.md)."""
-    if not ctx.uncited or len(text) < MIN_REPORT_CHARS or path.suffix.lower() not in _REPORT_SUFFIXES:
+    is_report = len(text) >= MIN_REPORT_CHARS and path.suffix.lower() in _REPORT_SUFFIXES
+    if not is_report or not ctx.opened or ctx.reminded:
         return
+    text = html.unescape(text)
     named = SeenLinks()
     named.hear(text)
-    if not any(map(named.has, ctx.uncited)):
-        pages = "\n".join(f"- {url}" for url in ctx.uncited)
-        ctx.uncited.clear()
+    if not any(url in text or named.has(url) for url in [*ctx.opened, *ctx.opened.values()]):
+        pages = "\n".join(f"- {url}" for url in dict.fromkeys(ctx.opened.values()))
+        ctx.reminded.append(path)
         raise ToolError(
             'Henüz yazılmadı: yazıda kaynak yok. Sonuna "Kaynaklar" başlığıyla yararlandığın sayfaların '
             f"adresini ekleyip yeniden çağır:\n{pages}\nYazı internetteki bilgiye dayanmıyorsa ya da "

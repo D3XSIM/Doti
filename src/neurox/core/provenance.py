@@ -31,7 +31,7 @@ _GENERIC = re.compile(
 )
 # Çoğul, iyelik ve hâl ekleri: "raporlarımdaki" rapor.docx olabilir. "Özetle", "listeler misin",
 # "masaüstü" ve "bilgisayarım" ise özet.txt, liste.txt, masa.docx ve bilgi.txt demek değildir.
-_ENDING = (
+ENDING = (
     r"(?:l[ae]r)?(?:[iu]?[mn][iu]z|[iu]?[mn]|s?[iu])?(?:n?[iu]n|[yn]?[iuae]|n?[dt][ae]n?|yl[ae])?"
     r"(?:ki\w{0,6})?(?!-?\w)(?!\s+m[iu]s[iu]n)"
 )
@@ -289,7 +289,7 @@ def _has_form(text: str, form: str, vowel: str) -> bool:
     if not parts or not all(part in text for part in parts):
         return False
     joined = r"[\s_-]".join(map(re.escape, parts))
-    pattern = rf"(?<!\w)(?<!\w-){joined}{vowel}{_ENDING}"
+    pattern = rf"(?<!\w)(?<!\w-){joined}{vowel}{ENDING}"
     found = (_OTHER_WORD.match(text, match.start()) for match in re.finditer(pattern, text))
     return any(other is None or len(other[0]) <= len(form) for other in found)
 

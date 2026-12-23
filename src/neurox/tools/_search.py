@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import httpx
+from lxml import etree
 from lxml import html as lxml_html
 
 from neurox.core.paths import fold
@@ -89,7 +90,7 @@ class Searcher:
                     except ServiceError as error:
                         problem = str(error)
                         self._resting[slot] = (time.monotonic() + error.rest, problem)
-                    except (TimeoutError, httpx.HTTPError, ToolError) as error:
+                    except (TimeoutError, httpx.HTTPError, ToolError, ValueError, etree.LxmlError) as error:
                         problem = type(error).__name__
                 if problem:
                     problems.append(f"{name}: {problem}")
@@ -166,10 +167,10 @@ def parse_bing(source: str) -> list[Hit]:
 
 def _bing_target(link: str) -> str:
     """``bing.com/ck/a?…&u=a1<base64>`` izleme adresinin içindeki gerçek adres."""
-    packed = parse_qs(urlsplit(link).query).get("u", [""])[0]
-    if "/ck/a" not in link or not packed.startswith("a1"):
-        return link
     try:
+        packed = parse_qs(urlsplit(link).query).get("u", [""])[0]
+        if "/ck/a" not in link or not packed.startswith("a1"):
+            return link
         text = packed[2:]
         return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)).decode("utf-8")
     except ValueError:

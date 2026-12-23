@@ -10,7 +10,7 @@ from urllib.parse import quote, urlsplit
 
 from pydantic import BaseModel, Field
 
-from neurox.core.links import urls_in
+from neurox.core.links import addresses_in
 from neurox.providers.keys import KeyStoreError, get_key
 from neurox.tools import _download, _extract
 from neurox.tools._search import Hit, Searcher
@@ -72,7 +72,8 @@ class WebSearchTool(Tool[SearchArgs]):
         return ToolResult(
             "\n".join(lines),
             untrusted=True,
-            links=[link for hit in hits for link in (hit.url, *urls_in(_clip(hit.snippet)))],
+            links=[hit.url for hit in hits],
+            shown_links=[link for hit in hits for link in addresses_in(_clip(hit.snippet))],
         )
 
 
@@ -89,7 +90,7 @@ class ReadPageTool(Tool[PageArgs]):
     description = "Bir web sayfasının ya da internetteki bir PDF'in yazısını okur."
     args_model = PageArgs
 
-    def __init__(self, download: Callable[[str], Awaitable[_download.Download]] | None = None) -> None:
+    def __init__(self, download: _download.Downloader | None = None) -> None:
         self._download = download or _download.download
         self._pages: dict[str, tuple[float, str, _extract.Page]] = {}
 
@@ -99,21 +100,20 @@ class ReadPageTool(Tool[PageArgs]):
 
     async def run(self, args: PageArgs, ctx: ToolContext) -> ToolResult:
         address = web_address(args.adres)
-        final, page = await self._page(address)
+        final, page = await self._page(address, ctx.may_visit)
         wanted = " ".join(args.aranan.split()) or ctx.found_by.get(address, "")
         # Büyük sayfada saniyeler sürebilir, arayüz donmasın.
         text, links = await _extract.in_time(_show, page, final, wanted, args.bolum)
-        if final not in ctx.uncited:
-            ctx.uncited.append(final)
-        return ToolResult(text, untrusted=True, links=[final, *links])
+        ctx.opened[address] = final
+        return ToolResult(text, untrusted=True, links=[address, final], shown_links=links)
 
-    async def _page(self, address: str) -> tuple[str, _extract.Page]:
+    async def _page(self, address: str, may_visit: Callable[[str], bool]) -> tuple[str, _extract.Page]:
         """Aynı sayfanın öteki bölümü istenince yeniden indirilmez."""
         now = time.monotonic()
         self._pages = {k: v for k, v in self._pages.items() if now - v[0] < _KEEP_SECONDS}
         if known := self._pages.get(address):
             return known[1], known[2]
-        found = await self._download(address)
+        found = await self._download(address, may_visit)
         page = await _extract.in_time(_read, found)
         if not page.text:
             raise ToolError(
@@ -191,7 +191,7 @@ def _show(page: _extract.Page, address: str, wanted: str, section: int) -> tuple
     else:
         body = sections[0]
         head.append(f"«{wanted}» okunan yazıda bulunamadı. Yazının başı (bölüm 1/{len(sections)}):")
-    seen = urls_in(body)
+    seen = addresses_in(body)
     if links := _useful_links(page, wanted):
         rows = (f"- {_clip(text, 120)}: {link}" for text, link in links)
         body += "\n\nSayfadaki bağlantılar:\n" + "\n".join(rows)

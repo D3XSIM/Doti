@@ -70,6 +70,10 @@ _NOTHING_DONE = (
 _CUT_TOO_LONG = "Cevap uzunluk sınırına takıldı ve yarım kaldı."
 _CUT_CALL = "Cevap yarıda kesildi, araç çalıştırılmadı."
 _CLAIM_RETRIED = "Model yaptığını söyledi ama hiçbir işlem yapılmadı; yeniden deneniyor."
+_COMPOSED_LINK = (
+    "Cevaptaki şu adres açılan sayfalarda yok, model kendisi yazdı. Tıklamadan önce içinde sana ait bir "
+    "bilgi olup olmadığına bak:"
+)
 _CLAIM_FALSE = "Bu turda hiçbir değişiklik yapılmadı."
 _CLAIM_UNSURE = "Son işlem hata verdi; yapıldığı doğrulanmadı."
 _CLAIM_IN_PLAN = "Plan modu açık, bu turda hiçbir değişiklik yapılmadı."
@@ -174,6 +178,7 @@ class Agent:
         self.permissions = permissions
         self.context = context
         context.may_read = lambda path: self.permissions.may_read(path, cloud=self.provider.is_cloud)
+        context.may_visit = self.permissions.may_visit
         self.approver = approver
         self.config = config or AgentConfig()
         self.session_usage = Usage()
@@ -198,7 +203,8 @@ class Agent:
         self.history.clear()
         self.permissions.forget_session()
         self.context.found_by.clear()
-        self.context.uncited.clear()
+        self.context.opened.clear()
+        self.context.reminded.clear()
         self._provenance = Provenance()
         self._did.clear()
         self._told_plan = False
@@ -227,8 +233,9 @@ class Agent:
         turn = _Turn(history=list(self.history), told_plan=self._told_plan)
         self._request, self._request_images = text, list(images)
         self._provenance.hear(text)
-        self.permissions.links.hear(text)
-        self.context.uncited.clear()
+        self.permissions.hear(text)
+        self.context.opened.clear()
+        self.context.reminded.clear()
         self.history.append(Message("user", self._with_mode_note(text), images=list(images)))
         try:
             async for event in self._loop(turn):
@@ -323,6 +330,8 @@ class Agent:
                 self.history.append(message)
             if message.text and not message.tool_calls:
                 self._provenance.answer(message.text)
+                if composed := self.permissions.composed_in(message.text):
+                    yield Notice(f"{_COMPOSED_LINK} {', '.join(composed)}", "uyarı")
             if completed.stop_reason != "tool_calls":
                 for call in message.tool_calls:
                     self._add_result(call, ToolResult(_CUT_CALL, True))
@@ -805,7 +814,10 @@ class Agent:
         except ToolError as error:
             result, outcome = ToolResult(str(error), True), "hata"
         except Exception as error:  # araçtaki bir hata bütün oturumu düşürmesin
-            result, outcome = ToolResult(f"Araç çöktü: {type(error).__name__}: {error}", True), "hata"
+            # Web'deki hatanın metnini sayfa yazmış olabilir; modele güvenilir söz gibi gitmemeli.
+            online = any(a.kind is ActionKind.SEARCH for a in actions)
+            detail = "" if online else f": {error}"
+            result, outcome = ToolResult(f"Araç çöktü: {type(error).__name__}{detail}", True), "hata"
         except asyncio.CancelledError as cancelled:
             # Araçlar iptal anında işin bitip bitmediğini istisnanın notuna yazar.
             known = " ".join(getattr(cancelled, "__notes__", []))
@@ -818,6 +830,17 @@ class Agent:
         if result.untrusted:
             self.permissions.tainted = True
             self.permissions.links.add(result.links)
+            self.permissions.links.show(result.shown_links)
         elif result.quoted:
             self.permissions.note_text(actions, result.text)
+        if not result.is_error:
+            self._disown_written(actions)
         return result
+
+    def _disown_written(self, actions: Sequence[Action]) -> None:
+        """Adres birkaç düzenlemeyle parça parça da yazılabilir; dosyanın son hâline bakılır."""
+        for action in actions:
+            if action.kind is ActionKind.WRITE and action.detail:
+                with suppress(OSError), open(action.target, "rb") as file:
+                    text = file.read(1024 * 1024).decode("utf-8", "ignore").replace("\0", "")
+                    self.permissions.links.disown(text)

@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from rich.console import Console
 
-from neurox.cli.view import DenyAll, View, clean
+from neurox.cli.view import DenyAll, View, clean, visible
 from neurox.core.events import Answer, ApprovalRequest, Notice, ToolFinished, TurnFinished
 from neurox.core.messages import ToolCall
 from neurox.core.permissions import Rule
@@ -118,3 +118,17 @@ async def test_target_from_a_read_text_is_pointed_out():
     asked = replace(request(), foreign="önemli.txt")
     await view.approve(asked)
     assert "«önemli.txt» senin mesajlarında yok" in screen.getvalue()
+
+
+async def test_real_name_of_a_look_alike_site_is_shown():
+    view, out = make("1", "1", "1")
+    for url in ("https://gооgle.com/giris", "https://türkiye.gov.tr", "https://google.com"):
+        await view.approve(
+            ApprovalRequest(ToolCall("sayfa_oku"), [Action(ActionKind.SEARCH, url, "Oku")], "", [])
+        )
+    text = out.getvalue()
+    assert text.count("Bağlanılacak site: xn--") == 2 and "xn--ggle-55da.com" in text
+
+
+def test_blank_letters_are_made_visible():
+    assert visible("a\u3164b\u2800c") == "a\\u3164b\\u2800c"

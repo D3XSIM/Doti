@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import re
 import socket
 import zlib
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -31,6 +32,8 @@ _HEADERS = {
     "Accept-Language": "tr-TR,tr;q=0.9,en;q=0.7",
     "Accept-Encoding": "gzip, deflate",
 }
+_READABLE = {"gzip", "x-gzip", "deflate"}
+_PACKINGS = _READABLE | {"br", "zstd", "compress", "x-compress"}
 _TEXT_TYPES = ("text/", "json", "xml", "yaml", "javascript")
 
 
@@ -39,6 +42,7 @@ class PrivateAddressError(ToolError):
 
 
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
+_INTERNET_V6 = ipaddress.ip_network("2000::/3")
 
 
 def is_public(address: str) -> bool:
@@ -46,6 +50,8 @@ def is_public(address: str) -> bool:
     if isinstance(ip, ipaddress.IPv6Address):  # içinde IPv4 adresi taşıyanlar: ::ffff:127.0.0.1
         nat64 = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF) if ip in _NAT64 else None
         ip = ip.ipv4_mapped or ip.sixtofour or nat64 or ip
+        if ip.version == 6 and ip not in _INTERNET_V6:
+            return False
     return ip.is_global and not ip.is_multicast
 
 
@@ -102,12 +108,18 @@ class Download:
     cut: bool = False  # sınıra takıldı, sonu eksik
 
 
-async def download(url: str) -> Download:
-    """Hata metinlerinde yalnızca istenen sitenin adı geçer; sunucunun yazdığı hiçbir şey modele gitmez."""
+type Downloader = Callable[[str, Callable[[str], bool]], Awaitable[Download]]
+
+
+async def download(url: str, may_visit: Callable[[str], bool] = lambda _: True) -> Download:
+    """``may_visit`` yönlendirilen her adres için sorulur.
+
+    Hata metinlerinde yalnızca istenen sitenin adı geçer; sunucunun yazdığı hiçbir şey modele gitmez.
+    """
     host = urlsplit(url).hostname or url
     try:
         async with asyncio.timeout(_TOTAL_SECONDS), open_client() as client:
-            return await _get(client, url, host)
+            return await _get(client, url, host, may_visit)
     except PrivateAddressError:
         raise PrivateAddressError(
             f"{host} bu bilgisayarda ya da yerel ağda; web araçları yalnızca internetteki sayfaları açar."
@@ -123,7 +135,7 @@ async def download(url: str) -> Download:
         raise ToolError(f"{host} okunamadı ({type(error).__name__}). Başka bir kaynak dene.") from None
 
 
-async def _get(client: httpx.AsyncClient, url: str, host: str) -> Download:
+async def _get(client: httpx.AsyncClient, url: str, host: str, may_visit: Callable[[str], bool]) -> Download:
     request = client.build_request("GET", url)
     for _ in range(_MAX_REDIRECTS + 1):
         response = await client.send(request, stream=True, follow_redirects=False)
@@ -131,6 +143,8 @@ async def _get(client: httpx.AsyncClient, url: str, host: str) -> Download:
             if not response.next_request:
                 return await _receive(response, host)
             request = response.next_request  # yönlendiren cevabın gövdesi indirilmez, sınırsız olabilir
+            if not may_visit(str(request.url)):
+                raise ToolError(f"{host} kullanıcının yasakladığı bir siteye yönlendiriyor, açılmadı.")
         finally:
             await response.aclose()
     raise httpx.TooManyRedirects("çok fazla yönlendirme", request=request)
@@ -157,15 +171,17 @@ async def _unpacked(response: httpx.Response, limit: int) -> bytes:
 
     httpx'in kendi açıcısı kullanılmaz: birkaç yüz baytlık sıkıştırılmış cevap yüzlerce MB'a açılabiliyor.
     """
-    packing = response.headers.get("content-encoding", "").strip().lower()
-    if packing not in ("", "identity", "gzip", "x-gzip", "deflate"):
-        raise httpx.DecodingError("bilinmeyen sıkıştırma")
+    # Sıkıştırmadığı hâlde "utf-8" ya da "none" yazan sunucular var; yalnızca bilinen adlara bakılır.
+    named = re.findall(r"[\w-]+", response.headers.get("content-encoding", "").lower())
+    packings = [name for name in named if name in _PACKINGS]
+    if len(packings) > 1 or not _READABLE.issuperset(packings):
+        raise httpx.DecodingError("desteklenmeyen sıkıştırma")
     unpacker = None
     data = bytearray()
     async for chunk in response.stream:  # type: ignore[union-attr]
-        if packing in ("", "identity"):
+        if not packings:
             data += chunk[: limit - len(data)]
-        else:
+        elif chunk:
             unpacker = unpacker or _unpacker(chunk)
             try:
                 data += unpacker.decompress(chunk, limit - len(data))
@@ -192,13 +208,18 @@ def _kind(start: bytes, content_type: str) -> str:
         return "pdf"
     if "html" in content_type or head.startswith((b"<!doctype html", b"<html")):
         return "html"
-    if any(name in content_type for name in _TEXT_TYPES) or (not content_type and b"\0" not in start):
+    # Word ve Excel dosyasının türünde de "xml" geçer; içinde sıfır baytı olan yazı değildir.
+    is_binary = b"\0" in start and not start.startswith((b"\xff\xfe", b"\xfe\xff"))
+    if not is_binary and (not content_type or any(name in content_type for name in _TEXT_TYPES)):
         return "metin"
     return ""
 
 
 def _file_type(content_type: str) -> str:
-    names = {"image/": "resim", "video/": "video", "audio/": "ses", "zip": "arşiv", "compressed": "arşiv"}
+    names = {
+        "image/": "resim", "video/": "video", "audio/": "ses", "zip": "arşiv", "compressed": "arşiv",
+        "officedocument": "Office belgesi", "msword": "Office belgesi", "ms-excel": "Office belgesi",
+    }  # fmt: skip
     return next((name for part, name in names.items() if part in content_type), "başka tür bir dosya")
 
 

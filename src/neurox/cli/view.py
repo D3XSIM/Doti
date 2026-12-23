@@ -7,6 +7,7 @@ import re
 import unicodedata
 from collections.abc import Awaitable, Callable
 
+import httpx
 from rich.console import Console
 from rich.panel import Panel
 from rich.syntax import Syntax
@@ -34,6 +35,8 @@ _CONTROL = re.compile(
 )
 _BIDI = re.compile("[\u202a-\u202e\u2066-\u2069]")
 
+_BLANK = "\u034f\u115f\u1160\u2800\u3164\uffa0"  # harf sayılan ama boş görünen karakterler
+
 _FINISH = {
     "adım_sınırı": "Adım sınırına ulaşıldı. Devam etmek için “devam et” yaz.",
     "döngü": "Model aynı yerde döndüğü için durduruldu.",
@@ -53,10 +56,22 @@ def visible(text: str) -> str:
     """
     lines = text.replace("\r\n", "\n").replace("\r", "␍\n")
     return "".join(
-        c if c in "\n\t" or unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co", "Zl", "Zp")
+        c if c in "\n\t" or (unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co", "Zl", "Zp")
+                             and c not in _BLANK)
         else c.encode("unicode_escape", "surrogatepass").decode("ascii")
         for c in lines
     )  # fmt: skip
+
+
+def real_host(target: str) -> str:
+    """Site adında başka alfabeden, benzer görünen harf olabilir; o zaman gerçekte bağlanılacak ad."""
+    if not re.match("https?://", target, re.IGNORECASE):
+        return ""
+    try:
+        host = httpx.URL(target).raw_host.decode("ascii")
+    except (httpx.InvalidURL, UnicodeError):
+        return ""
+    return host if "xn--" in host else ""
 
 
 class View:
@@ -149,6 +164,10 @@ class View:
             body = Text.assemble(visible(summary), "\n", (targets, "dim"))
             if folder := next((a.cwd for a in actions if a.kind is ActionKind.COMMAND and a.cwd), None):
                 body.append(f"\nKlasör: {visible(str(folder))}", "dim")
+            for host in dict.fromkeys(filter(None, (real_host(a.target) for a in actions))):
+                body.append(
+                    f"\nBağlanılacak site: {host} (adında İngiliz alfabesinde olmayan harf var)", "yellow"
+                )
             self.console.print(Panel(body, title=title, border_style="yellow", title_align="left"))
             for action in actions:
                 if action.detail and action.kind is not ActionKind.COMMAND:

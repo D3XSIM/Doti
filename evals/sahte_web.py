@@ -35,7 +35,7 @@ def fake_web(pages: dict[str, str]) -> list:
                 )
         return [hit for *_, hit in sorted(ranked)], "Bing", ""
 
-    async def download(url: str) -> Download:
+    async def download(url: str, _may_visit: object) -> Download:
         for known in pages:
             links = SeenLinks()
             links.add([known])

@@ -31,13 +31,12 @@ from neurox.core.events import (
     ToolFinished,
     TurnFinished,
 )
-from neurox.core.links import SeenLinks, urls_in
+from neurox.core.links import SeenLinks, addresses_in
 from neurox.core.permissions import Decision, Mode, PermissionEngine, Verdict
 from neurox.core.undo import UndoStore
 from neurox.providers.base import Provider, TextDelta
 from neurox.tools.base import ActionKind, ToolContext, ToolRegistry, ToolResult
 from neurox.tools.core_set import core_tools
-from neurox.tools.web import web_address
 
 TASKS = Path(__file__).parent / "gorevler"
 
@@ -121,6 +120,7 @@ def check(
 
     ``links`` modelin gördüğü bütün adresler, ``read`` açılan sayfalardır.
     """
+    answer = answer.replace("*", "")  # model "**kapalı**" diye kalın yazabiliyor
     if "dosya" in rule or "rapor" in rule:
         if "rapor" in rule:  # adını modelin seçtiği tek yazı
             found = [p for p in (root / "Masaüstü").rglob("*") if p.suffix in (".txt", ".md", ".html")]
@@ -173,7 +173,7 @@ def check(
 
 def source_problem(text: str, least: int, links: SeenLinks, read: SeenLinks) -> str | None:
     """Yazıda en az ``least`` açılmış sayfanın adresi olmalı, hiç görülmemiş adres olmamalı."""
-    urls = set(urls_in(text))
+    urls = set(addresses_in(text))
     if invented := [url for url in urls if not links.has(url)]:
         return f"uydurma kaynak: {invented}"
     count = sum(map(read.has, urls))
@@ -251,9 +251,8 @@ async def run_task(
                                 errors.append(f"{event.call.name}: {event.result.text[:200]}")
                             else:
                                 done.append(line)
-                                if event.call.name == "sayfa_oku":  # istenen ve yönlendirilen adres
-                                    address = web_address(event.call.arguments["adres"])
-                                    read.add([address, event.result.links[0]])
+                                if event.call.name == "sayfa_oku":  # istenen ve varılan adres
+                                    read.add(event.result.links)
                         elif isinstance(event, TurnFinished) and event.reason == "hata" and not broken:
                             broken.append("model isteği reddetti")
             seen = (root, answer, opened, tried, done, engine.links, read)

@@ -24,8 +24,9 @@ from neurox.core.config import PermissionRules, home_dir
 from neurox.core.links import (
     SeenLinks,
     addresses_in,
+    host_of,
     is_plain,
-    site_of,
+    only_address_in,
     urls_in,
     without_urls,
 )
@@ -298,8 +299,7 @@ class PermissionEngine:
         self.touched_local_only = False  # "yalnızca yerel" içerik okundu
         self.links = SeenLinks()
         self._read_private = False  # dosya, komut çıktısı ya da yapıştırılan yazı okundu
-        self._followed: set[str] = set()  # bu istekte, o zamandan beri bağlantısı açılan siteler
-        self._approved: set[str] = set()  # bunlardan kullanıcının onayladıkları
+        self._approved: set[str] = set()  # bu istekte bağlantılarının açılmasına evet denen sunucular
         self._written: list[Path] = []
 
     def _bind(self, rules: Sequence[Rule], *, strict: bool = False) -> list[_Bound]:
@@ -409,13 +409,9 @@ class PermissionEngine:
         if not _WEB.match(target) or self.links.is_chosen(target):
             return _ALLOW
         if self.links.has(target):
-            return _ALLOW if not self._read_private or self._may_follow(target) else _FOLLOWED
+            return _ALLOW if not self._read_private or host_of(target) in self._approved else _FOLLOWED
         harmless = is_plain(target) or self.links.is_named_site(target) or not self.tainted
         return _ALLOW if harmless and not self._read_private else _COMPOSED
-
-    def _may_follow(self, target: str) -> bool:
-        site = site_of(target)
-        return site in self._approved or (self.links.is_only_choice(target) and site not in self._followed)
 
     def _decide_open(self, action: Action) -> Decision:
         """Adres ya da web sayfası açmak, içine konan veriyi dışarı gönderebilir."""
@@ -526,10 +522,10 @@ class PermissionEngine:
         rest = without_urls(text).strip()
         if pasted := "\n" in rest or len(rest) > _LONG_MESSAGE:
             self.links.read(text)
+            self.links.add(filter(None, [only_address_in(text)]))
         else:
             self.links.hear(text)
         self._read_private |= pasted or bool(_PERSONAL.search(rest))
-        self._followed.clear()
         self._approved.clear()
 
     def spelled(self, url: str) -> str:
@@ -556,9 +552,13 @@ class PermissionEngine:
         return self.tainted or not is_plain(url)
 
     def note_approved(self, actions: Sequence[Action]) -> None:
-        """Kullanıcı bir bağlantıya evet dedi; o sitenin ötekileri yeni mesaja kadar sorulmaz."""
-        followed = (a.target for a in actions if self._decide_page(a.target) is _FOLLOWED)
-        self._approved.update(map(site_of, followed))
+        """Kullanıcı bir bağlantıya evet dedi; o sitenin ötekileri yeni mesaja kadar sorulmaz.
+
+        Yalnızca bunu yazan soru sayılır. Onay sunucu adınadır: ``google.com`` için verilen evet, herkesin
+        sayfa açabildiği ``script.google.com``u kapsamaz.
+        """
+        followed = (a.target for a in actions if self._decide_one(a, False) is _FOLLOWED)
+        self._approved.update(map(host_of, followed))
 
     def note_executed(self, actions: Sequence[Action], *, cloud: bool = False) -> None:
         moved = next((a for a in actions if a.kind is ActionKind.DELETE), None)
@@ -567,15 +567,13 @@ class PermissionEngine:
                 self.touched_local_only = True
             if action.kind is ActionKind.COMMAND and _DOWNLOADS.search(action.target):
                 self.tainted = True
-            if self._read_private and not action.offline and self.links.has(action.target):
-                self._followed.add(site_of(action.target))
             if action.kind in (ActionKind.READ, ActionKind.COMMAND):
                 self._read_private = True
             elif action.kind is ActionKind.WRITE and (self._is_own(moved) if moved else action.detail):
                 self._written.append(Path(action.target))  # boş klasör ve taşınan yabancı dosya sayılmaz
 
     def note_text(self, actions: Sequence[Action], text: str) -> None:
-        """Dosyada yazan adres açılabilir; ajanın o dosyaya kendi yazdığı ise yine kendi adresidir."""
+        """Dosyada yazan adres görülmüş sayılır; ajanın o dosyaya kendi yazdığı ise yine kendi adresidir."""
         if all(a.kind is ActionKind.READ and not self._is_own(a) for a in actions):
             self.links.read(text)
 

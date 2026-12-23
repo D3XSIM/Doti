@@ -62,7 +62,7 @@ _ASKS_PRICE = re.compile(
     r"\b(?:fiyat|ucret|kac (?:para|tl|lira)|ne kadar(?! (?:sur|zaman|uzak|uzun|buyuk|yuksek|agir))"
     r"|(?:(?:dolar|euro|avro|sterlin|doviz|frank)\w*|altin|yen|usd|eur|gbp|chf|tl|try)"
     r"(?:[ /-](?:tl|try|usd|eur|dolar|euro|alis|satis))?"
-    r" kur(?:u|lar\w*)?\b"  # "kuru fasulye" değil
+    r" kur(?:u(?:n\w*)?|lar\w*)?\b"  # "kuru fasulye" değil
     r"|price|costs?\b)"
 )
 _A_PRICE = "₺"  # aranan sözcükler arasında "herhangi bir fiyat"
@@ -133,7 +133,7 @@ def decode(data: bytes, content_type: str = "") -> str:
 
 def read_html(source: str, url: str) -> Page:
     source = re.sub(r"^\s*<\?xml[^>]*\?>", "", source)
-    source = source.replace(_CODE, "").replace(_JOIN, "")
+    source = source.translate(dict.fromkeys(map(ord, (_CODE, _JOIN, _CROSS))))
     parser = lxml_html.HTMLParser(encoding=None, remove_comments=True, remove_pis=True)
     try:
         tree = lxml_html.document_fromstring(source, parser=parser)
@@ -150,7 +150,7 @@ def read_html(source: str, url: str) -> Page:
     text = "" if is_heavy else _article(source, url)
     is_list = len(text) < _THIN and len(everything) > 2 * len(text)  # ana sayfa, liste
     # Düzen için kurulmuş tablonun içindeki fiyat tablosu satırlara bölünüyor, boş hücresi kayboluyor.
-    if is_list or ("|" not in text and everything.count(" | ") > 3):
+    if is_list or ("|" not in text and _is_split(everything, text)):
         text = everything
     # Uzunluğa bakılmaz: tablo çizgileri asıl yazıyı uzatıp, dışında kalan fiyat kutusunu kaybettirirdi.
     parts = [max(everything, text, key=lambda t: len(re.findall(r"[^\W\d_]{2,}", t)))]
@@ -162,8 +162,21 @@ def read_html(source: str, url: str) -> Page:
 _STYLING = re.compile(r"</?(?:font|b|i|u|s|em|strong|big|small|span|center)(?=[\s/>])[^<>]*>", re.IGNORECASE)
 
 
+def _number(text: str | None, default: int) -> int:
+    return int(text) if re.fullmatch("[0-9]{1,6}", text or "") else default
+
+
 def _is_too_deep(parser: etree.HTMLParser) -> bool:
     return any(error.message.startswith("Excessive depth") for error in parser.error_log)
+
+
+def _is_split(everything: str, text: str) -> bool:
+    """Tablonun satırları asıl yazıda hücrelerine bölünmüş mü? Yan sütundaki takvim asıl yazıda hiç geçmez."""
+    lines = {re.sub(r"^[>#*\- ]+", "", line) for line in text.split("\n")}
+    rows = (
+        [c.strip() for c in row.split("|") if c.strip()] for row in everything.split("\n") if " | " in row
+    )
+    return sum(len(row) > 1 and lines.issuperset(row) for row in rows) > 1
 
 
 def _article(source: str, url: str) -> str:
@@ -212,7 +225,8 @@ def _all_text(tree: lxml_html.HtmlElement) -> str:
     parts: list[str] = []
     heading, articles = -1, 0
     cells: list[int] = []
-    counts: list[int] = []  # iç içe listelerde son maddenin numarası
+    counts: list[list[int]] = []  # iç içe listelerde son maddenin numarası
+    items: list[int] = []
     skipped = None
     walker = etree.iterwalk(tree, events=("start", "end"))
     for event, node in walker:
@@ -226,8 +240,9 @@ def _all_text(tree: lxml_html.HtmlElement) -> str:
                 parts.append(" | " if node.getprevious() is not None else "")
                 cells.append(len(parts))
             if tag in ("ol", "ul"):
-                first = node.get("start", "")
-                counts.append(int(first) - 1 if re.fullmatch("[0-9]{1,6}", first) else 0)
+                step = -1 if node.get("reversed") is not None else 1
+                first = _number(node.get("start"), len(node.findall("li")) if step < 0 else 1)
+                counts.append([first - step, step])
             # Sık sorulan sorularda soru, açılır bölümün düğmesidir.
             opens = tag == "button" and (heading >= 0 or node.get("aria-expanded"))
             # Sitenin üst bölümü gezinmedir, yazının üst bölümünde ise özeti olabilir. Alt bölüm ayrı okunur.
@@ -237,10 +252,14 @@ def _all_text(tree: lxml_html.HtmlElement) -> str:
                 skipped = node
                 continue
             parts.append("\n" if tag in _BLOCKS or (opens and heading < 0) else _CODE if is_code else "")
-            if tag == "li" and counts and node.getparent().tag == "ol":
-                counts[-1] += 1
-                parts.append(f"{counts[-1]}.{_JOIN}")
-            parts.append(("~~" if tag in _CROSSED else "") + (node.text or ""))
+            if tag == "li":
+                items.append(-1)
+                if counts and node.getparent().tag == "ol":
+                    items[-1] = len(parts)
+                    last, step = counts[-1]
+                    counts[-1][0] = _number(node.get("value"), last + step)
+                    parts.append(f"{counts[-1][0]}.{_JOIN}")
+            parts.append((_CROSS if tag in _CROSSED else "") + (node.text or ""))
             continue
         articles -= tag in ("article", "main")
         if tag in _HEADINGS and heading >= 0:
@@ -257,12 +276,19 @@ def _all_text(tree: lxml_html.HtmlElement) -> str:
                 parts[first:] = [flat]
         if tag in ("ol", "ul"):
             counts.pop()
+        if tag == "li" and node is not skipped:
+            first = items.pop()
+            if first >= 0 and not any(
+                part.strip() for part in parts[first + 1 :]
+            ):  # kaydırmalı resmin boş noktaları
+                parts[first:] = []
         ends_line = tag in _BLOCKS or (tag == "button" and heading < 0 and node.get("aria-expanded"))
-        mark = _CODE if is_code else "~~" if tag in _CROSSED else ""
+        mark = _CODE if is_code else _CROSS if tag in _CROSSED else ""
         parts.append("\n" if ends_line else mark if node is not skipped else "")
         tail = (node.tail or "") if node is not tree else ""
         parts.append("" if tag in _CELLS and not tail.strip() else tail)
-    text = "".join(parts).replace("~~~~", "")
+    text = "".join(parts).replace(_CROSS * 2, "").replace(_CROSS, "~~")
+    text = re.sub(rf"(\d+\.){_JOIN}\s*# ", r"# \1 ", text)  # başlık satır başında kalmazsa aramada görülmez
     pieces = re.sub(rf"{_JOIN}\s*", " ", text).split(_CODE)
     pieces[::2] = [_squeezed(piece).strip() for piece in pieces[::2]]
     pieces[1::2] = ["```\n" + piece.strip("\n") + "\n```" for piece in pieces[1::2]]
@@ -270,7 +296,7 @@ def _all_text(tree: lxml_html.HtmlElement) -> str:
 
 
 # Sayfada geçemeyen iki işaret (``read_html`` siler): kodun başı ve sonu, madde numarasının sonu
-_CODE, _JOIN = "\0", "\x01"
+_CODE, _JOIN, _CROSS = "\0", "\x01", "\x02"
 _CELLS = frozenset(("td", "th"))
 _CROSSED = frozenset(("del", "s", "strike"))  # indirimli sayfada eski fiyat
 _CELL_CHARS = 300

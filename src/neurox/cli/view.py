@@ -38,7 +38,7 @@ _BIDI = re.compile("[\u202a-\u202e\u2066-\u2069]")
 # Harf ya da işaret sayılan ama ekranda görünmeyen karakterler. U+FE0F emojilerin parçasıdır, orada kalır.
 _BLANK = re.compile(
     "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0e\uffa0\U000e0100-\U000e01ef]"
-    "|(?<=[\x00-\x7f\\w\ufe0f])\ufe0f(?!\u20e3)"
+    "|(?<=[\x00-\x7f\\w\ufe0f])(?<!\u2139)\ufe0f(?!\u20e3)"  # ℹ harf sayılır ama emojidir
 )
 _HIDDEN = ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp")
 

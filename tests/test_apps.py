@@ -70,6 +70,12 @@ def test_finds_app(ctx: ToolContext, text: str, label: str) -> None:
     assert describe(ctx, text) == (ActionKind.APP, label, None)
 
 
+def test_known_address_is_opened_in_one_spelling(ctx: ToolContext) -> None:
+    ctx.spelled = {"https://www.a.test/x/": "https://a.test/x", "https://a.com": "http://a.com"}.get
+    assert describe(ctx, "https://www.a.test/x/")[1] == "https://a.test/x"
+    assert describe(ctx, "a.com")[1] == "http://a.com"
+
+
 def test_builtin_uses_full_path(ctx: ToolContext) -> None:
     (ctx.cwd / "calc.exe").touch()
     (action,) = TOOL.describe(OpenArgs(hedef="calc"), ctx)

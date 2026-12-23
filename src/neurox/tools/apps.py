@@ -148,11 +148,11 @@ def _find_target(text: str, ctx: ToolContext) -> _Target:
         app = find_app(name, installed_apps())
         return _Target(ActionKind.APP, app.name, app.launch)
     if not re.match(r"[A-Za-z]:", wanted) and (scheme := _SCHEME.match(wanted)):
-        return _url_target(wanted, scheme[1].lower())
+        return _url_target(ctx.spelled(wanted), scheme[1].lower())
     if (path := _named_path(wanted, ctx)) is not None:
         return _path_target(path)
     if _BARE_DOMAIN.fullmatch(wanted):
-        return _url_target(f"https://{wanted}", "https")
+        return _url_target(ctx.spelled(f"https://{wanted}"), "https")
     app = find_app(_SYNONYMS.get(name, name), installed_apps())
     return _Target(ActionKind.APP, app.name, app.launch)
 

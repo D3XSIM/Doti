@@ -484,6 +484,28 @@ def test_old_prices_and_step_numbers_are_marked() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("page", "want"),
+    [("<ol reversed><li>Samsung</li><li>Xiaomi</li></ol>", ["2. Samsung", "1. Xiaomi"]),
+     ("<ol><li value='5'>Beş</li><li>Altı</li></ol>", ["5. Beş", "6. Altı"]),
+     ("<ol><li></li><li> </li><li><img></li></ol><p>Kargo bedava</p>", ["Kargo bedava"]),
+     ("<ol><li><h3>Soru</h3><p>Cevap</p></li></ol>", ["# 1. Soru", "Cevap"]),
+     ("<p>Dört tilde (~~~~) ile imzalayın.</p>", ["Dört tilde (~~~~) ile imzalayın."])],
+)  # fmt: skip
+def test_marks_say_what_the_page_shows(page: str, want: list[str]) -> None:
+    assert [line for line in everything(page).splitlines() if line] == want
+
+
+def test_calendar_beside_an_article_does_not_replace_it() -> None:
+    """Yan sütundaki tablo yüzünden menü ve yorumlar asıl yazının yerine geçmemeli."""
+    calendar = "".join(f"<tr><td>{d}</td><td>{d + 1}</td><td>{d + 2}</td></tr>" for d in range(1, 28, 3))
+    page = article("Belediye başkanı ikinci hattın bu yıl açılacağını söyledi. " * 12)
+    page = page.replace("<body>", "<body><div>" + "<a href='/x'>Fen İşleri</a><br>" * 20 + "</div>")
+    page = page.replace("</body>", f"<div id=sidebar><table>{calendar}</table></div></body>")
+    read = _extract.read_html(page, "https://site.test/")
+    assert "ikinci hattın" in read.text and "Fen İşleri" not in read.text and "1 | 2 | 3" not in read.text
+
+
 def test_page_cannot_open_or_close_code() -> None:
     code = "<pre>def g():\n    return 2</pre>"
     for trick in ("<p>``` yaz</p>", "<pre>```js</pre>", "<p>&#0;&#1;\0\x01</p>", "<pre>a<pre>b</pre></pre>"):
@@ -600,6 +622,8 @@ def test_links_with_spaces_can_be_opened() -> None:
     [(_, link)] = _extract.read_html(page, "https://site.test/").links
     assert link == "https://site.test/fiyat%20listesi%C2%A02026.pdf"
     assert web.web_address("https://site.test/fiyat listesi.pdf") == "https://site.test/fiyat%20listesi.pdf"
+    with pytest.raises(ToolError, match="kullanıcı adı"):
+        web.web_address("https://:@site.test/x")
 
 
 def test_declared_date_is_used_and_a_date_in_the_text_is_not() -> None:
@@ -692,7 +716,8 @@ def test_price_rows_are_found_even_without_the_word() -> None:
     ("query", "want"),
     [("dolar kuru", True), ("fiyatı", True), ("ne kadar", True), ("cost of living", True),
      ("usd kuru", True), ("euro tl kuru", True), ("dolar/tl kuru", True), ("altın kuru", True),
-     ("döviz kurları", True), ("yeni kuru fasulye", False), ("altın renkli kuru çiçek", False),
+     ("döviz kurları", True), ("dolar kurunu", True),
+     ("euro kurunun son durumu", True), ("yeni kuru fasulye", False), ("altın renkli kuru çiçek", False),
      ("euro kurumları", False), ("kuru fasulye", False), ("Costa Rica", False),
      ("yolculuk ne kadar sürer", False)],
 )  # fmt: skip

@@ -45,7 +45,6 @@ sonuç bulamazsa sırayla Tavily ve Wikipedia'ya gider. Bu servisler çok sık a
   yazdıktan sonra yalnızca senin yazdığın adresler ve arama sonuçları sorulmadan açılır. Kötü niyetli bir yazı, hangi
   bağlantısının açıldığına bakarak okunan bilgiyi öğrenebildiği için sayfada ya da dosyada yazan bağlantılar her
   mesajında site başına bir kez, modelin kendi yazdığı adresler ise hep sorulur ("İzinleri atla" modu dışında).
-  Dosyanda bir siteden tek bağlantı varsa o sorulmaz.
 - Arama sözcükleri sorulmaz: model okuduğu dosyadaki bir bilgiyi ararsa o bilgi arama servisine gider. İstemediğin
   klasörleri `local_only_dirs` listesine yaz; onlar okunduktan sonra internete giden her iş, her modda sorulur.
 

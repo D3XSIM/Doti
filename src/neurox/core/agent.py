@@ -206,6 +206,7 @@ class Agent:
         self.permissions.forget_session()
         self.context.found_by.clear()
         self.context.opened.clear()
+        self.context.failed.clear()
         self.context.reminded.clear()
         self._provenance = Provenance()
         self._did.clear()
@@ -237,6 +238,7 @@ class Agent:
         self._provenance.hear(text)
         self.permissions.hear(text)
         self.context.opened.clear()
+        self.context.failed.clear()
         self.context.reminded.clear()
         self.history.append(Message("user", self._with_mode_note(text), images=list(images)))
         try:
@@ -800,7 +802,7 @@ class Agent:
         return isinstance(prepared, ToolResult) or _effects(prepared[1]) != _effects(actions)
 
     def _disown(self, call: ToolCall, actions: Sequence[Action]) -> None:
-        """Modelin yazdığı ya da kullanıcının reddettiği adres, sonra bir dosyada görülünce serbest kalmaz."""
+        """Modelin yazdığı adres, sonra bir dosyada görülünce kullanıcının yazdığı sayılmaz."""
         written = [value for value in call.arguments.values() if isinstance(value, str)]
         self.permissions.links.disown("\n".join([*written, *(a.target for a in actions)]))
 

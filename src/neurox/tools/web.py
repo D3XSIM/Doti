@@ -96,12 +96,18 @@ class ReadPageTool(Tool[PageArgs]):
 
     def describe(self, args: PageArgs, ctx: ToolContext) -> list[Action]:
         address = ctx.spelled(web_address(args.adres))
-        offline = self._known(address) is not None
+        offline = page_key(address) in ctx.failed or self._known(address) is not None
         return [Action(ActionKind.SEARCH, address, f"Sayfayı oku: {address}", offline=offline)]
 
     async def run(self, args: PageArgs, ctx: ToolContext) -> ToolResult:
         address = ctx.spelled(web_address(args.adres))
-        final, page = await self._page(address, lambda url: ctx.may_visit(url, address))
+        if problem := ctx.failed.get(page_key(address)):
+            raise ToolError(problem)  # yinelenen her istek, hata veren sunucuya bir işaret daha gönderirdi
+        try:
+            final, page = await self._page(address, lambda url: ctx.may_visit(url, address))
+        except ToolError as error:
+            ctx.failed[page_key(address)] = str(error)
+            raise
         wanted = " ".join(args.aranan.split()) or ctx.found_by.get(address, "")
         # Büyük sayfada saniyeler sürebilir, arayüz donmasın.
         text, links = await _extract.in_time(_show, page, final, wanted, args.bolum)
@@ -148,7 +154,7 @@ def web_address(text: str) -> str:
             f"Geçerli bir web adresi değil: {text!r}. Örnek: https://tr.wikipedia.org/wiki/Ankara. "
             "Bilgisayardaki dosya için dosya_oku kullan."
         )
-    if parts.username or parts.password:
+    if "@" in parts.netloc:
         raise ToolError("Adresin içinde kullanıcı adı ya da parola olamaz.")
     return address
 

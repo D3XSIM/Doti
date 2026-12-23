@@ -1656,11 +1656,31 @@ async def test_links_of_an_opened_page_are_asked_once_per_site(tmp_path):
     assert len(approver.requests) == 1  # o da bellekte
 
 
-async def test_link_in_a_file_the_user_has_is_opened(tmp_path):
+async def test_link_in_a_file_is_opened_after_one_question(tmp_path):
     listing = FakeTool(text=f"okunacaklar: {START}", quoted=True)
-    agent, _ = make(tmp_path, [calls(call()), calls(opens(START)), says("ok")], [listing, *web_tools(PAGES)])
+    script = [calls(call()), calls(opens(START)), says("ok")]
+    approver = FakeApprover(Answer.ONCE)
+    agent, _ = make(tmp_path, script, [listing, *web_tools(PAGES)], approver)
     events = await collect(agent, "listedeki sayfayı özetle")
     assert not any(e.denied for e in events if isinstance(e, ToolFinished))
+    assert len(approver.requests) == 1
+
+
+async def test_failing_page_is_not_asked_for_again(tmp_path):
+    """Hata veren sayfa bellekte kalmaz; iki adresin sırayla yinelenmesi okunan bilgiyi taşırdı."""
+    asked = []
+
+    async def download(url, may_visit):
+        asked.append(url)
+        raise ToolError("Sayfa bulunamadı (404)")
+
+    again = ToolCall("sayfa_oku", {"adres": START, "aranan": "başka"})
+    script = [calls(opens(START)), calls(again), says("açılmadı"), calls(opens(START)), says("açılmadı")]
+    agent, provider = make(tmp_path, script, [ReadPageTool(download)])
+    await collect(agent, f"{START} sayfasını özetle")
+    assert asked == [START] and "404" in provider.requests[2][-1].text
+    await collect(agent, "yeniden dene")
+    assert asked == [START] * 2
 
 
 async def test_new_chat_forgets_seen_links(tmp_path):

@@ -63,6 +63,7 @@ class ToolContext:
     # İstenen adres (ikinci) bu adrese (birinci) yönlendirebilir mi?
     may_visit: Callable[[str, str], bool] = lambda _url, _source: True
     spelled: Callable[[str], str] = lambda url: url  # bilinen sayfanın ilk görülen yazılışı
+    failed: dict[str, str] = field(default_factory=dict)  # bu istekte açılamayan sayfa → hatası
     opened: dict[str, str] = field(default_factory=dict)  # bu istekte okunan sayfalar: istenen → varılan
     # Kaynak yazması bu istekte hatırlatılan dosya → o sırada okunmuş sayfa sayısı
     reminded: dict[Path, int] = field(default_factory=dict)

@@ -141,7 +141,24 @@ durumda 13, "yedekledim" ve "uyguladım" gibi başka fiillerle yazılan 14 durum
 - **Kayıtlı komut izni dosya değişince düşmez.** "Her zaman" denen `deploy.ps1`, içi sonradan değişse de o klasörde
   sormadan çalışır.
 
+- **Arama sözcükleri hiç sorulmaz.** Model okuduğu dosyadaki bir bilgiyi ararsa o bilgi arama servisine gider.
+  Bunu yalnızca `local_only_dirs` listesi durdurur.
+- **Arama sonuçları hep serbesttir.** Bir dosya okunduktan sonra da sorulmadan açılır. Aynı aramada birden çok sayfası
+  çıkan bir site, hangisinin açıldığından az da olsa bilgi öğrenebilir.
+- **Kısa bir ad ya da parola mesajda tanınmaz.** Mesajdaki e-posta, telefon, kart, IBAN ve TC numarası gibi biçimler
+  tanınır; tek satırda yazılan "şifrem kedi" tanınmaz ve sonraki bağlantılar sorulmayabilir.
+- **Yalnızca `http` ile çalışan siteler.** Özel bir şey okunduktan sonra adres tek yazılışla istendiği için, `http://`
+  yazılmadan verilen böyle bir site açılmayabilir. Adresi `http://` ile yaz.
+- **Sayfa okuma her sayfada çalışmaz.** İçeriğini JavaScript ile yükleyen, giriş isteyen ya da robotları geri çeviren
+  siteler okunamaz. Bozmak için hazırlanmış bir sayfa, okuma bitene kadar NeuroX'i bekletebilir (denemelerde tek
+  etikette 400.000 öznitelik 25 saniyeden uzun sürdü).
+- **Üstü çizili eski fiyat** yalnızca sayfa bunu HTML ile işaretlemişse `~~` içinde gösterilir. Biçim dosyasıyla
+  çizilen eski fiyat, yenisiyle yan yana görünür ve model yanlış olanı seçebilir.
+- **Kaynaksız rapor bir kez geri çevrilir.** Araştırma raporunda adres yoksa model uyarılır; aynı mesajda birden çok
+  kaynaksız dosya yazarsa yalnızca ilki için uyarılır, yinelerse dosya olduğu gibi yazılır.
+
 ## Denenmeyenler
 
+- Kendi Tavily anahtarınla arama yalnızca sahte sunucuyla denendi. Anahtarsız Tavily bu bilgisayardan sınıra takıldı.
 - ChatGPT, Gemini, Claude ve Grok yalnızca sahte sunucuyla denendi, gerçek serviste denenmedi.
 - Vulkan ve yalnızca işlemciyle çalışma, başka ekran kartları, uzun yol desteği kapalı Windows.

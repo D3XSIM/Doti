@@ -384,6 +384,12 @@ def test_network_path_built_from_a_lone_slash(value, use) -> None:
         # Ayraç içinde "if" bir komut adıdır.
         "$x=(if (Test-Path a) {1} else {2})", "if (if (1) {2}) {3}",
         "$x[" * 400 + "0" + "]" * 400, "(gi a)" + ".Trim('a'" * 400 + ")" * 400,
+        # Yol gibi yazılan modül adı o dosyayı çalıştırır.
+        r"Get-Command ./a.psm1\Foo", "Get-Command -Module ./a.psm1", r"Get-Command '../kum/a.psm1\x'",
+        r"if (Get-Command ./a.psm1\x -EA SilentlyContinue) { 1 }", "$m='./a.psm1'; Get-Command -Module $m",
+        # Türü adıyla verilen nesne, PowerShell'in kendi betikli özelliklerini kazanır.
+        r"[pscustomobject]@{PSTypeName='System.Management.ManagementObject#root\cimv2\Win32_PingStatus'}",
+        "$h = @{'pstypename'='System.IO.FileInfo'; FullName=(gc a.txt)}; ([pscustomobject]$h).VersionInfo",
     ],
 )  # fmt: skip
 def test_changes_found_by_attacking_the_reader(command):
@@ -412,6 +418,16 @@ REGEX = r"'x\\kotu.test\y' -match 'x(?<Name>.*)'; "
         "gps | group MainWindowTitle | select -exp Name | gci", r"gci (gp HKCU:\Uygulama).Path",
         "gps | select @{n='Path';e='MainWindowTitle'} | gci",
         "gci (Get-ItemPropertyValue a.exe VersionInfo).Comments",
+        "findstr . liste.txt | gci", "gci (findstr.exe . liste.txt)", "$a = findstr . l.txt; gci $a",
+        "foreach ($l in findstr . liste.txt) { gci $l }", "findstr . l.txt | sort | % { gci $_ }",
+        "wmic process get commandline | gci", "tasklist /v | gci",
+        "$p = @{n='Path';e='MainWindowTitle'}; gps | select $p | gci",
+        "gps | select (@{n='Path';expr='MainWindowTitle'}) | gci",
+        "$e = 'MainWindowTitle'; gps | select @(@{n='Path'; 'EXPRESSION' = $e}) | gci",
+        r"""$d = 'x' | % { $env:LOGONSERVER }; gci "$d.kotu.test\s" """,
+        r"""$d = $e = 'x' | % { $env:LOGONSERVER }; gci "$d.kotu.test\s" """,
+        r"""$a = 'C:\x'; $a = (gc l.txt); gc $a""", r"""$a = 'C:\x'; $a += (gc l.txt); gc "$a\b" """,
+        r"""foreach ($a in gc l.txt) { gc $a }""", r"""$a = '\'; gc "$a\sunucu.test\x" """,
     ],
 )  # fmt: skip
 def test_host_name_that_comes_from_elsewhere(command):
@@ -437,6 +453,20 @@ def test_host_name_that_comes_from_elsewhere(command):
         '"$(gps | measure | select -exp Count) işlem"', "(gi a.exe).VersionInfo.FileVersion",
         "gps | ? { $_.MainWindowTitle } | ft Name, MainWindowTitle | Out-String",
         "gci env: | ft Name, Value", r"gp HKCU:\Uygulama | fl",
+        "Get-ChildItem C:\\Users -Directory | ForEach-Object { $size = (Get-ChildItem $_.FullName -Recurse "
+        "-File | Measure-Object Length -Sum).Sum; [PSCustomObject]@{Name=$_.Name; "
+        "SizeMB=[math]::Round($size/1MB,2)} } | Sort-Object SizeMB -Descending",
+        "Get-Process -Id (Get-NetTCPConnection -LocalPort 80).OwningProcess",
+        'gci -Directory | select Name, @{Name="Adet";Expression={(gci $_.FullName -File).Count}}',
+        "Get-Command python", "(Get-Command python).Source",
+        "Get-Command -Module Microsoft.PowerShell.Management",
+        "Get-Command *net* 2>$null", "Get-Command | Select-String net",
+        'Get-WmiObject "Win32_LogicalDisk"', "Get-WmiObject -Class 'Win32_Processor' | select Name",
+        "Get-WmiObject Win32_LogicalDisk 2>$null",
+        'wmic logicaldisk where "drivetype=3" get deviceid,freespace', "tasklist | findstr chrome",
+        r'$yol = "C:\Users\Ali\a.txt"; if (Test-Path $yol) { Get-Content $yol } else { "Dosya yok" }',
+        r'Get-ChildItem "C:\Users\$env:USERNAME\Desktop"', r'$d = "D:\Oyunlar"; Get-Content "$d\a.txt"',
+        r'$f = "$env:USERPROFILE\Desktop\a.txt"; Get-Content $f',
     ],
 )  # fmt: skip
 def test_common_ways_to_ask(command):

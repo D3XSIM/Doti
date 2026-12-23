@@ -14,6 +14,7 @@ import re
 import unicodedata
 from collections import deque
 from collections.abc import Sequence
+from fnmatch import fnmatchcase
 from pathlib import PureWindowsPath
 from urllib.parse import urlsplit
 
@@ -52,7 +53,7 @@ _DROPS_VOWEL = (
 _IRREGULAR = {word: word[:-2] + word[-1] for word in _DROPS_VOWEL.split()} | {
     "kayit": "kayd", "kagit": "kagid", "senet": "sened", "adet": "aded", "yurt": "yurd", "kayip": "kayb"
 }  # fmt: skip
-_FILE_NAME = re.compile(r"\b\w[\w-]*(?: \(\d+\))?\.[a-z0-9]\w{0,4}\b")
+_FILE_NAME = re.compile(r"(?<![\w-])\w[\w-]*(?: \(\d+\))?\.[a-z0-9]\w{0,4}\b")
 _ECHO = re.compile(r"(?m)^\+ .*$")  # PowerShell'in hata metni, modelin yazdığı komutu yineler
 _COMMAND_BREAKS = re.compile(r"[;|&\n(){}\"'`]+")
 # Sorudaki etiketler ve ardından gelen iki nokta; "karar C:\\a.txt" içindeki sürücü harfi sayılmaz.
@@ -123,7 +124,12 @@ class Provenance:
         """Ajanın cevabı; kullanıcı ardından yalnızca "evet" yazmış olabilir."""
         self._talk.append(f"Ajan: «{_clip(_plain(text))}»")
 
-    def quote(self, text: str) -> None:
+    def quote(self, text: str, actions: Sequence[Action] = ()) -> None:
+        """Okunan metin. Okuma aracının başlığa kendi yazdığı yol metinden sayılmaz."""
+        for action in actions:
+            if action.kind is ActionKind.READ:
+                lines = re.MULTILINE if action.recursive else 0  # aramada her satır yolla başlar
+                text = re.sub(rf"^{re.escape(action.target)}[^:\n]*", "", text, flags=lines)
         text = "\n" + fold(_ECHO.sub("", text))
         self._quoted += text
         self._quoted_words.update(re.findall(r"\w+", text))
@@ -144,8 +150,13 @@ class Provenance:
             name for claim in find_claims(answer, by_agent=True) for name in _FILE_NAME.findall(fold(claim))
         )
         worked = fold("\n".join(done))
+        # "Remove-Item *.tmp" yazan kayıt a.tmp'nin adını taşımaz.
+        patterns = [PureWindowsPath(w).name for w in re.findall(r"[^\s\"',;|()]+", worked) if "*" in w]
         return any(
-            _has_word(self._quoted, name) and not _says(self._known, name) and name not in worked
+            _has_word(self._quoted, name)
+            and not _says(self._known, name)
+            and name not in worked
+            and not any(fnmatchcase(name, pattern) for pattern in patterns)
             for name in names
         )
 
@@ -252,7 +263,9 @@ def _has_word(text: str, word: str) -> bool:
 def _says(text: str, word: str) -> bool:
     """Kullanıcı tam bu adı mı yazdı? "yedek-haber.bat", "ali@haber.com" ve "haber.bat.txt" başka addır."""
     before = r"(?<!\w)(?:(?<!\w[.@-])|(?<=\Wwww\.))"
-    return word in text and bool(re.search(rf"{before}{re.escape(word)}(?![\w-]|\.\w)", text))
+    # "notlar.txtye", "rapor.docxi": kesme işareti konmadan yazılan hâl eki
+    case = r"(?:n?[iu]n|[yn]?[iuae]|n?[dt][ae]n?(?:ki)?)?" if re.search(r"\.\w+$", word) else ""
+    return word in text and bool(re.search(rf"{before}{re.escape(word)}{case}(?![\w-]|\.\w)", text))
 
 
 def _has_stem(text: str, name: str) -> bool:
@@ -272,9 +285,11 @@ def _has_stem(text: str, name: str) -> bool:
 
 
 def _has_form(text: str, form: str, vowel: str) -> bool:
-    if form not in text:
+    parts = [part for part in re.split(r"[\s_-]+", form) if part]  # ders_notları.docx: "ders notlarını"
+    if not parts or not all(part in text for part in parts):
         return False
-    pattern = rf"(?<!\w)(?<!\w-){re.escape(form)}{vowel}{_ENDING}"
+    joined = r"[\s_-]".join(map(re.escape, parts))
+    pattern = rf"(?<!\w)(?<!\w-){joined}{vowel}{_ENDING}"
     found = (_OTHER_WORD.match(text, match.start()) for match in re.finditer(pattern, text))
     return any(other is None or len(other[0]) <= len(form) for other in found)
 
@@ -294,7 +309,7 @@ def _plain(text: str) -> str:
 
 def _names(action: Action) -> list[str]:
     """İşlemin dokunduğu dosya, adres ve komut adları. Okumak zararsızdır, sayılmaz."""
-    if action.kind in _FILE_CHANGES:
+    if action.kind in _FILE_CHANGES or _opens_file(action):
         names = [PureWindowsPath(action.target).name]
     elif action.kind is ActionKind.COMMAND:
         names = _command_names(action.target)
@@ -303,6 +318,17 @@ def _names(action: Action) -> list[str]:
     else:
         names = []
     return [n for n in dict.fromkeys(names) if n]
+
+
+def target_names(actions: Sequence[Action]) -> set[str]:
+    """Değiştirilecek bütün hedefler; reddedilen iş başka araçla ya da yazılışla sorulmadan geri gelmesin."""
+    names = {(a.kind, name) for a in actions if changes(a) for name in _names(a)}
+    return {fold(name) for kind, name in names if kind is not ActionKind.COMMAND or not only_reads(name)}
+
+
+def _opens_file(action: Action) -> bool:
+    """uygulama_ac ile açılan betik ya da program: hedefi komut değil, tek bir yoldur."""
+    return action.kind is ActionKind.COMMAND and action.summary.startswith("Aç (")
 
 
 def _whole_command(action: Action) -> list[str]:

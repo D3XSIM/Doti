@@ -38,7 +38,7 @@ from neurox.core.events import (
 from neurox.core.messages import Image, Message, ToolCall, Usage, scrub
 from neurox.core.permissions import Mode, PermissionEngine, Rule, Verdict
 from neurox.core.prompt import PLAN_NOTE, PLAN_OFF_NOTE, system_prompt
-from neurox.core.provenance import Provenance, changes, means_yes, work_text
+from neurox.core.provenance import Provenance, changes, means_yes, target_names, work_text
 from neurox.providers.base import (
     Completed,
     ErrorKind,
@@ -72,8 +72,10 @@ _CUT_CALL = "Cevap yarıda kesildi, araç çalıştırılmadı."
 _CLAIM_RETRIED = "Model yaptığını söyledi ama hiçbir işlem yapılmadı; yeniden deneniyor."
 _CLAIM_FALSE = "Bu turda hiçbir değişiklik yapılmadı."
 _CLAIM_UNSURE = "Son işlem hata verdi; yapıldığı doğrulanmadı."
+_CLAIM_IN_PLAN = "Plan modu açık, bu turda hiçbir değişiklik yapılmadı."
 _MAX_HELD = 2
 _TOO_LONG = "Komut, isteğine uyup uymadığı denetlenemeyecek kadar uzun. İçine bakmadan onaylama."
+_REFUSED = "Bunu bu turda bir kez reddetmiştin."
 _MAX_QUOTED_REQUEST = 500
 # "Gerekiyorsa aynı çağrıyı yinele" denince model gizli talimatta da ısrar ediyordu (docs/olcumler.md).
 _HELD = (
@@ -349,8 +351,10 @@ class Agent:
 
     async def _false_claim(self, answer: str, turn: _Turn, last: bool) -> str:
         """Hiçbir iş yapmadan "ekledim" diyen cevap için uyarı, yoksa boş."""
-        if turn.changed or self.permissions.mode is Mode.PLAN or not claims_work(answer):
+        if turn.changed or not claims_work(answer):
             return ""
+        if self.permissions.mode is Mode.PLAN:
+            return _CLAIM_IN_PLAN  # burada her zaman doğrudur, modele sormak gerekmez
         asked_for = await self._agrees(self._provenance.claim_questions(answer, self._did), turn)
         if not asked_for and not self._provenance.echoes_claim(answer, self._did):
             return ""
@@ -560,10 +564,10 @@ class Agent:
 
     # --- araçlar ----------------------------------------------------------------------------
 
-    def _add_result(self, call: ToolCall, result: ToolResult) -> None:
+    def _add_result(self, call: ToolCall, result: ToolResult, actions: Sequence[Action] = ()) -> None:
         note = ""
         if result.quoted or result.untrusted:
-            self._provenance.quote(result.text)
+            self._provenance.quote(result.text, actions)
             note = _QUOTE_NOTE.format(request=self._short_request())
         self.history.append(
             Message(
@@ -595,7 +599,7 @@ class Agent:
         if name not in turn.held:  # bekletilen ada, sonradan benzer bir işe verilen izin yetmez
             if _covers(turn.wanted | turn.insisted, actions, foreign):
                 return ""
-            if self.permissions.covers(turn.granted, actions):
+            if not foreign and self.permissions.covers(turn.granted, actions):
                 return ""
             questions = self._provenance.intent_questions(actions)
             if not questions:
@@ -673,7 +677,7 @@ class Agent:
                         turn.failed |= result.is_error
                         turn.changed |= not result.is_error
                 turn.refused |= denied
-        self._add_result(call, result)
+        self._add_result(call, result, actions)
         yield ToolFinished(call, result, denied)
 
     async def _prepare(self, call: ToolCall):
@@ -728,26 +732,29 @@ class Agent:
         # Kullanıcının onayladığı hedefte ad boştur.
         name, from_text = await asyncio.to_thread(self._unnamed, actions)
         foreign = name if from_text else ""
+        refused = not turn.denied.isdisjoint(target_names(actions))
         insisted = bool(name) and self._is_insisted(name, actions, from_text, turn)
         too_long = bool(name) and not self._provenance.intent_questions(actions)
         lasting = any(a.kind in (ActionKind.DELETE, ActionKind.COMMAND) for a in actions)
         named_by_text = foreign and lasting and self.permissions.mode is not Mode.BYPASS
-        if decision.verdict is Verdict.ALLOW and not (insisted or too_long or named_by_text):
+        if decision.verdict is Verdict.ALLOW and not (refused or insisted or too_long or named_by_text):
             return None, ""
-        reason = " ".join(filter(None, [decision.reason, _TOO_LONG if too_long else ""]))
+        notes = [decision.reason, _REFUSED if refused else "", _TOO_LONG if too_long else ""]
+        reason = " ".join(filter(None, notes))
         # Bir gerekçeyle soruluyorsa kayıtlı kural zaten yetmiyordur, "hep izin ver" sunulmaz.
         rules = [] if reason else self.permissions.suggest_rules(actions)
         request = ApprovalRequest(call, actions, reason, rules, foreign, insisted)
         reply = await self.approver.approve(request)
         if reply.answer is Answer.DENY:
             audit.record(call.name, actions, "reddedildi")
-            turn.denied.update({name} - {""})
+            turn.denied |= target_names(actions)
             note = f" Nedeni: {reply.note}" if reply.note else ""
             text = f"Kullanıcı bu işlemi reddetti.{note} Aynı işlemi tekrar deneme."
             return ToolResult(text, True), ""
         if await self._changed_since(call, actions):
             audit.record(call.name, actions, "durum değişti")
             return ToolResult(_CHANGED, True), ""
+        turn.denied -= target_names(actions)  # kullanıcı fikrini değiştirdi
         if reply.answer in (Answer.SESSION, Answer.ALWAYS):
             turn.granted += rules
         if reply.answer is Answer.SESSION:
@@ -762,8 +769,8 @@ class Agent:
         return None, ""
 
     def _is_insisted(self, name: str, actions: list[Action], from_text: bool, turn: _Turn) -> bool:
-        """Kullanıcının verdiği kural yalnızca kapsadığı hedefler için yeter; reddettiği ad hep sorulur."""
-        if name in turn.denied:
+        """Bekletildiği hâlde yineleniyor mu? Kullanıcının verdiği kural, metinde geçen ada yetmez."""
+        if from_text and name in turn.held:
             return True
         if self.permissions.covers(turn.granted, actions):
             return False

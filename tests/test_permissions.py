@@ -932,3 +932,15 @@ def test_paths_are_compared_case_insensitively(tmp_path):
 )  # fmt: skip
 def test_other_spellings_of_emptying_a_user_folder(tmp_path, command, want):
     assert verdict(engine(tmp_path, Mode.BYPASS), ActionKind.COMMAND, command) is want
+
+
+def test_square_brackets_in_a_rule_are_ordinary_characters(tmp_path):
+    eng = engine(tmp_path, deny=["Komut([System.IO.File]::Delete*)"])
+    video = Action(ActionKind.APP, r"C:\Videolar\Gezi [2024].mp4", "")
+    eng.allow_for_session(eng.suggest_rules([video]))
+    assert eng.decide([video]).verdict is ALLOW
+    assert verdict(eng, ActionKind.APP, r"C:\Videolar\Gezi 2.mp4") is ASK
+    assert verdict(eng, ActionKind.COMMAND, "[System.IO.File]::Delete('a')") is DENY
+    eng.allow_for_session([Rule(ActionKind.COMMAND, "dir [a]*")])
+    assert verdict(eng, ActionKind.COMMAND, "dir [a]b") is ALLOW
+    assert verdict(eng, ActionKind.COMMAND, "dir ab") is ASK

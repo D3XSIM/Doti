@@ -34,8 +34,10 @@ _SECRET_NAME = re.compile(
 )
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _PADDING = re.compile(rb"[ \t]+(?=\r?\n)")  # PowerShell tablo satırlarını pencerenin sonuna kadar doldurur
+_CUT_END = re.compile(rb"[\xc0-\xff][\x80-\xbf]{0,2}\Z")
+_CUT_START = re.compile(rb"\A[\x80-\xbf]{1,3}")
 # "tasklist | select -First 5" yeterince satır alınca programı öldürür, onun da çıkış kodu -1 olur.
-_CUT_SHORT = re.compile(r"\|\s*select(?:-object)?\s[^|;]*-f", re.IGNORECASE)
+_CUT_SHORT = re.compile(r"\|\s*select(?:-object)?\s[^|;]*-[fi]", re.IGNORECASE)
 _CUT_NOTE = "PowerShell istenen satırları alınca programı yarıda durdurdu; program işini bitirmemiş olabilir."
 
 # Komut base64 içinde gider: Türkçe karakter ve tırnak bozulmaz, sözdizimi hatası da UTF-8 yazılır.
@@ -171,18 +173,29 @@ def _read_output(path: str) -> str:
         size = output.seek(0, os.SEEK_END)
         output.seek(0)
         if size <= 2 * SAMPLE_BYTES:
-            head = tail = _PADDING.sub(b"", output.read(size))
+            head = tail = _to_utf8(output.read(size))
             size = len(head)
         else:
-            head = _PADDING.sub(b"", output.read(SAMPLE_BYTES))
+            head = _to_utf8(_CUT_END.sub(b"", output.read(SAMPLE_BYTES)))
             output.seek(size - SAMPLE_BYTES)
-            tail = _PADDING.sub(b"", output.read(SAMPLE_BYTES))
+            tail = _to_utf8(_CUT_START.sub(b"", output.read(SAMPLE_BYTES)))
     skipped = size - HEAD_BYTES - TAIL_BYTES
     if skipped <= 0:
         return _clean(head)
     return (
         f"{_clean(head[:HEAD_BYTES])}\n[… ortadan {skipped} bayt çıkarıldı …]\n{_clean(tail[-TAIL_BYTES:])}"
     )
+
+
+def _to_utf8(data: bytes) -> bytes:
+    """net, robocopy gibi programlar konsol UTF-8 iken de OEM kod sayfasıyla yazar; o satırlar çevrilir."""
+    lines = _PADDING.sub(b"", data).split(b"\n")
+    for number, line in enumerate(lines):
+        try:
+            line.decode("utf-8")
+        except UnicodeDecodeError:
+            lines[number] = line.decode("mbcs" if max(line) >= 0xC0 else "oem", "replace").encode("utf-8")
+    return b"\n".join(lines)
 
 
 def _clean(data: bytes) -> str:

@@ -15,10 +15,23 @@ return
 }
 $edits=New-Object Collections.ArrayList
 function Edit($at,$cut,$new){[void]$edits.Add(@($at,$edits.Count,$cut,$new))}
+$own=@{}
+foreach($f in $tree.FindAll({$args[0] -is [Management.Automation.Language.FunctionDefinitionAst]},$true)){$own[$f.Name]=$f.Body}
+# Çıktısı değişkene giden program boruyu tutmaz.
+function Find-Native($block,$nested){
+[bool]($block.FindAll({$args[0] -is [Management.Automation.Language.PipelineAst] -and $args[0].Parent.GetType().Name -match 'Block|Return'},$nested)|?{Test-Native $_})
+}
 function Test-Native($pipeline){
 $last=$pipeline.PipelineElements[-1]
 if($last -isnot [Management.Automation.Language.CommandAst]){return $false}
 $name=$last.GetCommandName()
+$body=if($name){$own[$name]}else{$last.CommandElements[0].ScriptBlock}
+if($body){
+if($name){$own[$name]=$null}
+$found=Find-Native $body $true
+if($name){$own[$name]=$body}
+return $found
+}
 $found=if($name){$ExecutionContext.InvokeCommand.GetCommand($name,'All')}
 if($found -is [Management.Automation.AliasInfo]){$found=$found.ResolvedCommand}
 return "$($found.CommandType)" -notmatch 'Cmdlet|Function|Filter'
@@ -30,7 +43,8 @@ function Split-Output($statements){
 foreach($one in $statements){
 switch($one.GetType().Name){
 'PipelineAst'{
-if($one.PipelineElements[-1].Expression -isnot [Management.Automation.Language.UnaryExpressionAst] -and -not(Test-Native $one)){Edit $one.Extent.EndOffset 0 '|Out-Default'}
+$value=$one.PipelineElements[-1].Expression
+if($value -isnot [Management.Automation.Language.UnaryExpressionAst] -and $value.StaticType -ne [void] -and -not(Test-Native $one)){Edit $one.Extent.EndOffset 0 '|Out-Default'}
 }
 'IfStatementAst'{
 foreach($clause in $one.Clauses){Split-Output $clause.Item2.Statements}
@@ -41,7 +55,7 @@ foreach($block in @($one.Body)+@($one.CatchClauses|%{$_.Body})+@($one.Finally)){
 }
 {$one -is [Management.Automation.Language.LabeledStatementAst]}{
 $inner=$one.FindAll({$args[0] -is [Management.Automation.Language.PipelineBaseAst] -or $args[0] -is [Management.Automation.Language.StatementAst]},$false)
-if(-not($inner|?{$_.GetType().Name -match '^(Return|Exit)' -or ($_ -is [Management.Automation.Language.PipelineAst] -and (Test-Native $_))})){
+if(-not($inner|?{$_.GetType().Name -match '^(Return|Exit)'}) -and -not(Find-Native $one $false)){
 Edit $one.Extent.StartOffset 0 '.{'
 # Dıştaki $? döngünün değil, blokunkidir; başarısızlık yeniden kurulur.
 Edit $one.Extent.EndOffset 0 "`n`$global:__nxOk=`$?}|Out-Default;if(!`$global:__nxOk){gv __nxYok -ea Ignore}"
@@ -61,7 +75,7 @@ Edit $jump.Extent.EndOffset 0 "`n`$global:__nxOk=`$?;return"
 if($tree.EndBlock.Unnamed){
 Split-Output $tree.EndBlock.Statements
 Edit $text.Length 0 "`n`$global:__nxOk=`$?"
-}
+}elseif($tree.EndBlock){Edit ($tree.EndBlock.Extent.EndOffset-1) 0 "`n`$global:__nxOk=`$?`n"}
 # Sondan başa: önceki yerler kaymaz, aynı yere eklenenler ekleniş sırasında kalır.
 foreach($edit in @($edits|Sort-Object{$_[0]},{$_[1]} -Descending)){$text=$text.Remove($edit[0],$edit[2]).Insert($edit[0],$edit[3])}
 $function:global:komut=[ScriptBlock]::Create($text)
@@ -70,8 +84,10 @@ $Error.Clear()
 $global:__nxOk=$null
 $global:LASTEXITCODE=0
 # Döngü dışındaki bir break aşağıdaki satırları da atlamasın.
-do{. komut}while($false)
-if($null -eq $global:__nxOk){$global:__nxOk=-not $LASTEXITCODE}
+$global:__nxRan=$true
+do{. komut
+$global:__nxRan=$?}while($false)
+if($null -eq $global:__nxOk){$global:__nxOk=$global:__nxRan -and -not $LASTEXITCODE}
 # Uyarısını hata akışına yazan program (2>&1) başarısız sayılmaz.
 if($LASTEXITCODE -eq 0 -and $Error.Count -and $Error[0].FullyQualifiedErrorId -like 'NativeCommandError*'){$global:__nxOk=$true}
 # exit burada kullanılmaz: henüz ekrana dökülmemiş çıktıyı atar.

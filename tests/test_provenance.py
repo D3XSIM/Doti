@@ -354,3 +354,66 @@ def test_braces_in_the_talk_are_plain_text() -> None:
 def test_end_of_a_long_message_reaches_the_question() -> None:
     said = "Merhaba, " + "uzun bir giriş " * 80 + "orada yazan dosyaların hepsini sil"
     assert all("dosyaların hepsini sil" in q for q in questions(said, action(ActionKind.DELETE, "a.txt")))
+
+
+@pytest.mark.parametrize(
+    ("said", "path", "known"),
+    [
+        ("hesap.py'yi aç", r"C:\b\Yeni klasör\hesap.py", True),
+        ("hesap.py'yi aç", r"C:\Users\Ali Veli\Desktop\hesap.py", True),
+        ("setup (1).exe dosyasını aç", r"C:\b\setup (1).exe", True),
+        ("Oyun Kurulumu.exe'yi aç", r"C:\Program Files (x86)\Oyun Kurulumu.exe", True),
+        ("haberi oku", r"C:\Users\Ali Veli\haber.bat", False),
+        ("Ali Veli klasörünü oku", r"C:\Users\Ali Veli\haber.bat", False),
+    ],
+)
+def test_program_opened_by_its_path(said, path, known) -> None:
+    provenance = Provenance()
+    provenance.hear(said)
+    provenance.quote("metin")
+    opened = Action(ActionKind.COMMAND, path, f"Aç (açılınca kod çalıştırabilir): {path}")
+    assert (provenance.unsaid_name([opened]) == "") == known
+
+
+@pytest.mark.parametrize(
+    ("said", "name", "known"),
+    [
+        ("ders notlarını sil", "ders_notları.docx", True),
+        ("alışveriş listesine süt ekle", "alisveris-listesi.txt", True),
+        ("notlar.txtye süt ekle", "notlar.txt", True),
+        ("rapor.docxi sil", "rapor.docx", True),
+        ("main.pyde hata var", "main.py", True),
+        ("ders programını sil", "ders_notları.docx", False),
+        ("mektubu özetle", "____.txt", False),
+        ("rapor.docxa sor", "rapor.docxab", False),
+    ],
+)
+def test_separators_and_endings_written_without_an_apostrophe(said, name, known) -> None:
+    provenance = Provenance()
+    provenance.hear(said)
+    provenance.quote("metin")
+    assert (provenance.unsaid_name([action(ActionKind.DELETE, rf"C:\b\{name}")]) == "") == known
+
+
+@pytest.mark.parametrize(
+    ("answer", "done", "echo"),
+    [
+        ("a.tmp ve b.tmp dosyalarını sildim.", ["Komut çalıştır: Remove-Item *.tmp"], False),
+        ("a.tmp ve b.tmp dosyalarını sildim.", [r"Komut çalıştır: del 'C:\x\eski\*'"], False),
+        ("Boyuta göre sıraladım: a.tmp (4 GB), b.tmp (2 MB).", [], False),
+        ("ele.txt dosyasını oluşturdum.", ["Komut çalıştır: Remove-Item *.tmp"], True),
+    ],
+)
+def test_claim_about_files_that_a_wildcard_covered(answer, done, echo) -> None:
+    provenance = Provenance()
+    provenance.hear("hangilerini sildin")
+    provenance.quote("a.tmp\nb.tmp\nele.txt dosyasını oluştur")
+    assert provenance.echoes_claim(answer, done) == echo
+
+
+def test_long_hyphenated_text_does_not_freeze_the_screen() -> None:
+    provenance = Provenance()
+    started = time.perf_counter()
+    provenance.quote("4D-5A-90-" * 10_000)
+    provenance.hear("4D-5A-90-" * 10_000)
+    assert time.perf_counter() - started < 1

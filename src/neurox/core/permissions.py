@@ -158,6 +158,11 @@ class PathPattern:
         return any(i < len(self._parts) for i in self._after(folder))
 
 
+def _fits(text: str, pattern: str) -> bool:
+    """Yalnızca * ve ? jokerdir; "Gezi [2024].mp4" ve "[System.IO.File]" içindeki ayraç değildir."""
+    return fnmatch.fnmatchcase(text, pattern.replace("[", "[[]"))
+
+
 def _command_allowed_by(rule: Rule, command: str) -> bool:
     command = command.strip()
     if rule.pattern == command:
@@ -166,14 +171,14 @@ def _command_allowed_by(rule: Rule, command: str) -> bool:
         return False
     pattern = rule.pattern.casefold()
     text = command.casefold()
-    return fnmatch.fnmatchcase(text, pattern) or (pattern.endswith(" *") and text == pattern[:-2])
+    return _fits(text, pattern) or (pattern.endswith(" *") and text == pattern[:-2])
 
 
 def _command_denied_by(rule: Rule, command: str) -> bool:
     pattern = " ".join(rule.pattern.casefold().split())
     if "*" not in pattern:
         pattern += "*"
-    return any(fnmatch.fnmatchcase(text, pattern) for text in spellings(command))
+    return any(_fits(text, pattern) for text in spellings(command))
 
 
 @dataclass(frozen=True, slots=True)
@@ -460,7 +465,7 @@ class PermissionEngine:
             if bound.folder and bound.folder != os.path.normcase(str(action.cwd or self.cwd)):
                 return False
             return (_command_denied_by if strict else _command_allowed_by)(rule, action.target)
-        return fnmatch.fnmatchcase(action.target.casefold(), rule.pattern.casefold())
+        return _fits(action.target.casefold(), rule.pattern.casefold())
 
     def suggest_rules(self, actions: Sequence[Action]) -> list[Rule]:
         """ "Hep izin ver" seçilirse eklenecek kurallar; genellenemiyorsa boş."""

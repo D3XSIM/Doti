@@ -53,6 +53,13 @@ TABLES: list[Case] = [
     ("[pscustomobject]@{Yol='a'*200;Ad='son'} | select Yol, Ad", 0, ["a" * 200 + " son"], []),
     ("1..60 | % { New-Item \"uzunca-bir-dosya-adı-$_.txt\" } | Out-Null; Get-ChildItem", 0,
      ["adı-1.txt", "adı-9.txt"], ["çıkarıldı", " \n"]),
+    (f"function F {{ {A} }}\nfunction G {{ {B} }}\n'Bir:'; F; 'İki:'; G; 'son'", 0,
+     ["Bir:", "Işık", "İki:", "ikinci", "son"], []),
+    (f"function F {{ {A} }}; F; exit 0", 0, ["Işık"], []),
+    ("foreach ($i in 1..2) { $r = cmd /c echo d$i; [pscustomobject]@{Ad=$r;No=$i} }; 'Tarama bitti'", 0,
+     ["Ad No", "d1", "d2", "Tarama bitti"], []),
+    (f"& {{ {A} }}; 'son'", 0, ["Işık", "son"], []),
+    ("function F($n) { if ($n) { $n; F ($n-1) } }; F 3; 'son'", 0, ["3", "2", "1", "son"], []),
 ]  # fmt: skip
 LOOPS: list[Case] = [
     ("foreach ($i in 1..3) { Get-Item yok$i }", 1, ["yok1", "yok3"], []),
@@ -75,6 +82,7 @@ PROGRAMS: list[Case] = [
     ("cmd /c 'echo uyarı 1>&2 & exit 4' 2>&1", 4, ["uyarı"], []),
     ("cmd /c exit -1", -1, [], []),
     ("cmd /c start /b ping -n 4 127.0.0.1; 'son'", 0, ["son"], []),
+    ("function F { cmd /c start /b ping -n 4 127.0.0.1 }; F; 'son'", 0, ["son"], []),
 ]
 SYNTAX: list[Case] = [
     ("Set-Content not.txt 'x' `", 1, ["Söz dizimi hatası, komut çalıştırılmadı"], []),
@@ -95,6 +103,18 @@ LANGUAGE: list[Case] = [
     ("$x = if ($true) { 'dal' }; \"x=$x\"", 0, ["x=dal"], []),
     ("'metin' > cikti.txt; Get-Content cikti.txt", 0, ["metin"], []),
     ("[int]'x'; 'devam'", 0, ["devam"], []),
+    ("[void](New-Item a.txt); Test-Path a.txt", 0, ["True"], []),
+    (
+        "$l = New-Object Collections.ArrayList; [void]$l.Add('elma'); if ($true) { [void]$l.Add('nar') }; $l",
+        0,
+        ["elma", "nar"],
+        [],
+    ),
+    ("param([Parameter(Mandatory=$true)][string]$Yol)\n'gövde'", 1, ["Yol"], ["gövde"]),
+    ("begin { $t=0 } end { Get-Item yok }", 1, ["yok"], []),
+    ("begin { 'a' } end { 'b' # açıklama\n}", 0, ["a", "b"], ["açıklama"]),
+    ("begin { 'a' }", 0, ["a"], ["Exception"]),
+    ("process { cmd /c exit 3 }", 3, [], ["Exception"]),
     (STRICT + "'x'; return", 0, ["x"], ["LASTEXITCODE"]),
     (STRICT + "Get-Item yok", 1, ["yok"], ["LASTEXITCODE"]),
 ]
@@ -156,8 +176,9 @@ async def test_table_is_shown_before_a_timeout(ctx: ToolContext) -> None:
 
 async def test_program_cut_short_by_select_first(ctx: ToolContext) -> None:
     """``select -First`` programı yarıda öldürür: yalnızca bakan komut başarılı, ötekinde durum söylenir."""
-    looked = await CommandTool().run(CommandArgs(komut="tasklist | Select-Object -First 4"), ctx)
-    assert (looked.is_error, "PID" in looked.text, "yarıda" in looked.text) == (False, True, False)
+    for choice in ("-First 4", "-Index 1"):
+        looked = await CommandTool().run(CommandArgs(komut=f"tasklist | Select-Object {choice}"), ctx)
+        assert (looked.is_error, "PID" in looked.text, "yarıda" in looked.text) == (False, True, False)
     command = "cmd /c 'for /L %i in (1,1,20000) do @echo satır %i' | select -f 2"
     worked = await CommandTool().run(CommandArgs(komut=command), ctx)
     assert worked.is_error

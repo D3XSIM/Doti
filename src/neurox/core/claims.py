@@ -16,19 +16,23 @@ _DID = re.compile(
     r"\b(?:(?:olustur|sil|ekle|cikar|cikart|tasi|yaz|kaydet|degistir|duzenle|duzelt|guncelle|kopyala|calistir"
     r"|kur|kaldir|sirala|yap|ac|kapat|gonder|yukle|indir|adlandir|uygula|hazirla|koy|al|yedekle|temizle|bosalt"
     r"|baslat|durdur|ayarla|yerlestir|birlestir|donustur|hallet|tamamla|gerceklestir|aktar|sikistir"
-    r"|etkinlestir|arsivle|sifirla|(?<!goz )at)[dt][iu][mk])\b"
+    r"|etkinlestir|arsivle|sifirla|ziple|gider|yazdir|gizle|buyut|dusur|yukselt|kis|sifrele"
+    r"|yerine getir|commit et|(?<!goz )at)[dt][iu][mk])\b"
 )
 _WAS_DONE = re.compile(
     r"\b(?:(?:olusturul|silin|eklen|cikaril|cikartil|tasin|yazil|kaydedil|degistiril|duzenlen|duzeltil|guncellen"
     r"|kopyalan|calistiril|kurul|kaldiril|siralan|yapil|acil|kapatil|gonderil|yuklen|indiril|adlandiril"
     r"|uygulan|hazirlan|konul|alin|yedeklen|temizlen|bosaltil|baslatil|durdurul|ayarlan|yerlestiril"
     r"|birlestiril|donusturul|halledil|tamamlan|gerceklestiril|aktaril|sikistiril|etkinlestiril|arsivlen"
-    r"|sifirlan|koyul|atil)(?:[dt][iu]|m[iu]st[iu]r)"
+    r"|sifirlan|koyul|atil|ziplen|toparlan|gideril|yazdiril|gizlen|sifrelen|yerine getiril)"
+    r"(?:[dt][iu]|m[iu]st[iu]r)"
+    r"|(?:islem|islemi|kurulum|kurulumu|kayit|yedekleme|tasima|silme)"
+    r" (?:tamam(?:dir)?|basarili|bitti)(?!\s+m[iu]\b)"
     r"|basariyla (?:\w+ ){0,3}\w+m[iu]s)\b"
 )
 # "Metni İngilizceye çevirdim" cevabın içinde yapılmış iştir, "PDF'e çevirdim" dosyada.
 _MOVED = re.compile(
-    r"\b(?:(?:cevir|ayir|birak)[dt][iu][mk]|(?:cevril|ayril|birakil)(?:[dt][iu]|m[iu]st[iu]r))\b"
+    r"\b(?:(?:cevir|ayir|birak|bol|toparla)[dt][iu][mk]|(?:cevril|ayril|birakil)(?:[dt][iu]|m[iu]st[iu]r))\b"
 )
 _PLACE = re.compile(r"dosya|klasor|masaustu|\b(?:pdf|zip|word|excel|csv|png|jpg|mp3)\b|\w\.[a-z]\w{1,4}\b")
 _QUOTE = re.compile(r"«[^«»]*»|\"[^\"]*\"|“[^“”]*”|`[^`]*`|(?<!\S)'[^'\n]*'")
@@ -91,6 +95,8 @@ def find_claims(answer: str, by_agent: bool = False) -> list[str]:
 
 
 def _claims(sentence: str, by_agent: bool) -> bool:
+    if by_agent:  # sıralama cevabın içinde yapılır
+        sentence = re.sub(r"\bsiraladi[mk]\b", "", sentence)
     if _DID.search(sentence):
         return True
     if by_agent:

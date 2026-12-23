@@ -27,7 +27,10 @@ SEEDS = [
     '[datetime]::Now.AddDays(-7)', "[pscustomobject]@{Ad='x'; Boy=2} | ft",
     'gwmi Win32_BIOS | select -First 1', "Get-Date -Format 'dd.MM'", 'gwmi Win32_BIOS -Property Name',
     """echo "a $('b') c" ')'""", 'echo "$home\\a $("b")"', "'ab' -match 'a(.)'; $matches.1", 'netstat -ano',
-    'echo "$(($x.a + 1))"',
+    'echo "$(($x.a + 1))"', 'Get-Command python, b 2>$null', 'Get-Command "a b"',
+    "(Get-Command -Name 'a').Source",
+    'gwmi "Win32_BIOS" 2>$null', '$d = "C:\\a"; gc "$d\\b"', 'gci "C:\\a\\$x"',
+    "wmic logicaldisk where \"a=3 and b='c'\" get size", "(gci | measure Length -Sum).Sum",
 ]  # fmt: skip
 PIECES = [
     "'", '"', "''", '""', "'q'", '"q"', '"$x"', '"$(gci)"', "'ri z'", '(', ')', '{', '}', '[', ']', '$(',

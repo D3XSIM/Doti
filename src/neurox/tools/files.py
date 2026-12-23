@@ -461,7 +461,7 @@ class WriteTool(Tool[WriteArgs]):
 
 
 def _ask_for_sources(text: str, path: Path, ctx: ToolContext) -> None:
-    """Küçük model araştırma raporunda kaynak yazmayı üç seferde bir unutuyor (docs/olcumler.md)."""
+    """Küçük model araştırma raporunda kaynak yazmayı altı seferde bir unutuyor (docs/olcumler.md)."""
     is_report = len(text) >= MIN_REPORT_CHARS and path.suffix.lower() in _REPORT_SUFFIXES
     # Yeniden yalnızca başka bir dosyada ve o zamandan beri sayfa açıldıysa hatırlatılır: art arda reddedilen
     # üç çağrıda araçlar kapanır ve hiçbir rapor yazılmazdı.

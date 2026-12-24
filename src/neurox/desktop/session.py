@@ -6,15 +6,29 @@ değiştiyse ya da kaybolduysa işlem yapılmaz. Buradaki yöntemler eşzamanlı
 
 from __future__ import annotations
 
+import re
 import threading
 import time
-from collections.abc import Hashable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Hashable, Sequence
+from dataclasses import dataclass, replace
+from itertools import pairwise
 from typing import Any, Literal
 
 from neurox.core.messages import Image
-from neurox.core.paths import fold
-from neurox.desktop.rules import LAUNCHERS, TYPABLE, UNTOUCHABLE, refuse_field, refuse_secret, risk_of
+from neurox.core.paths import DOCUMENT_SUFFIXES, fold
+from neurox.desktop.rules import (
+    LAUNCHERS,
+    TYPABLE,
+    UNTOUCHABLE,
+    is_file_view,
+    is_foreign,
+    is_path_field,
+    may_send_form,
+    refuse_field,
+    refuse_secret,
+    risk_of,
+    steady,
+)
 from neurox.desktop.types import Box, Element, Halted, Picture, Role, Window
 from neurox.tools.base import ToolError
 
@@ -22,10 +36,26 @@ MAX_LINES = 150
 MAX_CHARS = 7000
 FEW_ELEMENTS = 10  # bundan az öğesi olan pencere yazı tanımayla da okunur
 MANY_CHANGES = 25  # daha çok şey değiştiyse fark yerine yeni liste verilir
-SETTLE_SECONDS = 2.0
+SETTLE_SECONDS = 2.0  # hiçbir şey değişmediyse yarısı kadar daha beklenir
+QUICK_SECONDS = 0.5  # ekranda iz bırakmayan tuşlardan sonra
 _POLL = 0.15
-_CHANGED_PIXELS = 0.1
+_CHANGED_PIXELS = 0.01
 _NOTCHES = 5  # tekerlekle bir sayfa
+_LONG_VALUE = 4000  # klasik yazı alanları içeriklerinin ancak ilk 4096 karakterini verir
+_LINE, _WHOLE = 160, 3000  # listede ve tek başına aranan alanda gösterilen en uzun içerik
+_MAX_MENUS = 4  # iç içe menü
+_HEAD_HEIGHT = 22  # açık ağaç dalının kendi satırı
+_ONE_LINE = 45  # tek satırlık yazı alanının en çok piksel yüksekliği
+_MASK = re.compile(r"(?=.*_)[\W_]+")  # boş telefon alanı: (___) ___ __ __
+_QUIET_KEYS = {"ctrl+c", "ctrl+a", "ctrl+insert"}
+_UNKNOWN_FOCUS = (
+    "Klavyenin neyin üzerinde olduğu bilinmiyor. Tuş yerine öğenin numarasıyla tikla ya da yaz kullan."
+)
+_SEPARATORS = {"\n": "enter", "\t": "tab"}
+_FRAMES = (Role.DOCUMENT, Role.TEXT, Role.IMAGE, Role.OTHER)  # basınca ne olacağı adından anlaşılmayanlar
+_MINIMIZED = "Pencere simge durumunda, içeriği okunamıyor. Önce pencereler(one_getir=...) çağır."
+_NOT_THERE = "Klavye alana geçmedi, yazılmadı. Önce tikla ile alana bas."
+_SILENT = "Program şu anda yanıt vermiyor; biraz sonra ekrani_oku ile bak."
 
 Button = Literal["sol", "cift", "sag"]
 Direction = Literal["asagi", "yukari"]
@@ -39,11 +69,13 @@ class Shown:
     window: Window
     element: Element
     picture: Picture | None = None  # yalnızca görüntüde bulunan öğenin o andaki görünüşü
+    part: int = 0  # okunduğu pencere: ``window``un kendisi ya da onun açılır listesi, menüsü
+    guessed: bool = False  # yerini model görüntüde gösterdi; ne olduğu bilinmiyor
 
     @property
     def target(self) -> str:
-        """İzin sorusunda ve kurallarda geçen hedef: ``notepad.exe: düğme «Kaydet»``."""
-        return f"{self.window.program}: {label(self.element)}"
+        """İzin sorusunda ve kurallarda geçen hedef: ``notepad.exe: Adsız - Not Defteri: düğme «Kaydet»``."""
+        return f"{place(self.window)}: {label(self.element)}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,14 +105,27 @@ class Desktop:
         eyes: Any = None,
         guard: Any = None,
         hands: Any = None,
+        shell: Any = None,
     ) -> None:
-        self._windows, self._guard = windows, guard
+        self._windows, self._guard, self._shell = windows, guard, shell
         self._automation, self._eyes, self._hands = automation, eyes, hands
         self._watch: Any = None
+        self.approved = ""  # kullanıcının okunmasına izin verdiği pencere (``place``)
+        self.may_press: Callable[[str], bool] = lambda _element: True  # reddetme kuralı yok mu
         self._current = 0  # en son kullanılan pencere
+        self._owner = 0  # o kapanınca dönülecek pencere
+        self._expected = 0  # uygulama_ac'ın ya da bir basışın öne getirdiği pencere
         self._known: set[int] = set()  # son bakışta açık olan pencereler
         self._numbers: dict[Hashable, int] = {}
         self._shown: dict[int, Shown] = {}
+        self._openers: dict[Hashable, tuple[Shown, Button]] = {}  # menü öğesi -> menüyü açan basış
+
+    def forget(self) -> None:
+        """Yeni sohbet: eski numaralar geçmez. Sayaç sürer, eski bir numara başka öğeyi göstermez."""
+        self._current = self._owner = self._expected = 0
+        self._known.clear()
+        self._shown.clear()
+        self._openers.clear()
 
     # --- parçalar: ağır modüller ilk kullanımda yüklenir ------------------------------------
 
@@ -115,6 +160,14 @@ class Desktop:
 
             self._guard = guard
         return self._guard
+
+    @property
+    def shell(self) -> Any:
+        if self._shell is None:
+            from neurox.desktop import shell
+
+            self._shell = shell
+        return self._shell
 
     @property
     def hands(self) -> Any:
@@ -173,18 +226,36 @@ class Desktop:
         """
         own = self.windows.own_windows()
         listed = [w for w in self.open_windows() if w.handle not in own]
-        window = self._find(name, listed) if name.strip() else self._usual(listed)
+        window = self.dialog(self._find(name, listed) if name.strip() else self._usual(listed))
         self._use(window)
         self._known = {w.handle for w in listed}
         return window
+
+    def dialog(self, window: Window) -> Window:
+        """Pencereyi kilitleyen iletişim kutusu, yoksa kendisi."""
+        return self.windows.dialog_of(window.handle) or window
+
+    def is_file_box(self, window: Window) -> bool:
+        """Dosya adı sorulan Aç/Kaydet kutusu mu? Okunamayan kutu öyle sayılır."""
+        if window.class_name != "#32770":
+            return False
+        found = self.automation.read(window.handle).elements
+        return not found or any(e.role in TYPABLE and is_path_field(e.name) for e in found)
 
     def current(self) -> Window:
         """``pick``in son seçtiği pencere: iş, kullanıcının onayladığı pencerede yapılır."""
         self.check_allowed()
         return self._refreshed(self._current)
 
-    def _use(self, window: Window) -> None:
-        self._current = window.handle
+    def expect(self, handle: int) -> None:
+        """Bu pencereyi NeuroX öne getirdi; sıradaki adsız seçim onu alır."""
+        self._expected = handle
+
+    def _use(self, window: Window, opener: int = 0) -> None:
+        if window.handle != self._current:
+            self._current = window.handle
+            self._owner = self.windows.owner_of(window.handle) or opener
+        self._expected = 0  # model başka bir pencereye geçti
 
     def _refreshed(self, handle: int) -> Window:
         window = self.windows.window(handle)
@@ -193,12 +264,23 @@ class Desktop:
         return window
 
     def _usual(self, listed: list[Window]) -> Window:
-        others = [w for w in listed if w.program not in self.windows.TERMINALS]
+        closed = {*self.windows.TERMINALS, *UNTOUCHABLE, *LAUNCHERS}
+        others = [w for w in listed if w.program not in closed]
+        expected, self._expected = self._expected, 0
+        if window := next((w for w in others if w.handle == expected), None):
+            return window
         front = next((w for w in others if w.front), None)
-        current = self.windows.window(self._current) if self._current else None
-        if front and (current is None or front.handle not in self._known):
+        if front and (not self._current or front.handle not in self._known):
             return front
-        window = current or next((w for w in others if not w.minimized), None)
+        if self._current:
+            # Kapandıysa öndekine geçilmez: kullanıcının kendi yazdığı pencere olabilir.
+            if window := self.windows.window(self._current) or self.windows.window(self._owner):
+                return window
+            raise ToolError(
+                "Kullanılan pencere kapandı. Hangi pencereyi kullanacağını adıyla yaz; açık olanları "
+                "pencereler aracı verir."
+            )
+        window = next((w for w in others if not w.minimized), None)
         if window is None:
             raise ToolError("Açık pencere yok. Önce uygulama_ac ile programı aç.")
         return window
@@ -209,9 +291,10 @@ class Desktop:
         named = [w for w in listed if fold(w.program).removesuffix(".exe") == " ".join(words)]
         if found := titled or named:
             return next((w for w in found if w.handle == self._current), found[0])
-        titles = ", ".join(f"«{w.title}»" for w in listed[:15]) or "yok"
+        # Başlıkları web sayfaları da yazar; hata metni alıntı sayılmadığı için burada verilmez.
         raise ToolError(
-            f"'{name}' adında açık pencere yok. Açık olanlar: {titles}. Kapalıysa uygulama_ac ile aç."
+            f"'{name}' adında açık pencere yok. pencereler aracıyla açık olanlara bak; "
+            "program kapalıysa uygulama_ac ile aç."
         )
 
     # --- okuma ------------------------------------------------------------------------------
@@ -224,9 +307,7 @@ class Desktop:
         dialog = self.windows.dialog_of(window.handle)
         main = dialog or window
         if main.minimized:
-            raise ToolError(
-                f"«{main.title}» simge durumunda, içeriği okunamıyor. Önce pencereler(one_getir=...) çağır."
-            )
+            raise ToolError(_MINIMIZED)
         parts = [p for p in self.windows.popups(main.handle) if p.handle != main.handle] + [main]
         # Açılır liste ve iletişim kutusu, sahibi olan pencerenin içinde de görünebilir; bir kez yazılır.
         found: dict[Hashable, Shown] = {}
@@ -237,14 +318,15 @@ class Desktop:
             if not reading.complete and not reading.elements:  # çok büyük pencere ikinci okumada yetişir
                 reading = self.automation.read(part.handle)
             complete &= reading.complete
-            owner = part if part.title else main  # menülerin başlığı olmaz
+            is_popup = part.class_name in self.windows.POPUP_CLASSES or not part.title
+            owner = main if is_popup else part
             for element in reading.elements:
                 place = element.role, element.name, element.box
                 if element.key in found or places.get(place, part.handle) != part.handle:
                     continue
                 if not element.box.is_empty:
                     places[place] = part.handle
-                found[element.key] = self._number(owner, element)
+                found[element.key] = self._number(owner, element, part.handle)
         shown = list(found.values())
         if sum(s.element.visible for s in shown) < FEW_ELEMENTS:
             shown += self._read_texts(main, [s.element for s in shown])
@@ -263,16 +345,16 @@ class Desktop:
     def _seen(self, window: Window, name: str, box: Box, picture: Picture) -> Shown:
         """Görüntüde bulunan şey. Aynı yerdeki aynı yazı aynı numarayı alır."""
         element = Element(("görüntü", window.handle, name, box), Role.TEXT, name, box)
-        return self._number(window, element, crop(picture, box))
+        return self._number(window, element, window.handle, crop(picture, box))
 
-    def _number(self, window: Window, element: Element, picture: Picture | None = None) -> Shown:
+    def _number(self, window: Window, element: Element, part: int, picture: Picture | None = None) -> Shown:
         number = self._numbers.setdefault(element.key, len(self._numbers) + 1)
-        return Shown(number, window, element, picture)
+        return Shown(number, window, element, picture, part)
 
-    def show(self, item: Shown) -> str:
+    def show(self, item: Shown, limit: int = _LINE) -> str:
         """Modele giden satır. Model yalnızca kendisine gösterilen hâldeki öğeye basabilir."""
         self._shown[item.number] = item
-        return f"{item.number} {describe(item.element)}"
+        return f"{item.number} {describe(item.element, limit)}"
 
     def listing(self, view: View, find: str = "") -> str:
         head = f"Pencere: «{view.window.title}» ({view.window.program})"
@@ -282,15 +364,19 @@ class Desktop:
         hidden = len(view.shown) - len(shown)
         if find.strip():
             words = fold(find).split()
-            shown = [s for s in view.shown if all(w in fold(describe(s.element)) for w in words)]
+            shown = [s for s in view.shown if all(w in _searched(s.element) for w in words)]
             if not shown:
+                rows = any(s.element.role in (Role.ITEM, Role.TREE) for s in view.shown)
                 hint = "Aramasız ekrani_oku ya da ekran_goruntusu(bul=...) dene."
+                if rows or not view.complete:
+                    hint = "Okunan bölümde yok; kaydir ile ilerleyip yeniden ara."
                 return f"{head}\n'{find}' geçen öğe yok. {hint}"
         lines: list[str] = []
+        limit = _WHOLE if find.strip() and len(shown) == 1 else _LINE
         for item in shown:
             if len(lines) >= MAX_LINES or sum(map(len, lines)) > MAX_CHARS:
                 break
-            lines.append(self.show(item))
+            lines.append(self.show(item, limit))
         notes = []
         if rest := len(shown) - len(lines):
             notes.append(f"{rest} öğe daha var; aradığını ekrani_oku(ara=...) ile bul.")
@@ -312,13 +398,15 @@ class Desktop:
         for number, item in new.items():
             if number not in old:
                 notes[number] = "yeni"
-            elif describe(item.element) != (then := describe(old[number])):
-                notes[number] = f"önce: {then}"
+            elif _facts(item.element) != _facts(old[number]):
+                then = describe(old[number])
+                same = then == describe(item.element)
+                notes[number] = "burada görünmeyen bölümü değişti" if same else f"önce: {then}"
         if len(notes) > MANY_CHANGES:
             return None
         lines = [f"{self.show(new[number])} ({note})" for number, note in notes.items()]
         gone = [f"{number} {label(old[number])}" for number in old if number not in new]
-        if gone:
+        if gone and after.complete:
             more = f" ve {len(gone) - 5} öğe daha" if len(gone) > 5 else ""
             lines.append(f"Kaybolanlar: {'; '.join(gone[:5])}{more}")
         return lines
@@ -326,151 +414,290 @@ class Desktop:
     # --- numarayı çözme ---------------------------------------------------------------------
 
     def item(self, number: int) -> Shown:
+        """Numaranın modele gösterilen hâli; penceresi şu andaki başlığıyla."""
         if number not in self._shown:
             raise ToolError(f"{number} numaralı öğe yok. Numaraları ekrani_oku verir; önce onu çağır.")
-        return self._shown[number]
+        item = self._shown[number]
+        return replace(item, window=self._refreshed(item.window.handle))
 
-    def _live(self, item: Shown) -> Element:
+    def _live(self, item: Shown) -> Shown:
         """Öğenin şu anki hâli. Gösterilenden başka bir şeye dönüştüyse işlem yapılmaz."""
+        shown, number = item.element, item.number  # hatalarda ad geçmez: adı web sayfası yazmış olabilir
         if item.picture is not None:
-            now = self.eyes.grab(item.window.handle, item.element.box)
+            if self.windows.dialog_of(item.window.handle):
+                raise ToolError("Önünde bir iletişim kutusu açık. Önce ekrani_oku ile onu oku ve cevapla.")
+            now = self.eyes.grab(item.window.handle, shown.box)
             if difference(item.picture, now) > _CHANGED_PIXELS:
                 raise ToolError(
                     "Ekranın o bölümü değişmiş. ekrani_oku ya da ekran_goruntusu ile yeniden bak."
                 )
-            return item.element
-        live = self.automation.current(item.element.key)
-        if live is None:
-            raise ToolError(f"{item.number} numaralı öğe artık yok. ekrani_oku ile yeniden bak.")
-        if (live.role, live.name) != (item.element.role, item.element.name):
-            now_shown = self.show(self._number(item.window, live))
+            return item
+        live = self.automation.current(shown.key)
+        if live is None and self.windows.is_hung(item.window.handle):
+            raise ToolError(_SILENT)
+        if shown.role is Role.MENU and (live is None or not live.visible):
             raise ToolError(
-                f"{item.number} numaralı öğe değişmiş. Önce {describe(item.element)} idi, şimdi: "
-                f"{now_shown}. Hâlâ gerekiyorsa yeniden çağır."
+                "O menü kapanmış, öğeye basılmadı. Menüyü yeniden aç ya da öğeyi seçip kısayolunu kullan "
+                "(ör. f2: yeniden adlandır, delete: sil)."
             )
+        if live is None:
+            raise ToolError(f"{number} numaralı öğe artık yok. ekrani_oku ile yeniden bak.")
+        if not _is_same(live, shown):
+            raise ToolError(f"{number} numaralı öğe değişmiş, işlem yapılmadı. ekrani_oku ile yeniden bak.")
         if not live.enabled:
-            raise ToolError(f"{label(live)} şu anda basılamaz durumda (soluk). Önce ne gerektiğine bak.")
-        return live
+            raise ToolError(f"{number} numaralı {live.role} soluk, basılamaz. Önce ne gerektiğine bak.")
+        return replace(item, element=live)
+
+    def opening_risk(self, window: Window, element: Element) -> tuple[str, bool]:
+        """Çift tıklamanın ya da Enter'ın riski. Dosya Gezgini'nde görünen ada değil dosyaya bakılır."""
+        name = element.value if element.role is Role.EDIT else element.name  # satırın ad sütunu olabilir
+        risk = risk_of(window, name, role=element.role, opens=True)
+        in_explorer = window.program == "explorer.exe" and window.class_name != "#32770"
+        if risk[0] or not in_explorer or element.role not in (Role.ITEM, Role.EDIT):
+            return risk
+        files = self.shell.files_named(window.handle, window.class_name, name)
+        if files and all(is_dir or f.suffix.lower() in DOCUMENT_SUFFIXES for f, is_dir in files.items()):
+            return "", False
+        return "Açılacak öğe bir program olabilir; açılınca çalışır.", False
 
     # --- işlemler ---------------------------------------------------------------------------
 
     def press(self, number: int, button: Button, stop: threading.Event) -> Outcome:
         item = self.item(number)
         work = _Work(self, item.window, stop)
-        live = self._live(item)
-        before = self.read(work.window)
-        done = False
-        if live.role in (Role.EDIT, Role.DOCUMENT):
+        work.look_first()
+        live = self._press(work, item, button)
+        verb = {"sol": "Basıldı", "cift": "Çift tıklandı", "sag": "Sağ tıklandı"}[button]
+        outcome = work.report(f"{verb}: {number} {label(live.element)}.")
+        self._remember_menu(work, item, live.element, button)
+        return outcome
+
+    def _press(self, work: _Work, item: Shown, button: Button, depth: int = 0) -> Shown:
+        live = self._live(self._reopened(work, item, depth))
+        key, done = live.element.key, False
+        if live.element.role in (Role.EDIT, Role.DOCUMENT):
             work.activate()  # yazı alanına basmak klavyeyi oraya götürür; arkadaki pencereye gidemez
-        if button != "sag" and item.picture is None:
+        if button != "sag" and live.picture is None:
             work.check()
             try:
-                done = (self.automation.open if button == "cift" else self.automation.press)(live.key)
+                done = self.automation.open(key) if button == "cift" else self.automation.press(key)
             except ValueError as error:
                 raise ToolError(str(error)) from None
         if not done:
             work.click(live, button)
-        verb = {"sol": "Basıldı", "cift": "Çift tıklandı", "sag": "Sağ tıklandı"}[button]
-        return work.report(f"{verb}: {number} {label(live)}.", before)
+        return live
+
+    def _remember_menu(self, work: _Work, item: Shown, opener: Element, button: Button) -> None:
+        """Açılan menünün öğelerini onu açan basışla eşler; yinelenmesi zararlı olabilecek basış tutulmaz."""
+        before, after, is_menu = work.before, work.after, opener.role is Role.MENU
+        opens = button == "sag" or opener.role in (Role.MENU, Role.COMBO) or opener.expanded is not None
+        if after is None or after.window.handle != before.window.handle or not opens:
+            return
+        if button == "cift" or risk_of(item.window, opener.name, role=opener.role)[0]:
+            return
+        popups = self.windows.popups(after.window.handle)
+        lists = {p.handle for p in popups if p.class_name in self.windows.POPUP_CLASSES}
+        old = {s.element.key for s in before.shown if s.element.visible}
+        for new in after.shown:
+            # Menü öğesine basınca çıkan bildirimdeki düğme menü değildir.
+            in_menu = new.element.role is Role.MENU or (new.part in lists and not is_menu)
+            if in_menu and new.element.visible and new.element.key not in old:
+                self._openers[new.element.key] = item, button
+
+    def _reopened(self, work: _Work, item: Shown, depth: int) -> Shown:
+        """Menü, kullanıcı izin sorusunu yanıtlarken kapanır; onu açan (izni alınmış) basış yinelenir."""
+        shown, opener = item.element, self._openers.get(item.element.key)
+        now = self.automation.current(shown.key)
+        if opener is None or depth > _MAX_MENUS or (now is not None and now.visible):
+            return item
+        self._press(work, *opener, depth + 1)
+        deadline = time.monotonic() + SETTLE_SECONDS
+        while time.monotonic() < deadline:
+            work.pause()
+            view = self.read(work.window)
+            same = [s for s in view.shown if s.element.visible and _is_same(s.element, shown)]
+            if len(same) == 1:
+                work.before = view
+                return same[0]
+        return item
 
     def bring_front(self, window: Window, stop: threading.Event) -> Outcome:
         work = _Work(self, window, stop)
         work.activate()
         fresh = self._refreshed(window.handle)
-        return Outcome(f"Öne getirildi.\n{self.look(fresh)}", fresh)
+        return Outcome(f"Öne getirildi.\n{self.look(fresh)}", self.dialog(fresh))
 
     def write(
         self, text: str, window: Window, item: Shown | None, clear: bool, enter: bool, stop: threading.Event
     ) -> Outcome:
+        """``text`` boşsa ve ``clear`` ise alan yalnızca boşaltılır."""
+        from neurox.desktop.input import check_text
+
+        text = check_text(text) if text else ""
         work = _Work(self, window, stop)
+        work.look_first()
         live = self._live(item) if item else None
-        if item and live:
-            refuse_field(text, live, work.window, seen=item.picture is not None)
-        before = self.read(work.window)
+        ending = ""
+        if live:
+            refuse_field(text, live.element, work.window, seen=live.picture is not None)
+            if _is_one_line(live.element) and text.endswith("\n") and text.strip("\n"):
+                text = text.rstrip("\n")  # yoksa adın sonunda görünmeyen bir satır sonu kalırdı
+                ending = "" if enter else " Sondaki satır sonu yazılmadı; gerekiyorsa tus(enter) ile bas."
         work.check()
-        if item is None or live is None:
-            work.type(text)
-        elif not self._set_directly(live, item, text, clear):
-            self._focus(work, live, item)
-            if clear:
-                work.keys("ctrl+a")
-                work.keys("delete")
-            elif item.picture is None:
-                work.keys("ctrl+end")
-            work.type(text)
-        note = "Yazıldı."
-        if item and live and item.picture is None:
-            now = self.automation.value(live.key)
-            if now is not None and _flat(text) not in _flat(now):
-                note = "Yazı gönderildi ama alanda tam görünmüyor; içeriğini kontrol et."
+        if live is None:
+            work.type_over(text) if clear else work.type(text)
+        elif live.element.role is Role.SLIDER:
+            self._slide(live, text)
+        elif not self._set_directly(live, text, clear):
+            self._type_into(work, live, text, clear)
+        note, arrived = self._written(live, text)
         if enter:
-            if item and live:
-                self._focus(work, live, item)
+            note += self._enter(work, live) if arrived else " Enter'a basılmadı."
+        return work.report(note + ending)
+
+    def _enter(self, work: _Work, live: Shown | None) -> str:
+        """Yazı artık alanda; Enter'a basılamaması onu yazılmamış gibi göstermemeli."""
+        try:
+            if live and live.picture is None:
+                self._focus(work, live)
             work.keys("enter")
-            note += " Enter'a basıldı."
-        return work.report(note, before)
+        except ToolError as error:
+            return f" Enter'a basılmadı: {error}"
+        return " Enter'a basıldı."
 
-    def _set_directly(self, live: Element, item: Shown, text: str, clear: bool) -> bool:
-        """Klavyesiz yazma: odak gerekmez, araya başka tuş karışmaz. Dolu belge baştan yazılmaz."""
-        if item.picture is not None or live.role is Role.COMBO:
+    def _set_directly(self, live: Shown, text: str, clear: bool) -> bool:
+        """Klavyesiz yazma: odak gerekmez, araya başka tuş karışmaz."""
+        key, role = live.element.key, live.element.role
+        if live.picture is not None or role is Role.COMBO:
             return False
-        old = self.automation.value(live.key)
-        if old is None or (live.role is Role.DOCUMENT and old and not clear):
+        old = self.automation.value(key)
+        # Dolu belge ve sonu okunamayan uzun alan baştan yazılmaz: biçimi ya da sonu kaybolurdu.
+        if old is None or (not clear and old and (role is Role.DOCUMENT or len(old) >= _LONG_VALUE)):
             return False
-        return self.automation.set_value(live.key, text if clear else old + text)
+        # Kalıplı alan doğrudan yazılanı almaz; tek satırlık alan da satır sonunu Enter saymaz, saklar.
+        if _MASK.fullmatch(old) or ("\n" in text and _is_one_line(live.element)):
+            return False
+        if self.automation.set_value(key, text if clear else old + text):
+            return True
+        return self.automation.value(key) not in (old, None)  # program yazılanı biçimlemiş; yeniden yazılmaz
 
-    def _focus(self, work: _Work, live: Element, item: Shown) -> None:
+    def _slide(self, live: Shown, text: str) -> None:
+        number = re.sub(r"[%\s]", "", text).replace(",", ".")
+        if not self.automation.set_value(live.element.key, number):
+            raise ToolError("Kaydırıcı bu değere getirilemedi; sınırları dışında olabilir.")
+
+    def _type_into(self, work: _Work, live: Shown, text: str, clear: bool) -> None:
+        self._focus(work, live)
+        if live.picture is None and not work.is_in_field():
+            raise ToolError(_NOT_THERE)
+        if clear or _MASK.fullmatch(live.element.value):
+            work.type_over(text)
+            return
+        if live.picture is None:
+            work.keys("ctrl+end")
+        work.type(text)
+
+    def _focus(self, work: _Work, live: Shown) -> None:
+        key = live.element.key
         work.activate()
-        if item.picture is not None or not self.automation.focus(live.key):
+        if live.picture is not None:
             work.click(live, "sol")
+        elif not self.automation.focus(key):
+            work.click(live, "sol")
+            # Program odağı bırakmayabilir; yazı ve silme o zaman başka bir alana giderdi.
+            if not (self.automation.focus(key) or work.is_inside(live)):
+                raise ToolError(_NOT_THERE)
+
+    def _written(self, live: Shown | None, text: str) -> tuple[str, bool]:
+        """Alanı geri okur: (ne oldu, yazı yerinde mi). Okunamayan alanda yazıldı sayılır."""
+        note = "Yazıldı." if text else "Alan boşaltıldı."
+        if live is None or live.picture is not None or live.element.role is Role.SLIDER:
+            return note, True
+        now = self.automation.value(live.element.key)
+        if now is None:
+            return note, True
+        if len(now) >= _LONG_VALUE:
+            return "Yazı gönderildi; alan uzun olduğu için sonu okunamadı.", True
+        if (_flat(text) in _flat(now)) if text else not now:
+            return note, True
+        return "Yazı gönderildi ama alanda tam görünmüyor; içeriğini kontrol et.", False
 
     def keys(self, keys: str, window: Window, stop: threading.Event) -> Outcome:
         work = _Work(self, window, stop)
-        before = self.read(work.window)
+        work.look_first()
         work.keys(keys)
-        return work.report(f"Basıldı: {keys}.", before)
+        outcome = work.report(f"Basıldı: {keys}.", keys=keys)
+        focused = self.automation.focused() if work.is_front() else None
+        return (
+            replace(outcome, text=f"{outcome.text}\nKlavye şimdi: {label(focused)}") if focused else outcome
+        )
 
     def scroll(
         self, direction: Direction, pages: int, window: Window, item: Shown | None, stop: threading.Event
     ) -> Outcome:
         work = _Work(self, window, stop)
-        before = self.read(work.window)
+        before = work.look_first()
         down = pages if direction == "asagi" else -pages
         live = self._live(item) if item else None
         if live is not None:
-            areas = [live]
+            areas = [live.element]
         else:  # numara verilmediyse pencerenin en büyük kaydırılabilir bölümü
-            areas = sorted((s.element for s in before.shown if s.element.visible), key=_area, reverse=True)[
-                :6
-            ]
+            visible = (s.element for s in before.shown if s.element.visible)
+            areas = sorted(visible, key=_area, reverse=True)[:6]
         work.check()
         if not any(self.automation.scroll(area.key, down) for area in areas):
-            work.wheel(live.box if live else work.window.box, _NOTCHES * down)
-        return work.report("Aşağı kaydırıldı." if down > 0 else "Yukarı kaydırıldı.", before, full=True)
+            work.wheel(live, _NOTCHES * down)
+        return work.report("Aşağı kaydırıldı." if down > 0 else "Yukarı kaydırıldı.", scrolled=True)
 
     # --- görüntü ----------------------------------------------------------------------------
 
     def photograph(self, window: Window) -> tuple[Picture, Image]:
         if window.minimized:
-            raise ToolError(f"«{window.title}» simge durumunda. Önce pencereler(one_getir=...) çağır.")
+            raise ToolError(_MINIMIZED)
         try:
             picture = self.eyes.grab(window.handle, window.box)
         except ValueError as error:
             raise ToolError(str(error)) from None
         return picture, self.eyes.to_jpeg(picture)
 
-    def add_found(self, window: Window, picture: Picture, what: str, values: Sequence[float]) -> int | None:
-        """Modelin görüntüde gösterdiği yere numara verir; kutu anlamsızsa ``None``."""
+    def add_found(self, window: Window, picture: Picture, what: str, values: Sequence[float]) -> Shown | None:
+        """Modelin görüntüde gösterdiği yerdeki öğe; kutu anlamsızsa ``None``.
+
+        Orada tıklanacak öğe biliniyorsa kendi adı ve numarasıyla döner: "mavi düğme" diye bulunan
+        «Satın al» düğmesinin ne olduğu ancak böyle anlaşılır.
+        """
         box = self.eyes.from_relative(values, picture.box)
         if box.width < 3 or box.height < 3:
             return None
-        found = self._seen(window, what, box, picture)
+        found = self._pressed_at(window, box.center)
+        if found is None:
+            found = replace(self._seen(window, self._named(what, picture, box), box, picture), guessed=True)
         self.show(found)
-        return found.number
+        return found
+
+    def _pressed_at(self, window: Window, point: tuple[int, int]) -> Shown | None:
+        known = [s for s in self.read(window).shown if s.picture is None and s.element.visible]
+        if self.windows.window_at(point) == window.handle and (hit := self.automation.at(point)):
+            if hit.role in _FRAMES:
+                return None
+            same = (s for s in known if s.element.key == hit.key)
+            return next(same, None) or self._number(window, hit, window.handle)
+        inside = [s for s in known if s.element.role not in _FRAMES and s.element.box.contains(point)]
+        return min(inside, key=lambda s: _area(s.element), default=None)
+
+    def _named(self, what: str, picture: Picture, box: Box) -> str:
+        try:
+            text = " ".join(line.text for line in self.eyes.read_text(crop(picture, box)))
+        except (ValueError, OSError, RuntimeError):
+            text = ""  # yazı tanıma dili kurulu değil
+        return f"{what} (üstünde yazan: {text})" if text else what
 
 
 class _Work:
     """Tek bir işlem: kullanıcı fareyi bırakana kadar bekler, her adımdan önce durdurma koşullarına bakar."""
+
+    before: View  # işlemden önceki okuma
+    after: View | None = None  # işlemden sonraki
 
     def __init__(self, desktop: Desktop, window: Window, stop: threading.Event) -> None:
         self.window = desktop._refreshed(window.handle)
@@ -480,88 +707,213 @@ class _Work:
         desktop.watch.wait_until_still(stop)
         self._hands = desktop.hands(self.check, moved=desktop.watch.moved_to)
         self._touched = False  # fare ya da klavye kullanıldı mı
+        self._focus: Hashable = None  # son tuştan önce klavyenin bulunduğu öğe
         windows = desktop.windows
         listed = [w.handle for w in windows.list_windows()]
         self._open = {*listed, window.handle}
+        self._first_front = self._front()
         # Kutu kapanınca kullanılacak pencere: sahibi, sahibi belirtilmemişse kilitlediği pencere
         self._owner = windows.owner_of(window.handle) or next(
             (h for h in listed if (box := windows.dialog_of(h)) and box.handle == window.handle), 0
         )
 
+    def look_first(self) -> View:
+        self.before = self._desktop.read(self.window)
+        return self.before
+
     def check(self) -> None:
         if self._stop.is_set():
             raise Halted("Durduruldu.")
-        self._desktop.watch.check()
         if reason := self._desktop.guard.game_running():
             raise Halted(f"Masaüstü kontrolü kapandı: {reason}.")
-        if self._touched and not self._is_ours(self._front()):
+        if self._touched and not self.is_front():
             raise Halted("Öne başka bir pencere geldi; yanlış yere yazılmasın diye durduruldu.")
+        self._desktop.watch.check()  # sonda: öncekiler sürerken oynatılan fare de görülsün
+
+    def pause(self) -> None:
+        self._stop.wait(_POLL)
+        self.check()
 
     def _front(self) -> int:
         front = self._desktop.windows.front_window()
         return front.handle if front else 0
 
-    def _is_ours(self, handle: int) -> bool:
-        if handle == self.window.handle:
-            return True
-        return any(handle == popup.handle for popup in self._desktop.windows.popups(self.window.handle))
+    def is_front(self) -> bool:
+        front, windows = self._front(), self._desktop.windows
+        return front == self.window.handle or any(
+            front == p.handle for p in windows.popups(self.window.handle)
+        )
 
     # --- fare ve klavye ---
 
     def activate(self) -> None:
-        if self._is_ours(self._front()):
+        if self.is_front():
             return
         activate = self._desktop.windows.activate
         if not activate(self.window.handle):
             self._hands.nudge()  # Windows öne getirme iznini son girdiyi üretene verir
             if activate(self.window.handle):
                 return
+            if self._desktop.windows.is_hung(self.window.handle):
+                raise ToolError(_SILENT)
             raise ToolError(
-                f"«{self.window.title}» öne getirilemedi. Kullanıcıdan pencereye bir kez tıklamasını iste."
+                "Pencere öne getirilemedi. ekrani_oku, tikla ve yaz çoğu pencerede arkadayken de çalışır, "
+                "önce onları dene. Onlar da olmazsa kullanıcıdan pencereye bir kez tıklamasını iste."
             )
 
-    def click(self, element: Element, button: Button) -> None:
-        self._desktop.automation.show(element.key)
+    def click(self, item: Shown, button: Button) -> None:
+        if item.picture is None:
+            self._desktop.automation.show(item.element.key)
         self.activate()
-        live = self._desktop.automation.current(element.key) or element
-        point = self._point_in(live.box, label(live))
+        live = self._desktop._live(item).element  # öne gelirken ya da kayarken yerine başkası geçmiş olabilir
+        if item.picture is None:
+            point = self._point_on(live, item.part)
+        else:
+            point = self._point_in(live.box, "Öğe", item.part)
         self._touched = True
         self._hands.click(point, "sag" if button == "sag" else "sol", 2 if button == "cift" else 1)
 
-    def wheel(self, box: Box, notches: int) -> None:
+    def wheel(self, item: Shown | None, notches: int) -> None:
         self.activate()
-        point = self._point_in(box, "Kaydırılacak bölüm")
+        window = self._desktop._refreshed(self.window.handle)
+        box, part = (item.element.box, item.part) if item else (window.box, window.handle)
+        point = self._point_in(box, "Kaydırılacak bölüm", part)
         self._touched = True
         self._hands.scroll(point, notches)
 
-    def _point_in(self, box: Box, what: str) -> tuple[int, int]:
-        """Kutunun görünen bölümünün ortası; orada gerçekten bu pencere duruyorsa."""
-        window = self._desktop._refreshed(self.window.handle)
-        inside = box.clip(window.box)
+    def _point_on(self, wanted: Element, part: int) -> tuple[int, int]:
+        """Tıklaması başka bir öğeye gitmeyen nokta.
+
+        Satırın ortasında ayrı bir düğme, açık ağaç dalının ortasında onun alt dalı durabilir.
+        """
+        ui, box = self._desktop.automation, wanted.box
+        head = replace(box, bottom=min(box.bottom, box.top + _HEAD_HEIGHT))
+        for strip in (box, *_thirds(box), *_thirds(head)):
+            try:
+                point = self._point_in(strip, "Öğe", part)
+            except ToolError:
+                if strip is box:
+                    raise
+                continue
+            if ui.is_at(wanted.key, point) is False:
+                continue
+            hit = ui.at(point)
+            if hit is None or hit.key == wanted.key or hit.role in (Role.TEXT, Role.IMAGE):
+                return point
+            inner_field = hit.role in TYPABLE and wanted.role in TYPABLE
+            if inner_field or (_is_same(hit, wanted) and hit.box == box):
+                return point
+        raise ToolError(
+            "Öğe, başka bir öğenin altında kalıyor; tıklama ona giderdi. Kaydir ile yer aç ya da onun "
+            "numarasını ver."
+        )
+
+    def _point_in(self, box: Box, what: str, part: int) -> tuple[int, int]:
+        """Kutunun görünen bölümünün ortası; orada gerçekten öğenin okunduğu pencere duruyorsa."""
+        desktop = self._desktop
+        inside = box.clip(desktop._refreshed(self.window.handle).box)
         if box.is_empty:
             raise ToolError(f"{what} ekranda görünmüyor. Önce kaydir ile görünür yap.")
         point = (box if inside.is_empty else inside).center  # menüler pencereden taşabilir
-        if not self._is_ours(self._desktop.windows.window_at(point)):
+        under = desktop.windows.window_at(point)
+        popups = {p.handle: p.class_name for p in desktop.windows.popups(self.window.handle)}
+        if under not in (part, self.window.handle) and popups.get(under) not in desktop.windows.POPUP_CLASSES:
             raise ToolError(f"{what} başka bir pencerenin altında kalıyor ya da pencerenin dışında.")
         return point
 
     def type(self, text: str) -> None:
+        """Satır sonu ve sekme odağı değiştirebilir; nereye yazıldığına her parçadan önce yeniden bakılır."""
+        done = ""
+        for piece in re.split(r"([\n\t])", text):
+            try:
+                if key := _SEPARATORS.get(piece):
+                    self.keys(key)
+                elif piece:
+                    self._type_piece(piece)
+            except ToolError as error:
+                if not done:
+                    raise
+                raise ToolError(
+                    f"Yalnızca ilk {len(done)} karakter yazıldı, baştan yazma. Kalanı yazılmadı: {error}"
+                ) from None
+            done += piece
+
+    def _type_piece(self, piece: str) -> None:
         focused = self._before_keyboard()
-        refuse_secret(text, focused.name if focused else "", self.window, known=focused is not None)
-        self._hands.type_text(text)
+        if focused is None and is_file_view(self.window):
+            raise ToolError(_UNKNOWN_FOCUS)  # adres çubuğuna yazılan komut çalışır
+        if focused and focused.role is Role.MENU:
+            raise ToolError("Bir menü açık; harf tuşu menüdeki işi yapar. Öğeye tikla ile bas.")
+        self._check_rules(focused)
+        refuse_secret(piece, focused.name if focused else "", self.window, known=focused is not None)
+        self._hands.type_text(piece)
+
+    def _check_rules(self, focused: Element | None) -> None:
+        if focused and not self._desktop.may_press(f"{place(self.window)}: {label(focused)}"):
+            raise ToolError("Kullanıcının reddetme kuralı klavyenin üzerinde durduğu öğeyi kapsıyor.")
+
+    def type_over(self, text: str) -> None:
+        """Odaktaki alanın eski yazısını siler. Alan olduğu bilinmeyen yerde silmek dosyaları silebilirdi."""
+        focused = self._before_keyboard()
+        if focused is None or focused.role not in TYPABLE:
+            raise ToolError(
+                "Klavyenin hangi alanda olduğu bilinmiyor, silinmedi. Alanın numarasını (no) ver."
+            )
+        self._check_rules(focused)
+        refuse_secret(text, focused.name, self.window)  # yazılamayacaksa eskisi de silinmesin
+        self.keys("ctrl+a")
+        self.keys("delete")
+        self.type(text)
+
+    def is_in_field(self) -> bool:
+        focused = self._before_keyboard()
+        return focused is not None and focused.role in TYPABLE
+
+    def is_inside(self, item: Shown) -> bool:
+        """Klavye bu öğede ya da onun içindeki alanda mı?"""
+        focused, live = self._before_keyboard(), self._desktop.automation.current(item.element.key)
+        if focused is None or live is None:
+            return False
+        return focused.key == live.key or (
+            focused.role in TYPABLE and not focused.box.is_empty and live.box.clip(focused.box) == focused.box
+        )
 
     def keys(self, keys: str) -> None:
         """Yapıştırılan ya da önceden yazılmış metin de Enter ile gidebilir; aynı yasaklar geçerlidir."""
         from neurox.desktop.input import parse_keys
 
-        focused = self._before_keyboard()
-        name = focused.name if focused else ""
-        presses = {key.name for key in parse_keys(keys)} & {"enter", "space"}
+        focused, names = self._before_keyboard(), [key.name for key in parse_keys(keys)]
+        presses = {"enter", "space"}.intersection(names)
+        if presses and focused is None and (is_foreign(self.window) or is_file_view(self.window)):
+            raise ToolError(_UNKNOWN_FOCUS)
+        if focused and focused.role is Role.MENU and len(names) == 1 and len(names[0]) == 1:
+            raise ToolError("Bir menü açık; harf tuşu menüdeki işi yapar. Öğeye tikla ile bas.")
+        if presses:
+            self._check_rules(focused)
+        if focused and "enter" in presses and focused.role in TYPABLE:
+            shown = [s.element for s in self.before.shown if s.element.enabled and s.element.visible]
+            if may_send_form(focused.name, [e.name for e in shown if e.role in (Role.BUTTON, Role.LINK)]):
+                raise ToolError(
+                    "Buradaki Enter, sayfadaki para harcatan düğmeye basabilir. Düğmeye tikla ile bas."
+                )
+        # Alan olmayan öğenin adı içeriğidir: «Parolalar.txt» satırındayken aşağı tuşu yasak değildir.
+        is_field = focused is not None and focused.role in (*TYPABLE, Role.OTHER)
         refuse_secret(
-            focused.value if focused and presses else "", name, self.window, known=focused is not None
+            focused.value if focused and presses else "",
+            focused.name if focused and is_field else "",
+            self.window,
+            known=focused is not None,
         )
-        if focused and presses and focused.role not in TYPABLE and risk_of(self.window, name)[0]:
-            raise ToolError(f"Klavye {label(focused)} üzerinde. Ona tuşla değil, numarasıyla tikla ile bas.")
+        if focused and presses and focused.role not in TYPABLE:
+            opens = "enter" in presses and focused.role is Role.ITEM
+            window = self.window
+            named = risk_of(window, focused.name, role=focused.role)
+            risk = self._desktop.opening_risk(window, focused) if opens else named
+            if risk[0]:
+                kind = ", tur='cift'" if opens else ""
+                raise ToolError(
+                    f"Klavye bir {focused.role} üzerinde. {risk[0]} Tuşla değil, tikla(no=...{kind}) ile bas."
+                )
         self._hands.press(keys)
 
     def _before_keyboard(self) -> Element | None:
@@ -570,76 +922,109 @@ class _Work:
         focused = self._desktop.automation.focused()
         if focused is not None and focused.password:
             raise ToolError("Klavye bir parola alanında. Parolayı kullanıcı kendisi yazmalı.")
+        self._focus = focused.key if focused else None
         return focused
 
     # --- sonuç ---
 
-    def report(self, done: str, before: View, full: bool = False) -> Outcome:
-        """Pencere durulana kadar bekler, neyin değiştiğini yazar."""
-        desktop = self._desktop
-        after = self._settle(before)
-        front = desktop.windows.front_window()
-        if (
-            front
-            and front.handle not in self._open
-            and (after is None or front.handle != after.window.handle)
-        ):
-            # Başka programın penceresi; içeriği ancak ekrani_oku'nun izniyle okunur.
-            done += f" Öne yeni bir pencere geldi: «{front.title}» ({front.program})."
+    def report(self, done: str, *, keys: str = "", scrolled: bool = False) -> Outcome:
+        """Pencere durulana kadar bekler, neyin değiştiğini yazar. ``keys``: yalnızca tuşa basıldıysa."""
+        desktop, before = self._desktop, self.before
+        after, moved = self._settle(keys)
+        self.after = after
+        done += self._new_front(after)
         if after is None or desktop.windows.window(self.window.handle) is None:
             done += " Pencere kapandı."
         if after is None:
             return Outcome(done, self.window)
-        if after.window.handle != before.window.handle:
-            return Outcome(f"{done} Şimdiki pencere:\n{desktop.listing(after)}", after.window)
+        window = desktop.windows.window(after.window.handle) or after.window
+        if window.minimized:
+            return Outcome(f"{done} Pencere simge durumuna küçüldü.", window)
+        if not after.shown and not after.complete:
+            return Outcome(f"{done} {_SILENT}", window)
+        if window.handle != before.window.handle:
+            return Outcome(f"{done} Şimdiki pencere:\n{desktop.listing(after)}", window)
+        if scrolled and _state(after) == _state(before):
+            text = "Kaydırma görünenleri değiştirmedi; bu yönde sona gelinmiş olabilir."
+            return Outcome(text, window)
+        if window.title != before.window.title:
+            done += f" Pencere başlığı: «{before.window.title}» → «{window.title}»."
         changes = desktop.changes(before, after)
-        if full or changes is None:
-            return Outcome(f"{done} Pencerenin yeni hâli:\n{desktop.listing(after)}", after.window)
-        if not changes:
-            return Outcome(f"{done} Pencerede görünür bir değişiklik olmadı.", after.window)
-        return Outcome(f"{done} Değişenler:\n" + "\n".join(changes), after.window)
+        if scrolled or changes is None:
+            return Outcome(f"{done} Pencerenin yeni hâli:\n{desktop.listing(after)}", window)
+        if changes:
+            return Outcome(f"{done} Değişenler:\n" + "\n".join(changes), window)
+        if moved or window.title != before.window.title:
+            return Outcome(done, window)
+        hint = "yineleme, gerekirse ekrani_oku ile bak"
+        return Outcome(f"{done} Henüz görünür bir değişiklik yok; {hint}.", window)
 
-    def _settle(self, before: View) -> View | None:
-        """İki okuma birbirini tutana kadar bekler; pencere kapandıysa sahibine bakar, o da yoksa ``None``."""
-        desktop, first = self._desktop, _state(before)
+    def _new_front(self, after: View | None) -> str:
+        """İşlemin öne getirdiği başka pencere; içeriği ancak ekrani_oku'nun izniyle okunur."""
+        desktop = self._desktop
+        front = desktop.windows.front_window()
+        known = {self._first_front, after.window.handle if after else 0, *desktop.windows.own_windows()}
+        if front is None or front.handle in known or self.is_front():
+            return ""
+        name = f"({front.program})" if is_foreign(front) else f"«{front.title}» ({front.program})"
+        text = f" Öne başka bir pencere geldi: {name}."
+        if front.handle in self._open and front.pid != self.window.pid:
+            return f"{text} Orada çalışacaksan pencerenin adını yaz."  # kullanıcı geçmiş olabilir
+        desktop.expect(front.handle)
+        return text
+
+    def _settle(self, keys: str = "") -> tuple[View | None, bool]:
+        """İki okuma birbirini tutana kadar bekler; pencere kapandıysa sahibine bakar, o da yoksa ``None``.
+
+        İkinci değer: tuş klavyeyi başka bir öğeye taşıdı mı?
+        """
+        desktop, first = self._desktop, (_state(self.before), self._focus)
+        most = QUICK_SECONDS if "".join(keys.lower().split()) in _QUIET_KEYS else SETTLE_SECONDS * 1.5
         started = time.monotonic()
-        last, view = None, before
+        last, view, focus = None, self.before, self._focus
         while True:
             self._stop.wait(_POLL)
             front = desktop.windows.front_window()
             window = desktop.windows.window(self.window.handle) or desktop.windows.window(self._owner)
             if window is None:
-                return None
+                return None, False
             opened = front is not None and front.pid == window.pid and front.handle not in self._open
             target = front if opened else window
-            waited = time.monotonic() - started
             if not target.minimized:
                 view = desktop.read(target)
-                state = _state(view)
-                # Hiç değişmemiş görüntü "bitti" demek değildir; değişiklik gecikmiş olabilir.
-                if state == last and (state != first or waited > SETTLE_SECONDS / 2):
-                    break
-                last = state
-            if waited > SETTLE_SECONDS or self._stop.is_set():
+            if keys:
+                focused = desktop.automation.focused()
+                focus = focused.key if focused else self._focus
+            state = ((target.handle, "küçük") if target.minimized else _state(view)), focus
+            # Hiç değişmemiş görüntü "bitti" demek değildir; değişiklik gecikmiş olabilir.
+            limit = SETTLE_SECONDS if state != first else most
+            settled = state == last and state != first
+            if settled or time.monotonic() - started > limit or self._stop.is_set():
                 break
-        desktop._use(view.window)
-        return view
+            last = state
+        desktop._use(view.window, self.window.handle)
+        return view, focus != self._focus
 
 
 # --- anlatım --------------------------------------------------------------------------------
+
+
+def place(window: Window) -> str:
+    """Kurallarda ve izin sorusunda geçen hedef: ``notepad.exe: Adsız - Not Defteri``."""
+    return f"{window.program}: {steady(window.title)}"
 
 
 def label(element: Element) -> str:
     return f"{element.role} «{_cut(element.name)}»"
 
 
-def describe(element: Element) -> str:
+def describe(element: Element, limit: int = _LINE) -> str:
     """``onay kutusu «Otomatik güncelle» [açık]``"""
     text = label(element)
     if element.password:
         text += " (parola; kullanıcı doldurur)"
     elif element.value and element.value != element.name:
-        text += f" = «{_cut(element.value)}»"
+        text += f" = «{_cut(element.value, limit)}»"
     marks = [
         {True: "açık", False: "kapalı", None: ""}[element.checked],
         "seçili" if element.selected else "",
@@ -652,17 +1037,44 @@ def describe(element: Element) -> str:
     return f"{text} [{', '.join(marks)}]" if marks else text
 
 
+def _is_same(one: Element, other: Element) -> bool:
+    return (one.role, one.name, one.checked) == (other.role, other.name, other.checked)
+
+
+def _thirds(box: Box) -> list[Box]:
+    edges = [box.left + box.width * step // 3 for step in range(4)]
+    return [replace(box, left=left, right=right) for left, right in pairwise(edges)]
+
+
+def _is_one_line(element: Element) -> bool:
+    return element.role is Role.EDIT and "\n" not in element.value and 0 < element.box.height < _ONE_LINE
+
+
+def _searched(element: Element) -> str:
+    """Aranan metin; satırda kesilen bölüm de bulunur."""
+    return fold(f"{describe(element)} {element.name} {element.value}")
+
+
+def _facts(element: Element) -> tuple[Any, ...]:
+    """Modele anlatılan her şey, kesilmeden."""
+    focused = element.focused and element.role in TYPABLE
+    marks = element.enabled, element.checked, element.selected, element.expanded, element.visible, focused
+    return element.role, element.name, element.value, *marks
+
+
 def _state(view: View) -> tuple[Any, ...]:
-    return view.window.handle, *(describe(s.element) for s in view.shown)
+    return view.window.handle, view.window.title, *(_facts(s.element) for s in view.shown)
 
 
 def _area(element: Element) -> int:
     return element.box.width * element.box.height
 
 
-def _cut(text: str, limit: int = 160) -> str:
+def _cut(text: str, limit: int = _LINE) -> str:
     text = " ".join(text.split())
-    return text if len(text) <= limit else f"{text[: limit // 2]} … {text[-limit // 2 :]}"
+    if len(text) <= limit:
+        return text
+    return f"{text[: limit // 2]} … ({len(text) - limit} karakter daha) … {text[-(limit // 2) :]}"
 
 
 def _flat(text: str) -> str:

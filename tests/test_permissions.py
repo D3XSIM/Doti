@@ -1356,3 +1356,137 @@ def test_window_content_and_local_only_folders(tmp_path):
     assert eng.touched_local_only
     eng.allow_for_session([Rule(ActionKind.INPUT, "notepad.exe: *")])
     assert eng.decide([CLICK]).verdict is ASK
+
+
+def window_actions(title, element="", program="notepad.exe"):
+    """Tıklama ve yazmanın bildirdiği iki etki."""
+    clicked = f": düğme «{element}»" if element else ""
+    return [
+        Action(ActionKind.INPUT, f"{program}: {title}{clicked}", "Tıkla"),
+        Action(ActionKind.SCREEN, f"{program}: {title}", "Pencereyi oku"),
+    ]
+
+
+def test_click_that_also_reads_offers_only_the_control_rule(tmp_path):
+    eng = engine(tmp_path)
+    saves = Action(ActionKind.WRITE, str(tmp_path / ".env"), "Yaz")
+    for actions in (window_actions("Notlar", "5"), [*window_actions("Farklı Kaydet"), saves]):
+        assert [str(r) for r in eng.suggest_rules(actions)] == ["Kontrol(notepad.exe: *)"]
+    eng.allow_for_session(eng.suggest_rules(window_actions("Notlar")))
+    assert eng.decide(window_actions("Başka", "7")).verdict is ALLOW
+    assert eng.decide([*window_actions("Farklı Kaydet"), saves]).verdict is ASK
+    assert eng.suggest_rules([*window_actions("Farklı Kaydet"), saves]) == []  # kural zaten var, yetmiyor
+
+
+def test_window_read_is_remembered_apart_from_local_only(tmp_path):
+    eng = engine(tmp_path, Mode.BYPASS, local_only=(str(tmp_path / "Gizli"),))
+    eng.note_executed([Action(ActionKind.SCREEN, "pencere listesi", "")])
+    assert not eng.read_screen
+    eng.note_executed(window_actions("maaslar.xlsx - Excel", program="excel.exe"))
+    assert eng.read_screen and not eng.touched_local_only
+    assert eng.decide([CLICK]).verdict is ALLOW
+    eng.forget_session()
+    assert not eng.read_screen
+    plain = engine(tmp_path)
+    plain.note_executed(window_actions("maaslar.xlsx - Excel", program="excel.exe"))
+    assert not plain.read_screen
+
+
+@pytest.mark.parametrize(
+    ("title", "want"),
+    [
+        (".env - Not Defteri", ASK), ("*.env - Notepad", ASK), ("● .env — proje — Code", ASK),
+        ("id_rsa.key - Code", ASK), ("id_rsa - Not Defteri", ASK), ("KeePass - [kasa.kdbx]", ASK),
+        ("C:\\proje\\.env - Notepad++", ASK), ("müşteri - şifreler.txt | Editör", ASK),
+        ("sunucu.pem [Salt okunur] - Word", ASK), (".env (Working Tree) - proje - Code", ASK),
+        ("Şifreler nasıl saklanır - Chrome", ALLOW), ("Cookies - MDN - Chrome", ALLOW),
+        ("credentials | Haberler", ALLOW), ("rapor.docx - Word", ALLOW), ("Hesap Makinesi", ALLOW),
+    ],
+)  # fmt: skip
+def test_window_showing_a_secret_file_is_asked_like_the_file(tmp_path, title, want):
+    eng = engine(tmp_path, allow=["Ekran(notepad.exe: *)", "Kontrol(notepad.exe: *)"])
+    assert [eng.decide([a]).verdict for a in window_actions(title, "Kaydet")] == [ALLOW, want]
+    assert eng.decide(window_actions(title, "Kaydet")).verdict is want
+    assert engine(tmp_path, Mode.BYPASS).decide(window_actions(title)).verdict is ALLOW  # dosyada da böyle
+    exact = engine(tmp_path, allow=[f"Ekran(notepad.exe: {title.lstrip('*')})"])
+    assert verdict(exact, ActionKind.SCREEN, f"notepad.exe: {title.lstrip('*')}") is ALLOW
+
+
+@pytest.mark.parametrize("mode", [Mode.NORMAL, Mode.BYPASS])
+@pytest.mark.parametrize(
+    ("rule", "title", "want"),
+    [
+        ("**/.env", "*.env - Not Defteri", DENY), ("*.kdbx", "KeePass - Kasa.KDBX", DENY),
+        ("**/rapor - gizli.docx", "rapor - gizli.docx - Word", DENY),
+        ("C:/Gizli/maaş.xlsx", "Maaş.xlsx - Excel", DENY),
+        ("C:/Gizli/**", "C:\\Gizli\\alt\\a.txt - Notepad++", DENY),
+        ("C:/Gizli/maaş.xlsx", "D:\\baska\\maaş.xlsx - Excel", ALLOW),
+        ("C:/Gizli/*.xlsx", "maaş.xlsx - Excel", ASK),
+        ("C:/Gizli/*.xlsx", "D:\\baska\\maaş.xlsx - Excel", ALLOW),
+        ("**", "a.txt - Not Defteri", ALLOW), ("C:/Gizli/**", "a.txt - Not Defteri", ALLOW),
+        ("C:/Gizli", "Gizli - Haberler", ALLOW), ("**/arşiv", "Arşiv - Posta", ALLOW),
+        ("**/.env", "env nasıl kullanılır - Chrome", ALLOW),
+    ],
+)  # fmt: skip
+def test_read_deny_rule_covers_the_window_showing_the_file(tmp_path, mode, rule, title, want):
+    eng = engine(tmp_path, mode, deny=[f"Oku({rule})"], allow=["Kontrol(notepad.exe: *)"])
+    assert [eng.decide([a]).verdict for a in window_actions(title, "Kaydet")] == [want, want]
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    ["*ziraat*", "chrome.exe: *Ziraat*", "chrome.exe: *Ziraat", "chrome: *ziraat*", "chrome.exe: İnternet",
+     "*INTERNET ŞUBESİ*", "*Transfer Et*", "*transfer et", "*düğme «Transfer Et»", "chrome"],
+)  # fmt: skip
+def test_control_rule_for_a_title_or_a_button_stops_the_click(tmp_path, pattern):
+    bank = "İnternet Şubesi | Ziraat Bankası - Chrome"
+    click = window_actions(bank, "Transfer Et", "chrome.exe")
+    denied = engine(tmp_path, Mode.BYPASS, deny=[f"Kontrol({pattern})"])
+    assert denied.decide(click).verdict is DENY
+    asked = engine(tmp_path, ask=[f"Kontrol({pattern})"], allow=["Kontrol(chrome.exe: *)"])
+    assert asked.decide(click).reason == "Sorma kuralı"
+    assert denied.decide(window_actions("Haberler", "Ara", "firefox.exe")).verdict is ALLOW
+    if pattern != "chrome":
+        assert denied.decide(window_actions("Haberler - Chrome", "Ara", "chrome.exe")).verdict is ALLOW
+
+
+# --- pencereden yapılan değişiklikler
+
+
+@pytest.mark.parametrize("mode", list(Mode))
+@pytest.mark.parametrize(
+    ("rule", "title", "program"),
+    [
+        ("Sil({}/Gizli/**)", "Gizli - Dosya Gezgini", "explorer.exe"),
+        ("Yaz({}/Gizli/**)", "Gizli ve 2 diğer sekme - Dosya Gezgini", "explorer.exe"),
+        ("Yaz({}/Gizli/sozlesme.txt)", "*sozlesme.txt - Not Defteri", "notepad.exe"),
+        ("Yaz({}/Gizli/**)", "sozlesme.txt - Not Defteri", "notepad.exe"),
+        ("Oku({}/Gizli/**)", "sozlesme.txt - Not Defteri", "notepad.exe"),
+    ],
+)
+def test_rules_for_files_are_asked_for_the_window_that_can_change_them(tmp_path, mode, rule, title, program):
+    (tmp_path / "Gizli").mkdir()
+    (tmp_path / "Gizli" / "sozlesme.txt").touch()
+    eng = engine(tmp_path, mode, deny=[rule.format(tmp_path.as_posix())])
+    click, look = window_actions(title, "Kaydet", program)
+    assert eng.decide([click]).verdict is (Verdict.DENY if mode is Mode.PLAN else ASK)
+    if not rule.startswith("Oku"):  # okumak dosyayı değiştirmez
+        assert eng.decide([look]).verdict is ALLOW if mode is Mode.BYPASS else True
+
+
+def test_rules_for_files_leave_other_windows_alone(tmp_path):
+    (tmp_path / "Gizli").mkdir()
+    (tmp_path / "Gizli" / "Not Defteri").touch()
+    deny = [f"{kind}({tmp_path.as_posix()}/Gizli/**)" for kind in ("Yaz", "Sil", "Oku")]
+    eng = engine(tmp_path, Mode.BYPASS, deny=deny)
+    for title, program in [
+        ("Adsız - Not Defteri", "notepad.exe"),
+        ("Belgeler - Dosya Gezgini", "explorer.exe"),
+    ]:
+        assert eng.decide(window_actions(title, "Kaydet", program)).verdict is ALLOW
+
+
+def test_what_may_be_seen_and_pressed_without_asking(tmp_path):
+    eng = engine(tmp_path, Mode.BYPASS, deny=["Ekran(*Ziraat*)", "Kontrol(*Hesabı Kapat*)"])
+    assert eng.may_see("calc.exe: Hesap") and not eng.may_see("chrome.exe: Ziraat Bankası")
+    assert eng.may_press("a.exe: B: düğme «Kaydet»") and not eng.may_press("a.exe: B: düğme «Hesabı Kapat»")

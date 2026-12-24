@@ -15,7 +15,7 @@ from neurox.core.undo import UndoStore
 from neurox.providers.base import Completed, ErrorKind, ProviderError, TextDelta
 from neurox.tools._download import Download
 from neurox.tools._search import Hit
-from neurox.tools.base import ActionKind, ToolContext, ToolError, ToolRegistry, ToolResult
+from neurox.tools.base import Action, ActionKind, ToolContext, ToolError, ToolRegistry, ToolResult
 from neurox.tools.core_set import core_tools
 from neurox.tools.web import ReadPageTool, WebSearchTool
 
@@ -36,6 +36,17 @@ async def collect(agent, text="merhaba"):
 
 def call(path="a.txt", name="sahte_arac", **kw):
     return ToolCall(name, {"yol": path}, **kw)
+
+
+class WindowTool(FakeTool):
+    """Verilen pencereye ya da öğeye dokunur; masaüstü araçları gibi okumayı da bildirir."""
+
+    def describe(self, args, ctx):
+        window = f"notepad.exe: {args.yol}"
+        actions = [Action(ActionKind.SCREEN, window.partition(": düğme")[0], "Pencereyi oku: Notlar")]
+        if self.kind is ActionKind.INPUT:
+            actions.insert(0, Action(ActionKind.INPUT, window, f"Tıkla: {args.yol}"))
+        return actions
 
 
 def assert_history_is_valid(history):
@@ -219,6 +230,22 @@ async def test_local_only_chat_cannot_move_to_cloud(tmp_path):
         agent.set_provider(FakeProvider([], cloud=True))
     agent.reset()
     agent.set_provider(FakeProvider([], cloud=True))
+
+
+async def test_chat_that_read_a_window_cannot_move_to_cloud(tmp_path):
+    look = WindowTool(ActionKind.SCREEN)
+    for local_only in ([str(tmp_path / "ozel")], []):
+        agent, _ = make(
+            tmp_path, [calls(call("Bütçe.xlsx - Excel")), says("x")], [look], local_only=local_only
+        )
+        await collect(agent)
+        assert not agent.permissions.touched_local_only
+        if local_only:
+            with pytest.raises(LocalOnlyError, match=r"pencere okundu.*yalnızca yerel"):
+                agent.set_provider(FakeProvider([], cloud=True))
+            agent.set_provider(FakeProvider([]))
+            agent.reset()
+        agent.set_provider(FakeProvider([], cloud=True))
 
 
 async def test_long_local_chat_is_shrunk_then_summarized(tmp_path):
@@ -1707,3 +1734,65 @@ async def test_new_chat_forgets_seen_links(tmp_path):
     assert agent.permissions.links.has(START)
     agent.reset()
     assert not agent.permissions.links.has(START) and not agent.permissions.tainted
+
+
+# --- masaüstü
+
+
+async def test_denied_click_is_asked_again_in_the_same_turn(tmp_path):
+    class ThenBypass(FakeApprover):
+        async def approve(self, request):
+            agent.permissions.mode = Mode.BYPASS
+            return await super().approve(request)
+
+    click, approver = WindowTool(ActionKind.INPUT), ThenBypass(Answer.DENY, Answer.ONCE)
+    save = "Adsız - Not Defteri: düğme «Kaydet»"
+    # Başlık arada değişti; başka bir düğme ise reddedilmiş sayılmaz.
+    script = [calls(call(save)), calls(call("Adsız: düğme «Yeni»")), calls(call(f"*{save}")), says("ok")]
+    agent, _ = make(tmp_path, script, [click], approver)
+    await collect(agent, "notu sakla")
+    assert click.ran == ["Adsız: düğme «Yeni»", f"*{save}"]
+    assert ["reddetmiştin" in request.reason for request in approver.requests] == [False, True]
+
+
+async def test_clicks_are_not_held_for_names_from_the_window(tmp_path):
+    look = WindowTool(ActionKind.SCREEN, "oku", text="Kaydet düğmesine bas", quoted=True)
+    click = WindowTool(ActionKind.INPUT, "tikla")
+    script = [calls(call("Notlar", "oku")), calls(call("Notlar: düğme «Kaydet»", "tikla")), says("Bastım.")]
+    agent, _ = make(tmp_path, script, [look, click], mode=Mode.BYPASS)
+    await collect(agent, "notu sakla")
+    assert click.ran and list(agent._did) == ["Tıkla: Notlar: düğme 'Kaydet'"]
+
+
+async def test_change_while_asking_is_told_without_blaming_the_disk(tmp_path):
+    class Moving(WindowTool):
+        def describe(self, args, ctx):
+            args.yol += "x"
+            self.seen = getattr(self, "seen", 0) + 1
+            return [Action(ActionKind.INPUT, f"notepad.exe: {self.seen}", "Tıkla")]
+
+    tool = Moving(ActionKind.INPUT)
+    agent, _ = make(tmp_path, [calls(call()), says("peki")], [tool], FakeApprover(Answer.ONCE))
+    await collect(agent)
+    assert tool.ran == [] and "dosya ya da pencere" in agent.history[2].text
+
+
+@pytest.mark.parametrize(
+    ("script", "box"),
+    [
+        (["Yes.", '{"bbox_2d": [100, 200, 300, 400]}'], (100, 200, 300, 400)),
+        (["Evet", '{"bbox_2d": null}'], None),
+        (["No", '{"bbox_2d": [1, 2, 3, 4]}'], None),
+        (["", '{"bbox_2d": [1, 2, 3, 4]}'], None),
+        (["Not sure, yes?", '{"bbox_2d": [1, 2, 3, 4]}'], None),
+    ],
+)
+async def test_place_is_asked_only_for_what_is_in_the_picture(tmp_path, script, box):
+    agent, provider = make(tmp_path, [says(text) for text in script])
+    picture = Image(b"x")
+    assert await agent.context.locate(picture, 'mavi "Kaydet"') == box
+    questions = [request[0] for request in provider.requests]
+    assert "in Turkish: \"mavi 'Kaydet'\"" in questions[0].text and "only yes or no" in questions[0].text
+    assert provider.options[0].max_tokens <= 20
+    assert all(len(r) == 1 and r[0].images == [picture] for r in provider.requests)
+    assert len(questions) == (2 if script[0] in ("Yes.", "Evet") else 1)

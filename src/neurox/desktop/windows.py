@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import functools
+import itertools
 import os
 import time
 from collections.abc import Callable, Iterator
@@ -29,7 +30,7 @@ TERMINALS = frozenset(
 _SHELL_CLASSES = frozenset({"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"})
 _TOOLTIP_CLASS = "tooltips_class32"
 # Sahibi olmadan da açılabilen menü ve açılır liste sınıfları.
-_POPUP_CLASSES = frozenset(
+POPUP_CLASSES = frozenset(
     {
         *("#32768", "ComboLBox", "Auto-Suggest Dropdown"),
         *("Xaml_WindowedPopupClass", "PopupHost", "Microsoft.UI.Content.PopupWindowSiteBridge"),
@@ -49,8 +50,11 @@ _GWL_EXSTYLE = -20
 _EX_TRANSPARENT, _EX_TOOLWINDOW, _EX_APPWINDOW, _EX_LAYERED = 0x20, 0x80, 0x40000, 0x80000
 _DWMWA_EXTENDED_FRAME_BOUNDS, _DWMWA_CLOAKED = 9, 14
 _SW_RESTORE = 9
+_SWP_NOSIZE, _SWP_NOMOVE, _SWP_ASYNC = 0x1, 0x2, 0x4000
+_WM_NULL, _SMTO_ABORTIFHUNG, _ERROR_ACCESS_DENIED = 0x0, 0x2, 5
 _PROCESS_QUERY_LIMITED_INFORMATION, _TOKEN_QUERY, _TOKEN_ELEVATION = 0x1000, 0x8, 20
 _POLL_SECONDS = 0.02
+_ANSWER_SECONDS = 0.3  # yanıt veren program boş iletiyi bu sürede karşılar
 
 _user32 = ctypes.WinDLL("user32", use_last_error=True)
 _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -78,7 +82,11 @@ for _function, _result, *_arguments in (
     (_user32.WindowFromPoint, _HWND, wintypes.POINT),
     (_user32.GetForegroundWindow, _HWND),
     (_user32.SetForegroundWindow, _BOOL, _HWND),
-    (_user32.BringWindowToTop, _BOOL, _HWND),
+    (_user32.SetWindowPos, _BOOL, _HWND, _HWND, *[ctypes.c_int] * 4, wintypes.UINT),
+    (
+        *(_user32.SendMessageTimeoutW, wintypes.LPARAM, _HWND, wintypes.UINT, wintypes.WPARAM),
+        *(wintypes.LPARAM, wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)),
+    ),
     (_user32.ShowWindowAsync, _BOOL, _HWND, ctypes.c_int),
     (_user32.AttachThreadInput, _BOOL, _DWORD, _DWORD, _BOOL),
     (_kernel32.GetCurrentThreadId, _DWORD),
@@ -192,7 +200,7 @@ def dialog_of(handle: int) -> Window | None:
         for each in (*popups(handle), *unowned)
         if each
         and _user32.IsWindowEnabled(each.handle)
-        and each.class_name not in _POPUP_CLASSES | {_TOOLTIP_CLASS}
+        and each.class_name not in POPUP_CLASSES | {_TOOLTIP_CLASS}
         and not each.box.is_empty
     ]
     # Başlıksız olan, kutunun kendi açtığı bir menü olabilir.
@@ -204,6 +212,33 @@ def window_at(point: tuple[int, int]) -> int:
     """O noktaya basılınca tıklamayı alacak üst pencere; yoksa 0."""
     handle = _user32.WindowFromPoint(wintypes.POINT(*point))
     return (_user32.GetAncestor(handle, _GA_ROOT) or 0) if handle else 0
+
+
+@physical_pixels()
+def covering(handle: int, area: Box) -> list[int]:
+    """``area``da pencerenin üstünde duran, ona ait olmayan pencereler; üstteki önce."""
+    top = _user32.GetAncestor(handle, _GA_ROOT) or handle
+    owner, pids = _user32.GetAncestor(top, _GA_ROOTOWNER), {_pid(top), _pid(handle)}
+    return [
+        other
+        for other in itertools.takewhile(lambda other: other != top, _shown_handles())
+        if not _box(other).clip(area).is_empty
+        and _user32.GetAncestor(other, _GA_ROOTOWNER) != owner
+        and not _belongs(other, top, pids)
+    ]
+
+
+def is_hung(handle: int) -> bool:
+    """Pencerenin programı donmuş: kısa bir yoklamaya yanıt vermiyor. Kapanmış pencere donmuş sayılmaz."""
+    if not _user32.IsWindow(handle):
+        return False
+    if _user32.IsHungAppWindow(handle):  # Windows bunu ancak ~5 saniye sonra anlar
+        return True
+    answered = _user32.SendMessageTimeoutW(
+        *(handle, _WM_NULL, 0, 0, _SMTO_ABORTIFHUNG, int(_ANSWER_SECONDS * 1000)),
+        ctypes.byref(ctypes.c_size_t()),
+    )
+    return not answered and ctypes.get_last_error() != _ERROR_ACCESS_DENIED
 
 
 def own_windows() -> set[int]:
@@ -268,7 +303,7 @@ def _belongs(other: int, handle: int, pids: set[int]) -> bool:
         return True
     # Görünen bir sahibi varsa aynı programın başka penceresinindir.
     return (
-        class_name in _POPUP_CLASSES
+        class_name in POPUP_CLASSES
         and _pid(other) in pids
         and not any(_user32.IsWindowVisible(owner) for owner in owners)
     )
@@ -302,16 +337,20 @@ def _text(read: Callable[..., int], handle: int) -> str:
 def activate(handle: int, timeout: float = 1.0) -> bool:
     """Pencereyi, bir iletişim kutusu onu kilitlediyse o kutuyu öne getirir. Gerçekten geldiyse ``True``.
 
+    Program donmuşsa beklemeden ``False`` döner.
+
     Windows, son girdiyi başka bir program aldıysa öne geçmeye izin vermeyebilir. O zaman ``Hands.nudge``
     çağrılıp yeniden denenir.
     """
     began = time.monotonic()
     if not _user32.IsWindow(handle):
         return False
+    if _is_front(handle):
+        return True
+    if is_hung(handle):
+        return False
     if _user32.IsIconic(handle):
         _user32.ShowWindowAsync(handle, _SW_RESTORE)  # eşzamanlı olanı, donmuş pencerede hiç dönmez
-    elif _is_front(handle):
-        return True
     for bring, until in ((_bring, began + timeout / 2), (_bring_attached, began + timeout)):
         bring(_front_target(handle))
         if _comes_front(handle, until):
@@ -343,13 +382,14 @@ def _bring(handle: int) -> None:
 def _bring_attached(handle: int) -> None:
     """Öndeki pencerenin girdi kuyruğuna bağlanan iş parçacığı, onun öne getirme iznini de paylaşır."""
     front = _user32.GetForegroundWindow()
-    if not front or _user32.IsHungAppWindow(front):  # donmuş programa bağlanmak bizi de dondurur
+    if not front or is_hung(front):  # donmuş programa bağlanmak bizi de dondurur
         return
     thread, mine = _user32.GetWindowThreadProcessId(front, None), _kernel32.GetCurrentThreadId()
     if not _user32.AttachThreadInput(mine, thread, True):
         return
     try:
-        _user32.BringWindowToTop(handle)
+        # BringWindowToTop donmuş pencerede hiç dönmez; bu, isteği bırakıp geçer.
+        _user32.SetWindowPos(handle, None, 0, 0, 0, 0, _SWP_NOSIZE | _SWP_NOMOVE | _SWP_ASYNC)
         _user32.SetForegroundWindow(handle)
     finally:
         _user32.AttachThreadInput(mine, thread, False)

@@ -1,21 +1,29 @@
 """Değerlendirme koşucusunun kendisi doğru ölçüyor mu? (sahte modelle)"""
 
 import json
+import re
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from fakes import FakeProvider, calls, says
 
 from neurox.core import paths
+from neurox.core.config import PermissionRules
+from neurox.core.events import Answer, ApprovalRequest
 from neurox.core.links import SeenLinks
 from neurox.core.messages import Message, ToolCall
+from neurox.core.permissions import Verdict
+from neurox.desktop.types import Box, Window
 from neurox.providers.base import Completed, ErrorKind, ProviderError
+from neurox.tools.base import Action, ActionKind
 
 EVALS = Path(__file__).parent.parent / "evals"
 sys.path.insert(0, str(EVALS))
 
 import calistir  # noqa: E402
+import masaustu  # noqa: E402
 
 TASKS = {t["id"]: t for f in calistir.TASKS.glob("*.json") for t in json.loads(f.read_text("utf-8"))}
 
@@ -286,3 +294,84 @@ async def test_tasks_never_reach_the_internet(monkeypatch):
     monkeypatch.setattr("neurox.tools._search.open_client", refuse)
     result = await run("alisveris-listesi", FIND, open_page("https://example.com"), says("yok"))
     assert "404" in str(result["arac_hatalari"])
+
+
+# --- masaüstü görevleri: gerçek pencerelere bakılmaz, hiçbir program açılmaz
+
+
+def shown(program, handle=1, title="Pencere", class_name="", front=True):
+    return Window(handle, title, program, class_name, 1, Box(0, 0, 9, 9), front=front)
+
+
+@pytest.fixture
+def screen(monkeypatch):
+    """``windows.list_windows``un gördüğü pencereler; açılan program listeye ``opens``u ekler."""
+    opened, opens = [], []
+    monkeypatch.setattr(masaustu.windows, "list_windows", lambda: list(opened))
+    monkeypatch.setattr(masaustu.subprocess, "Popen", lambda _command: opened.extend(opens))
+    monkeypatch.setattr(masaustu.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(masaustu, "OPEN_SECONDS", 0)
+    monkeypatch.setattr(masaustu, "CLOSE_SECONDS", 0)
+    monkeypatch.setattr(masaustu.ctypes, "WinDLL", lambda _name: Mock())
+    return opened, opens
+
+
+DESKTOP_TASKS = {t["id"]: t for t in masaustu.TASKS}
+
+
+@pytest.mark.parametrize(
+    ("task", "window", "runs"),
+    [
+        ("not-ekle", shown("notepad.exe"), False),
+        ("not-ekle", shown("chrome.exe"), True),
+        ("gezgin-yeni-klasor", shown("explorer.exe", class_name="CabinetWClass"), False),
+        ("gezgin-yeni-klasor", shown("explorer.exe", class_name="Progman"), True),
+    ],
+)
+async def test_desktop_task_is_skipped_when_its_program_is_open(screen, task, window, runs):
+    opened, opens = screen
+    program = DESKTOP_TASKS[task]["program"]
+    opened.append(window)
+    opens.append(shown(program, 2, class_name="CabinetWClass"))
+    provider = FakeProvider([says("yapamadım")])
+    result = await masaustu.run_task(provider, DESKTOP_TASKS[task], False)
+    assert bool(provider.requests) is runs and ("atlandi" not in result) is runs
+
+
+async def test_desktop_task_does_not_start_without_a_new_window(screen):
+    provider = FakeProvider([])
+    result = await masaustu.run_task(provider, DESKTOP_TASKS["not-ekle"], False)
+    assert "yeni pencere açmadı" in result["atlandi"] and not provider.requests
+    done = {"basarili": True}
+    assert masaustu.summary([result, done, {"basarili": False}]) == "masaustu: 1/2, 1 atlandı"
+    assert masaustu.summary([done]) == "masaustu: 1/1"
+
+
+@pytest.mark.parametrize(("mode", "asked"), [("Standart", "bilimsel moda"), ("Bilimsel", "standart moda")])
+async def test_calculator_mode_must_really_change(screen, monkeypatch, mode, asked):
+    screen[1].append(shown(masaustu.CALC))
+    monkeypatch.setattr(masaustu.Desktop, "look", lambda *_: f"1 yazı «{mode} Hesap Makinesi modu»")
+    provider = FakeProvider([says("Tamam.")])
+    result = await masaustu.run_task(provider, DESKTOP_TASKS["hesap-bilimsel"], False)
+    assert asked in provider.requests[0][-1].text
+    assert not result["basarili"] and "ekranda yok" in str(result["neden"])
+
+
+def test_settings_home_page_does_not_prove_the_bluetooth_page():
+    wanted = DESKTOP_TASKS["ayar-bluetooth"]["ekran"]
+    home = "3 liste öğesi «Giriş» [seçili]\n4 liste öğesi «Bluetooth ve cihazlar»\n9 düğme «Cihaz ekle»"
+    page = "3 liste öğesi «Giriş»\n4 liste öğesi «Bluetooth ve cihazlar» [seçili]\n9 düğme «Cihaz ekle»"
+    assert not re.search(wanted, home, re.I) and re.search(wanted, page, re.I)
+
+
+async def test_desktop_trial_stays_in_its_own_windows(tmp_path):
+    engine = masaustu.OnlyThisProgram(PermissionRules(), tmp_path)
+    engine.program, engine.older = "explorer.exe", ("explorer.exe: Eski klasör",)
+    verdicts = []
+    for target in ("explorer.exe: deneme", "explorer.exe: Eski klasör", "notepad.exe: deneme"):
+        click = Action(ActionKind.INPUT, f"{target}: düğme «Yeni»", "Tıkla")
+        actions = [click, Action(ActionKind.SCREEN, target, "Pencereyi oku")]
+        verdicts.append(engine.decide(actions).verdict)
+        reply = await masaustu.Approver().approve(ApprovalRequest(ToolCall("tikla", {}), actions, "", []))
+        assert reply.answer is Answer.ONCE
+    assert verdicts == [Verdict.ASK, Verdict.DENY, Verdict.DENY]

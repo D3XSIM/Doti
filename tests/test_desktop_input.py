@@ -8,7 +8,7 @@ from collections.abc import Callable, Sequence
 import pytest
 
 from neurox.desktop import input as desktop_input
-from neurox.desktop.input import Hands, Input, KeyInput, MouseInput, absolute, parse_keys
+from neurox.desktop.input import Hands, Input, KeyInput, MouseInput, absolute, check_text, parse_keys
 from neurox.desktop.types import Box, Halted
 
 HELD_BY_USER = desktop_input.held_by_user
@@ -86,21 +86,20 @@ def test_point_outside_the_screens_is_refused(point: tuple[int, int]) -> None:
 def test_click_moves_then_presses(monkeypatch: pytest.MonkeyPatch) -> None:
     desk = Desk()
     desk.hands().click((-1500, 40))
-    assert desk.sent == [
-        [MouseInput(0x1 | 0x4000 | 0x8000, *absolute((-1500, 40), SCREEN))],
-        [MouseInput(0x2), MouseInput(0x4)],
-    ]
+    # Tıklama yerini kendisi de taşır: o anda oynatılan fare onu başka bir yere kaydıramaz.
+    place = MouseInput(0x1 | 0x4000 | 0x8000, *absolute((-1500, 40), SCREEN))
+    assert desk.sent == [[place], [place, MouseInput(0x2), MouseInput(0x4)]]
     assert desk.log == ["denetim", "girdi", (-1500, 40), "denetim", "girdi"]
 
     desk = Desk()
     desk.hands().click((5, 5), "sag", count=2)
-    assert desk.sent[1:] == [[MouseInput(0x8), MouseInput(0x10)]] * 2
+    assert [events[1:] for events in desk.sent[1:]] == [[MouseInput(0x8), MouseInput(0x10)]] * 2
     assert desk.checks == 3
 
     monkeypatch.setattr(desktop_input._user32, "GetSystemMetrics", lambda index: index == 23)
     desk = Desk()
     desk.hands().click((5, 5))
-    assert desk.sent[1] == [MouseInput(0x8), MouseInput(0x10)]  # düğmeleri yer değiştirmiş fare
+    assert desk.sent[1][1:] == [MouseInput(0x8), MouseInput(0x10)]  # düğmeleri yer değiştirmiş fare
 
 
 def test_click_count_is_limited() -> None:
@@ -183,6 +182,12 @@ def test_untypable_text_is_refused(text: str, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         desk.hands().type_text(text)
     assert desk.sent == []
+    with pytest.raises(ValueError, match=message):
+        check_text(text)
+
+
+def test_checked_text_has_one_kind_of_line_ending() -> None:
+    assert check_text("a\r\nb\rc\td" + "e" * 4990) == "a\nb\nc\td" + "e" * 4990
 
 
 # --- tuşlar ---------------------------------------------------------------------------------
@@ -244,6 +249,19 @@ def test_punctuation_comes_from_the_layout(monkeypatch: pytest.MonkeyPatch) -> N
         parse_keys("ctrl+€")
     with pytest.raises(ValueError, match=r"Win\+R"):
         parse_keys("win+к")
+
+
+def test_i_alone_is_the_key_that_writes_that_letter(monkeypatch: pytest.MonkeyPatch) -> None:
+    turkish = {"i": 0xDE, "ı": 0x49}
+    monkeypatch.setattr(
+        desktop_input._user32, "VkKeyScanExW", lambda character, _: turkish.get(character, -1)
+    )
+    for text, code in (("i", 0xDE), ("İ", 0xDE), ("ı", 0x49), ("alt+i", 0xDE), ("shift+ı", 0x49)):
+        assert parse_keys(text)[-1].code == code, text
+    for text in ("ctrl+i", "ctrl+ı", "win+i", "ctrl+shift+İ"):
+        assert parse_keys(text)[-1].code == 0x49, text
+    monkeypatch.setattr(desktop_input._user32, "VkKeyScanExW", lambda character, _: -1)
+    assert [parse_keys(text)[-1].code for text in ("i", "ı", "alt+ı")] == [0x49] * 3
 
 
 def test_press_releases_in_reverse() -> None:
@@ -328,6 +346,19 @@ def test_waits_for_the_users_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     desk = Desk(halt_at=1)  # beklerken de durdurulabilir
     with pytest.raises(Halted, match="Durduruldu"):
         desk.hands().press("a")
+
+
+def test_key_pressed_during_the_check_is_noticed(monkeypatch: pytest.MonkeyPatch) -> None:
+    held = ""
+
+    def check() -> None:
+        nonlocal held
+        held = "" if held else "Ctrl tuşunu"  # ilk denetim sürerken basılır, ikincisinde bırakılır
+
+    sent: list[str] = []
+    monkeypatch.setattr(desktop_input, "held_by_user", lambda: held)
+    Hands(check, lambda events: sent.append(held)).press("a")
+    assert sent == [""]
 
 
 def test_nudge_does_not_move_the_cursor() -> None:

@@ -16,6 +16,7 @@ from neurox.desktop.types import Halted
 
 STEAM = r"C:\Program Files (x86)\Steam\steam.exe"
 LIBRARY = r"D:\SteamLibrary\steamapps\common"
+ROBLOX = r"C:\Users\a\AppData\Local\Roblox\Versions\version-0123456789abcdef"
 
 # --- oyun denetimi --------------------------------------------------------------------------
 
@@ -60,6 +61,17 @@ def reason(monkeypatch: pytest.MonkeyPatch) -> Callable[..., str]:
         (r"C:\Program Files\Epic Games\Fortnite\Fortnite.exe", "oyun açık (fortnite.exe)"),
         (r"C:\Riot Games\League of Legends\LeagueClient.exe", "oyun açık (leagueclient.exe)"),
         (r"C:\XboxGames\Forza Horizon 5\Content\Forza.exe", "oyun açık (forza.exe)"),
+        ("GameMon64.des", "nProtect GameGuard açık (gamemon64.des)"),
+        ("SGuard64.exe", "AntiCheat Expert açık (sguard64.exe)"),
+        (r"D:\Overwatch\_retail_\Overwatch.exe", "oyun açık (overwatch.exe)"),
+        (r"C:\Program Files (x86)\Call of Duty\_retail_\cod.exe", "oyun açık (cod.exe)"),
+        (r"D:\World of Warcraft\_classic_era_\WowClassic.exe", "oyun açık (wowclassic.exe)"),
+        (ROBLOX + r"\RobloxPlayerBeta.exe", "Roblox açık (robloxplayerbeta.exe)"),
+        (
+            r"C:\Program Files\HoYoPlay\games\Genshin Impact game\GenshinImpact.exe",
+            "oyun açık (genshinimpact.exe)",
+        ),
+        (r"C:\Battlestate Games\EFT\EscapeFromTarkov.exe", "oyun açık (escapefromtarkov.exe)"),
     ],
 )
 def test_open_game_closes_the_control(reason: Callable[..., str], path: str, expected: str) -> None:
@@ -78,6 +90,12 @@ def test_open_game_closes_the_control(reason: Callable[..., str], path: str, exp
         r"C:\Program Files\Epic Games\UE_5.4\Engine\Binaries\Win64\UnrealEditor.exe",
         r"C:\Riot Games\Riot Client\RiotClientServices.exe",
         r"C:\Users\a\Desktop\cs2.exe",
+        r"C:\Program Files (x86)\Battle.net\Battle.net.exe",
+        r"D:\World of Warcraft\World of Warcraft Launcher.exe",
+        ROBLOX + r"\RobloxStudioBeta.exe",
+        ROBLOX + r"\RobloxCrashHandler.exe",
+        r"C:\Program Files\HoYoPlay\launcher\HYP.exe",
+        r"C:\Battlestate Games\BsgLauncher\BsgLauncher.exe",
     ],
 )
 def test_launchers_and_other_programs_do_not(reason: Callable[..., str], path: str) -> None:

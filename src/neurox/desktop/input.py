@@ -208,6 +208,10 @@ def parse_keys(text: str) -> tuple[Key, ...]:
     else:
         parts = written.split("+")
     combo = [key for part in parts for key in _find_key(part.strip())]
+    last = parts[-1].strip()
+    if last in ("i", "İ", "I", "ı") and not {"ctrl", "win"} & {key.name for key in combo}:
+        # Kısayolda ikisi de I tuşudur; harf olarak Türkçe klavyede ayrı tuşlardır.
+        combo[-1:] = _layout_key("ı" if last == "ı" else "i") or combo[-1:]
     if any(key.name not in _MODIFIERS for key in combo[:-1]):
         raise ValueError(
             f"Geçersiz birleşim: '{text}'. Son tuştan önce yalnızca ctrl, alt, shift ve win yazılabilir. "
@@ -246,6 +250,18 @@ def _layout_key(character: str) -> tuple[Key, ...]:
         return ()
     held = [_KEYS[name] for bit, name in ((2, "ctrl"), (4, "alt"), (1, "shift")) if found >> 8 & bit]
     return (*held, Key(character, found & 0xFF))
+
+
+def check_text(text: str) -> str:
+    """``type_text``in yazacağı metin: satır sonları tek biçimde. Yazılamayacak metinde ``ValueError``."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if not text:
+        raise ValueError("Yazılacak metin boş.")
+    if len(text) > MAX_TYPE_CHARS:
+        raise ValueError(f"Metin çok uzun: {len(text)} karakter, en çok {MAX_TYPE_CHARS} olabilir.")
+    if any(unicodedata.category(c) in ("Cc", "Cs") and c not in "\n\t" for c in text):
+        raise ValueError("Metinde yazılamayan bir denetim karakteri var.")
+    return text
 
 
 def _tap(*keys: Key) -> list[Input]:
@@ -296,11 +312,12 @@ class Hands:
         # Windows art arda iki ayrı tıklamayı çift tıklama saymasın.
         apart = _user32.GetDoubleClickTime() / 1000 + CLICK_PAUSE
         time.sleep(max(0.0, self._clicked_at + apart - time.perf_counter()))
-        self._move(point)
+        place = self._move(point)
         for number in range(count):
             if number:
                 time.sleep(CLICK_PAUSE)
-            self._act([MouseInput(down), MouseInput(up)])
+            # Yeri de taşır: kullanıcı fareyi tam o anda oynatsa bile başka bir yere basılmaz.
+            self._act([place, MouseInput(down), MouseInput(up)])
             self._clicked_at = time.perf_counter()
 
     @physical_pixels()
@@ -314,13 +331,7 @@ class Hands:
 
     def type_text(self, text: str) -> None:
         """Metni odaktaki alana yazar; klavye düzeninden etkilenmez. Satır sonu Enter, sekme Tab olur."""
-        text = text.replace("\r\n", "\n").replace("\r", "\n")
-        if not text:
-            raise ValueError("Yazılacak metin boş.")
-        if len(text) > MAX_TYPE_CHARS:
-            raise ValueError(f"Metin çok uzun: {len(text)} karakter, en çok {MAX_TYPE_CHARS} olabilir.")
-        if any(unicodedata.category(c) in ("Cc", "Cs") and c not in "\n\t" for c in text):
-            raise ValueError("Metinde yazılamayan bir denetim karakteri var.")
+        text = check_text(text)
         special = {"\n": _tap(_KEYS["enter"]), "\t": _tap(_KEYS["tab"])}
         for piece in re.findall(rf"[\n\t]|[^\n\t]{{1,{CHUNK_CHARS}}}", text):
             self._act(special.get(piece) or _characters(piece))
@@ -337,16 +348,16 @@ class Hands:
         """
         self._act([MouseInput(0)])
 
-    def _move(self, point: tuple[int, int]) -> None:
-        x, y = absolute(point, _virtual_screen())
-        self._act([MouseInput(_MOVE | _ABSOLUTE | _VIRTUALDESK, x, y)])
+    def _move(self, point: tuple[int, int]) -> MouseInput:
+        place = MouseInput(_MOVE | _ABSOLUTE | _VIRTUALDESK, *absolute(point, _virtual_screen()))
+        self._act([place])
         self._moved(point)
         time.sleep(SETTLE_SECONDS)
+        return place
 
     def _act(self, events: list[Input]) -> None:
         """Basma ve bırakma tek seferde gider: arada ne kullanıcının tuşu ne de bir kesinti girebilir."""
-        self._wait_until_released()
-        self._check()
+        self._check_until_released()
         try:
             self._send(events)
         except BaseException:
@@ -356,10 +367,12 @@ class Hands:
                     self._send(releases)
             raise
 
-    def _wait_until_released(self) -> None:
+    def _check_until_released(self) -> None:
+        """Tuşlara denetimden sonra bakılır: o sürerken basılan bir Ctrl gönderilenin anlamını değiştirir."""
         until = time.monotonic() + RELEASE_SECONDS
+        self._check()
         while held := held_by_user():
-            self._check()  # basılı tutulan, acil durdurma kısayolu olabilir
             if time.monotonic() >= until:
                 raise Halted(f"Kullanıcı {held} basılı tutuyor, bu yüzden girdi gönderilmedi.")
             time.sleep(0.02)
+            self._check()  # basılı tutulan, acil durdurma kısayolu olabilir

@@ -259,9 +259,10 @@ class LlamaServer:
                 return True
             if self._mmproj_path is None or not self._mmproj_path.exists():
                 return False
+            if time.monotonic() >= self._vision_retry_at:
+                self._register_crash()  # görüntüyü bırakıp yeni denemeyi erteleyebilir
             if time.monotonic() < self._vision_retry_at:
                 return False
-            self._register_crash()
             self._notify("Görüntü dosyası yükleniyor…")
             await self._kill_in_thread()
             self._vision = True
@@ -289,6 +290,11 @@ class LlamaServer:
         self._process = None
         now = time.monotonic()
         self._crashes.append(now)
+        if self._vision and len(self._crashes) > 1 and now - self._crashes[-2] < _CRASH_WINDOW:
+            # Çökerten bir görüntüyse, konuşmada durdukça motoru her açılışta yeniden çökertir.
+            self._vision = False
+            self._vision_retry_at = now + _VISION_PAUSE
+            self._notify("Yerel motor yine çöktü, görüntüsüz açılıyor; model şimdilik görüntü göremiyor.")
         if len(self._crashes) == _MAX_CRASHES and now - self._crashes[0] < _CRASH_WINDOW:
             self._crashes.clear()  # kullanıcı yeniden denerse baştan şansı olsun
             raise EngineError(

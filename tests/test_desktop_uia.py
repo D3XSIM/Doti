@@ -6,6 +6,8 @@ import threading
 import time
 from _ctypes import COMError
 from collections.abc import Callable
+from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from hidden_desktop import run_hidden
@@ -111,6 +113,84 @@ def test_visible_elements_come_first_when_over_the_limit():
     assert [element.name for element in reading.elements] == ["bir", "üç", "dört"]
     assert not reading.complete
     assert uia.tidy(nodes, 4).complete
+
+
+def test_a_click_goes_to_the_innermost_thing_that_can_be_pressed():
+    nodes = _tree(
+        *((_TEXT, 1, "Kaydet"), (_BUTTON, 2, "Kaydet"), (_ITEM, 3, "Satır"), (_WINDOW, -1, "Program"))
+    )
+    here = Box(0, 0, 100, 100)
+    nodes = [replace(node, element=replace(node.element, box=here)) for node in nodes]
+    text, button, row, window = nodes
+    assert uia.pressed_at(nodes, (5, 5)) == 1
+    elsewhere = replace(button, element=replace(button.element, box=Box(200, 0, 300, 20)))
+    assert uia.pressed_at([text, elsewhere, row, window], (5, 5)) == 2  # sekmenin içeriği sekmeye basmaz
+    assert uia.pressed_at([text, window], (5, 5)) == 0
+    assert uia.pressed_at([replace(text, element=replace(text.element, name="")), window], (5, 5)) is None
+    assert uia.pressed_at([window], (5, 5)) is None
+    assert uia.pressed_at([], (5, 5)) is None
+
+
+def test_columns_of_a_file_row_are_neither_listed_nor_pressed():
+    """Ad sütununa yazmak dosyanın adını değiştirir; çift tıklama da satırın kendisine yapılmalı."""
+    nodes = _tree(
+        *(
+            (_WINDOW, -1, "Aç"),
+            (_ITEM, 0, "kur.bat"),
+            (_EDIT, 1, "Ad"),
+            (_EDIT, 1, "Not"),
+            (_EDIT, 1, "Tarih"),
+        )
+    )
+    values = ["", "", "kur.bat", "elle yazılan", "bugün"]
+    nodes = [
+        replace(
+            node,
+            element=replace(node.element, value=value, box=Box(0, 0, 50, 10)),
+            actionable=index in (1, 2, 3),
+        )
+        for index, (node, value) in enumerate(zip(nodes, values, strict=True))
+    ]
+    window, row, name, note, date = nodes
+    assert [e.name for e in uia.tidy(nodes, 9).elements] == ["kur.bat", "Not"]
+    assert [uia.pressed_at([cell, row, window], (5, 5)) for cell in (name, note, date)] == [1, 0, 1]
+    renaming = replace(name, element=replace(name.element, focused=True))
+    assert uia.pressed_at([renaming, row, window], (5, 5)) == 0
+
+
+def test_slow_documents_do_not_hide_the_rest_of_the_window(monkeypatch):
+    early = uia.Reading([], False)
+
+    def read(client, window, limit, deadline, stepwise, found):
+        found.append(early)
+        time.sleep(1)
+
+    automation = uia.Automation()
+    automation._connected = object()
+    monkeypatch.setattr(automation, "_read", read)
+    monkeypatch.setattr(uia, "READ_SECONDS", 0.4)
+    monkeypatch.setattr(uia, "_has_open_list", lambda window: False)
+    assert automation.read(1) is early
+
+
+def test_parts_of_a_combo_box_belong_to_it_but_its_choices_do_not():
+    combo, window = _tree((_COMBO, 1, "Renk"), (_WINDOW, -1, "Program"))
+    for kind, wanted in ((_EDIT, 1), (_BUTTON, 1), (_ITEM, 0)):
+        part = _tree((kind, 1, "Mavi"))[0]
+        assert uia.pressed_at([part, combo, window], (5, 5)) == wanted, kind
+
+
+@pytest.mark.parametrize(("front", "moved"), [(1, True), (5, True), (9, False), (None, False)])
+def test_focus_of_a_store_app_compares_the_outer_windows(monkeypatch, front, moved):
+    roots = {5: 1, 1: 1, 9: 9}  # 1: çerçeve, 5: onun içindeki asıl pencere
+    fake = SimpleNamespace(GetAncestor=lambda window, _: roots.get(window), GetForegroundWindow=lambda: front)
+    monkeypatch.setattr(uia, "_user32", fake)
+    automation, asked = uia.Automation(), []
+    live = SimpleNamespace(SetFocus=lambda: asked.append(True), CurrentHasKeyboardFocus=True)
+    element = Element(key=(5, 0, "", 0), role=Role.EDIT, name="Ara", box=Box(0, 0, 1, 1))
+    monkeypatch.setattr(automation, "_with", lambda key, work: work(None, live, element))
+    assert automation.focus(element.key) is moved
+    assert asked == [True] * moved
 
 
 def test_importing_the_module_does_not_load_comtypes():
@@ -354,3 +434,250 @@ kind, detail = ctypes.c_int(), ctypes.c_int()
 same(ole32.CoGetApartmentType(ctypes.byref(kind), ctypes.byref(detail)), 0)
 assert kind.value in (0, 3), kind.value  # çağıranın COM kipi değişmedi
 """)
+
+
+# Taşan satırlar, örtülen öğeler: denetimler bilerek birbirinin üstüne düşer.
+_WINFORMS = r"""
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$form = New-Object Windows.Forms.Form; $form.Text = 'Örten form'; $form.ClientSize = '640,480'
+$form.AutoScaleMode = 'None'
+function Put($type, $text, $x, $y, $width, $height, $parent = $form) {
+    $control = New-Object "Windows.Forms.$type"
+    $control.Text = $text; $control.Location = "$x,$y"; $control.Size = "$width,$height"
+    $parent.Controls.Add($control); $control
+}
+$log = Put Label 'olay yok' 10 450 600 20
+$list = New-Object Windows.Forms.ListBox; $list.IntegralHeight = $false
+$list.Location = '10,40'; $list.Size = '200,60'; $form.Controls.Add($list)
+[void]$list.Items.AddRange((1..30 | ForEach-Object { "Satır $_" }))
+$list.Add_SelectedIndexChanged({ $log.Text = "SEÇİLDİ: $($list.SelectedItem)" })
+$twins = New-Object Windows.Forms.ListBox; $twins.Location = '10,370'; $twins.Size = '200,60'
+[void]$twins.Items.AddRange(@('Adaş', 'Adaş', 'Adaş')); $form.Controls.Add($twins)
+foreach ($name in 'Sil A', 'Sil B') {
+    $button = Put Button $name 10 (100 + 24 * ($name -eq 'Sil B')) 200 24
+    $button.Add_Click({ $log.Text = "BASILDI: $($this.Text)" })
+}
+$panel = Put Panel '' 300 40 250 100; $panel.AutoScroll = $true
+1..10 | ForEach-Object { [void](Put Button "Kayıt $_" 5 (($_ - 1) * 30) 200 26 $panel) }
+[void](Put Button 'Hepsini sil' 300 142 250 60)
+[void](Put CheckBox 'Otomatik' 10 200 200 24)
+$combo = Put ComboBox '' 10 260 200 24; $combo.AccessibleName = 'Şehir'
+[void]$combo.Items.AddRange(@('Ankara', 'İzmir')); $combo.SelectedIndex = 0
+$tabs = Put TabControl '' 10 300 250 60
+foreach ($name in 'Genel', 'Gelişmiş') { $tabs.TabPages.Add($name) }
+$slider = Put TrackBar '' 300 300 250 40; $slider.Maximum = 100; $slider.Value = 70
+$slider.AccessibleName = 'Ses'
+$menu = New-Object Windows.Forms.MenuStrip; $file = $menu.Items.Add('Dosya')
+foreach ($name in 'Aç', 'Çıkış') {
+    $file.DropDownItems.Add($name).Add_Click({ $log.Text = "MENÜ: $($this.Text)" })
+}
+$form.Controls.Add($menu)
+[void]$form.ShowDialog()
+"""
+_WPF = r"""
+Add-Type -AssemblyName PresentationFramework
+$window = [Windows.Markup.XamlReader]::Parse(@'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        Title="Örten form" Width="500" Height="460">
+  <Canvas>
+    <Button Canvas.Left="10" Canvas.Top="10" Width="150" Height="30" Content="Sade"/>
+    <Button Canvas.Left="10" Canvas.Top="50" Width="150" Height="30" Content="Resimli"/>
+    <Image Canvas.Left="60" Canvas.Top="50" Width="50" Height="30" Stretch="Fill">
+      <Image.Source><DrawingImage><DrawingImage.Drawing>
+        <GeometryDrawing Brush="Red"><GeometryDrawing.Geometry>
+          <RectangleGeometry Rect="0,0,50,30"/>
+        </GeometryDrawing.Geometry></GeometryDrawing>
+      </DrawingImage.Drawing></DrawingImage></Image.Source>
+    </Image>
+    <Button Canvas.Left="10" Canvas.Top="90" Width="150" Height="30" Content="Örtülü"/>
+    <Button Canvas.Left="60" Canvas.Top="90" Width="50" Height="30" Content="Üstteki"/>
+    <ScrollViewer Canvas.Left="200" Canvas.Top="10" Width="200" Height="80">
+      <StackPanel>
+        <Button Height="50" Content="Üst satır"/>
+        <Button Height="20" Content="Orta satır"/>
+        <Button Height="60" Content="Alt satır"/>
+      </StackPanel>
+    </ScrollViewer>
+    <RichTextBox Canvas.Left="10" Canvas.Top="140" Width="400" Height="60" AutomationProperties.Name="Belge">
+      <FlowDocument><Paragraph>Çığ düştü</Paragraph><Paragraph>ikinci</Paragraph></FlowDocument>
+    </RichTextBox>
+    <Slider Canvas.Left="10" Canvas.Top="220" Width="200" Maximum="100" Value="70"
+            AutomationProperties.Name="Ses"/>
+    <TextBox Name="plate" Canvas.Left="10" Canvas.Top="260" Width="200" AutomationProperties.Name="Plaka"/>
+    <TreeView Canvas.Left="230" Canvas.Top="215" Width="200" Height="90">
+      <TreeViewItem Header="Müşteriler" IsExpanded="True">
+        <TreeViewItem Header="Ali"/><TreeViewItem Header="Veli"/><TreeViewItem Header="Ayşe"/>
+      </TreeViewItem>
+    </TreeView>
+    <Button Canvas.Left="10" Canvas.Top="300" Width="150" Height="30" AutomationProperties.Name="Kapat"/>
+    <TextBlock Canvas.Left="40" Canvas.Top="307" Text="Pencereyi kapat" IsHitTestVisible="False"/>
+    <ComboBox Canvas.Left="230" Canvas.Top="320" Width="150" AutomationProperties.Name="Renk">
+      <ComboBoxItem>Mavi</ComboBoxItem><ComboBoxItem>Yeşil</ComboBoxItem>
+    </ComboBox>
+  </Canvas>
+</Window>
+'@)
+$window.FindName('plate').Add_TextChanged({ $this.Text = $this.Text.ToUpper() })
+[void]$window.ShowDialog()
+"""
+
+
+def _overlapping(form: str, code: str) -> str:
+    opener = f"""
+import ctypes, subprocess, time
+from pathlib import Path
+script = Path(__file__).with_name("form.ps1")
+script.write_text({form!r}, encoding="utf-8-sig")
+command = ["powershell.exe", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", str(script)]
+subprocess.Popen(command, creationflags=0x08000000)
+_find = ctypes.WinDLL("user32").FindWindowW
+_find.restype = ctypes.c_void_p
+until = time.monotonic() + 30
+while not (form := _find(None, "Örten form")) and time.monotonic() < until:
+    time.sleep(0.05)
+assert form, "deneme penceresi açılmadı"
+time.sleep(0.5)
+"""
+    timing = """
+took = {"at": [], "is_at": []}
+
+def timed(name, *arguments):
+    start = time.perf_counter()
+    result = getattr(ui, name)(*arguments)
+    took[name].append((time.perf_counter() - start) * 1000)
+    return result
+
+def at(point):
+    return timed("at", point)
+
+def is_at(element, point=None):
+    return timed("is_at", element.key, point or element.box.center)
+"""
+    ending = """
+for name, times in took.items():
+    middle = sorted(times)[len(times) // 2]
+    print(f"{name}: ortanca {middle:.1f} ms, en uzun {max(times):.1f} ms, {len(times)} çağrı")
+"""
+    output = run_hidden(opener + _HEAD + timing + code + ending)
+    print(output)
+    return output
+
+
+def test_partly_visible_row_is_pressed_only_inside_its_list():
+    _overlapping(
+        _WINFORMS,
+        """
+status, row = find("olay yok"), find("Satır 5")
+same((row.visible, at(row.box.center).name), (True, "Sil A"))  # satırın ortası listenin dışında
+same(is_at(row), False)
+same(ui.press(row.key), True)
+eventually(lambda: ui.current(status.key).name, "SEÇİLDİ: Satır 5")
+
+from neurox.desktop import uia
+handle = uia._user32.FindWindowExW(form, None, None, "Sil B")
+row = find("Satır 2")
+same(uia._click_message(handle, row.box), False)  # görünen bölümü yok, orada başka bir denetim var
+time.sleep(0.2)
+same(ui.current(status.key).name, "SEÇİLDİ: Satır 5")
+
+same(ui.press(find("Dosya").key), True)
+eventually(lambda: "Aç" in names(form), True)
+item = find("Aç")
+same((at(item.box.center).key, is_at(item)), (item.key, True))
+same(is_at(find("Satır 1"), item.box.center), False)
+same(ui.press(item.key), True)
+eventually(lambda: ui.current(status.key).name, "MENÜ: Aç")
+""",
+    )
+
+
+def test_what_a_click_at_a_point_would_press():
+    _overlapping(
+        _WINFORMS,
+        """
+fresh = Automation()
+place = find("Kayıt 1").box.center
+first = fresh.at(place)
+same((first.name, first.role), ("Kayıt 1", Role.BUTTON))
+same((fresh.current(first.key).name, find("Kayıt 1").key), ("Kayıt 1", first.key))  # okumadan da aynı anahtar
+
+for name in ("Satır 1", "Satır 2", "Kayıt 1", "Hepsini sil", "Otomatik", "Şehir", "Genel", "Gelişmiş", "Ses",
+             "Dosya", "olay yok"):
+    element = find(name)
+    same((name, at(element.box.center).key, is_at(element)), (name, element.key, True))
+twins = [element for element in ui.read(form).elements if element.name == "Adaş"]
+same([at(twin.box.center).key for twin in twins], [twin.key for twin in twins])
+same([is_at(twins[0], twin.box.center) for twin in twins], [True, False, False])
+
+hidden, risky = find("Kayıt 5"), find("Hepsini sil")
+same((at(hidden.box.center).key, is_at(hidden)), (risky.key, False))
+same((is_at(find("Kayıt 8")), is_at(find("Genel"), find("Gelişmiş").box.center)), (False, False))
+corner = find("Hepsini sil").box
+same(at((corner.right + 20, corner.top)), None)  # formun boş yeri
+same((ui.is_at((form, 50000, (1, 2), 0), place), ui.at((-9999, -9999))), (None, None))
+same((ui.press(find("Ses").key), ui.set_value(find("Ses").key, "30")), (False, True))
+same(ui.current(find("Ses").key).value, "30")
+""",
+    )
+
+
+def test_things_drawn_over_an_element_without_windows_of_their_own():
+    _overlapping(
+        _WPF,
+        """
+found = {element.name: element for element in ui.read(form).elements}
+for name in ("Sade", "Orta satır", "Ses", "Belge"):
+    element = found[name]
+    same((name, at(element.box.center).key, is_at(element)), (name, element.key, True))
+same(is_at(found["Resimli"]), True)  # üstünde yalnızca adsız bir resim var
+same((at(found["Örtülü"].box.center).name, is_at(found["Örtülü"])), ("Üstteki", False))
+low = found["Alt satır"]
+same((low.visible, is_at(low)), (True, False))  # ortası görünen bölümün altında
+same(is_at(found["Üst satır"], low.box.center), False)
+
+document = found["Belge"]
+same((document.role, document.value.rstrip()), (Role.DOCUMENT, "Çığ düştü\\nikinci"))
+same(ui.current(document.key).value, document.value)
+
+same((ui.press(found["Ses"].key), ui.set_value(found["Ses"].key, "%30")), (False, False))
+same((ui.set_value(found["Ses"].key, "30%"), ui.current(found["Ses"].key).value), (True, "30"))
+same((ui.set_value(found["Plaka"].key, "ab"), ui.value(found["Plaka"].key)), (False, "AB"))  # biçimi değişti
+
+branch, close = found["Müşteriler"], found["Kapat"]
+same(at(branch.box.center).name, "Veli")  # açık dalın ortasında alt dalı var
+same(at((branch.box.center[0], branch.box.top + 9)).key, branch.key)
+same((is_at(close), at(close.box.center).name), (None, "Pencereyi kapat"))  # tıklamayı geçiren yazı
+
+same(ui.press(found["Renk"].key), True)
+eventually(lambda: any(e.name == "Yeşil" and e.visible for e in ui.read(form).elements), True)
+row = next(e for e in ui.read(form).elements if e.name == "Yeşil")
+time.sleep(0.4)
+same(is_at(row), True)  # ayrı pencerede açılan satır, noktadan başka bir kimlikle bulunur
+""",
+    )
+
+
+def test_only_the_first_documents_of_a_reading_are_asked_for_their_text(monkeypatch):
+    asked = []
+    monkeypatch.setattr(uia, "_with_text", lambda client, live, element: asked.append(live) or element)
+    monkeypatch.setattr(uia, "_window_box", lambda window: Box(0, 0, 9, 9))
+    monkeypatch.setattr(uia, "_children", lambda client, live, stepwise: live.inside)
+    document = Element(key=(1, 50030, "", 0), role=Role.DOCUMENT, name="Belge", box=Box(0, 0, 9, 9))
+
+    def live(kind: int, *inside: object) -> SimpleNamespace:
+        return SimpleNamespace(CachedControlType=kind, CachedNativeWindowHandle=0, inside=list(inside))
+
+    root = live(_WINDOW, *(live(50030) for _ in range(uia.MAX_DOCUMENTS + 2)))
+    client = SimpleNamespace(
+        root=SimpleNamespace(ElementFromHandleBuildCache=lambda window, request: root), whole=None
+    )
+    automation = uia.Automation()
+
+    def node(client, live, window, area, seen, parent):
+        role = Role.DOCUMENT if live.CachedControlType == 50030 else Role.OTHER
+        return uia.Node(replace(document, role=role), live.CachedControlType, parent)
+
+    monkeypatch.setattr(automation, "_node", node)
+    automation._read(client, 1, 100, time.monotonic() + 5, False, early := [])
+    assert not early[0].complete  # metinler yetişmezse bu verilir
+    assert len(asked) == uia.MAX_DOCUMENTS

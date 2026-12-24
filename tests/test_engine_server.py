@@ -260,6 +260,59 @@ async def test_crash_before_vision_load_still_counts(make_blind) -> None:
     await server.stop()
 
 
+async def crash(server: LlamaServer) -> None:
+    await server.ensure_running()
+    server._process._process.kill()
+    server._process._process.wait()
+
+
+async def test_repeated_crash_with_vision_drops_it(make_blind) -> None:
+    notices: list[str] = []
+    server = make_blind(on_notice=notices.append)
+    await server.ensure_running()
+    assert await server.enable_vision()
+    await crash(server)
+    await server.ensure_running()  # tek çökme görüntüden sayılmaz
+    assert server.vision and len(notices) == 1
+
+    await crash(server)
+    await server.ensure_running()
+    process = server._process
+    assert server.is_running and not server.vision
+    assert len(notices) == 2 and "yine çöktü, görüntüsüz" in notices[1]
+    assert not await server.enable_vision()
+    assert server._process is process and len(notices) == 2
+    server._vision_retry_at = 0.0  # ara dolunca yeniden denenir
+    assert await server.enable_vision()
+    await server.stop()
+
+
+async def test_old_crash_does_not_drop_vision(make_blind) -> None:
+    server = make_blind()
+    await server.ensure_running()
+    assert await server.enable_vision()
+    await crash(server)
+    await server.ensure_running()
+    server._crashes[0] -= 601
+    await crash(server)
+    await server.ensure_running()
+    assert server.vision
+    await server.stop()
+
+
+async def test_vision_request_after_repeated_crash_does_not_load_it_again(make_blind) -> None:
+    server = make_blind()
+    await server.ensure_running()
+    assert await server.enable_vision()
+    await crash(server)
+    await crash(server)
+    assert not await server.enable_vision()
+    assert not server.vision
+    await server.ensure_running()
+    assert server.is_running and not server.vision
+    await server.stop()
+
+
 def test_real_command_has_expected_flags(tmp_path: Path) -> None:
     server = LlamaServer(tmp_path / "x.exe", tmp_path / "m", model_id="m", mmproj_path=tmp_path / "p")
     command = server._build_command()

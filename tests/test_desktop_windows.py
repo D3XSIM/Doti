@@ -101,6 +101,30 @@ until = time.monotonic() + 10
 while not (box := windows.dialog_of(form)) and time.monotonic() < until:
     time.sleep(0.05)
 result["message box"] = [box.title, box.class_name, titles(windows.popups(form))]
+
+below = create("alttaki", box=(100, 100, 400, 300))
+area = windows.window(below).box
+create("kendi kutusu", below, box=(150, 150, 200, 200))
+create("ipucu", below, "tooltips_class32", POPUP | VISIBLE, box=(150, 150, 50, 50))
+create("", None, "ComboLBox", POPUP | VISIBLE, box=(200, 200, 100, 100))
+result["not covered"] = windows.covering(below, area)
+create("örten", style=POPUP | VISIBLE, box=(120, 120, 50, 50))
+create("arkası tıklanan örten", style=POPUP | VISIBLE, ex=CLICK_THROUGH, box=(120, 120, 50, 50))
+create("görünmez örten", style=POPUP, box=(120, 120, 50, 50))
+create("uzaktaki", style=POPUP | VISIBLE, box=(900, 600, 50, 50))
+cover = lambda area: [windows.window(each).title for each in windows.covering(below, area)]
+result["covered"] = [cover(area), cover(windows.Box(300, 300, 350, 350))]
+
+result["hung"] = [windows.is_hung(form), windows.is_hung(main), windows.is_hung(999_999)]
+import psutil
+program = psutil.Process(_form.pid)
+program.suspend()
+try:
+    began = time.monotonic()
+    result["frozen"] = [windows.is_hung(form), windows.activate(form)]
+    result["frozen for"] = time.monotonic() - began
+finally:
+    program.resume()
 print(json.dumps(result))
 """
 
@@ -142,6 +166,17 @@ def test_finds_the_dialog_that_locks_the_window(seen: dict) -> None:
     assert seen["message box"] == ["Onay", "#32770", ["Onay"]]
 
 
+def test_finds_what_stands_over_a_window(seen: dict) -> None:
+    assert seen["not covered"] == []  # kendi kutusu, ipucu ve açılır listesi örtmez
+    assert seen["covered"] == [["örten"], []]
+
+
+def test_frozen_program_is_noticed_quickly(seen: dict) -> None:
+    assert seen["hung"] == [False, False, False]
+    assert seen["frozen"] == [True, False]
+    assert seen["frozen for"] < 1
+
+
 def test_own_windows_are_those_of_the_process_and_its_hosts(
     seen: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -180,7 +215,7 @@ def test_thread_dpi_is_restored() -> None:
 class FakeUser32:
     """Öne getirme iznini verip vermediği seçilebilen Windows. 1: hedef, 9: o anda öndeki pencere."""
 
-    def __init__(self, allow: str = "always", minimized: bool = False, hung: bool = False) -> None:
+    def __init__(self, allow: str = "always", minimized: bool = False, hung: int = 0) -> None:
         self.allow, self.minimized, self.hung = allow, minimized, hung
         self.front, self.attached = 9, False
         self.calls: list[str] = []
@@ -192,7 +227,10 @@ class FakeUser32:
         return self.minimized
 
     def IsHungAppWindow(self, handle: int) -> bool:
-        return self.hung
+        return handle == self.hung
+
+    def SendMessageTimeoutW(self, handle: int, *_: object) -> bool:
+        return handle != self.hung
 
     def GetForegroundWindow(self) -> int:
         return self.front
@@ -209,7 +247,8 @@ class FakeUser32:
         if self.allow == "always" or (self.allow == "attached" and self.attached):
             self.front = handle
 
-    def BringWindowToTop(self, handle: int) -> None:
+    def SetWindowPos(self, handle: int, after: object, *place: int) -> None:
+        assert place == (0, 0, 0, 0, 0x4003)  # yeri ve boyu değişmez, yanıtı beklenmez
         self.calls.append("top")
 
     def AttachThreadInput(self, mine: int, thread: int, attach: bool) -> bool:
@@ -253,11 +292,18 @@ def test_activate_shares_the_right_of_the_front_window(pretend) -> None:
 
 
 def test_activate_reports_failure_in_time(pretend) -> None:
-    fake = pretend(allow="never", hung=True)
+    fake = pretend(allow="never", hung=9)
     began = time.monotonic()
     assert not windows.activate(1, timeout=0.2)
     assert 0.2 <= time.monotonic() - began < 1
     assert fake.calls == ["front 1"]  # donmuş pencereye bağlanılmadı
+
+
+def test_frozen_window_is_not_brought_to_the_front(pretend) -> None:
+    for minimized in (False, True):
+        fake = pretend(allow="attached", hung=1, minimized=minimized)
+        assert not windows.activate(1)
+        assert fake.calls == []
 
 
 @pytest.mark.parametrize(

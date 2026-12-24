@@ -30,6 +30,10 @@ _ANTICHEATS = {
     **dict.fromkeys(("easyanticheat.exe", "easyanticheat_eos.exe"), "EasyAntiCheat"),
     **dict.fromkeys(("beservice.exe", "beservice_x64.exe"), "BattlEye"),
     "eaanticheat.gameservice.exe": "EA AntiCheat",
+    **dict.fromkeys(("gamemon.des", "gamemon64.des"), "nProtect GameGuard"),
+    "sguard64.exe": "AntiCheat Expert",
+    # Koruması oyunun içindedir. Klasöründen tanınmaz: Roblox Studio ve yardımcıları da orada durur.
+    "robloxplayerbeta.exe": "Roblox",
 }
 _FACEIT_SERVICE = "FACEITService"
 # Oyun klasörü -> içindeki, adı böyle başlayan ve oyun olmayan klasörler.
@@ -47,7 +51,14 @@ _GAME_FOLDERS = {
     "\\ubisoft game launcher\\games\\": (),
     "\\ea games\\": (),
     "\\origin games\\": (),
+    # Battle.net oyunları bu alt klasördedir; World of Warcraft'ın _classic_, _ptr_ gibi eşleri de vardır.
+    "\\_retail_\\": (),
+    "\\world of warcraft\\_": (),
+    "\\hoyoplay\\games\\": (),
+    "\\battlestate games\\": ("bsglauncher",),
 }
+# Windows'un kendi oyun kaydı (GameConfigStore) kullanılmaz: tarayıcı, düzenleyici gibi programlar da oraya
+# giriyor ve kayıtta onları oyundan ayıran bir şey yok.
 # Yukarıdaki Steam programlarının numaraları; Steam bunları da "çalışan oyun" diye bildirir.
 _STEAM_PROGRAMS = {431960, 365670, 1905180, 280680, 431730, 629520}
 _STEAM_KEY = r"Software\Valve\Steam"

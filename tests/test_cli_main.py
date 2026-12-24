@@ -1,11 +1,17 @@
 import sys
+import threading
 
 import pytest
+from fakes import FakeProvider, FakeTool, calls, says
 
 from neurox.cli import main as cli
-from neurox.cli.backend import server_of
+from neurox.cli.backend import Backend, server_of
 from neurox.core.config import Settings
+from neurox.core.messages import ToolCall
+from neurox.desktop import guard
 from neurox.providers import keys
+from neurox.tools import core_set
+from neurox.tools.base import ActionKind, ToolRegistry, ToolResult
 
 
 @pytest.fixture
@@ -62,3 +68,58 @@ def test_chat_without_a_console_explains_itself(monkeypatch, capsys):
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False, raising=False)
     assert run(monkeypatch) == 1
     assert "PowerShell" in capsys.readouterr().out
+
+
+@pytest.fixture
+def one_shot(monkeypatch, tmp_path):
+    """``neurox -p``: sahte model, sahte araç ve gerçek kısayolu kurmayan acil durdurma."""
+    tool = FakeTool(ActionKind.READ)
+    provider = FakeProvider([calls(ToolCall("sahte_arac", {"yol": "a"})), says("bitti")])
+
+    class FakeStop:
+        free, made = True, []
+
+        def start(self, on_stop):
+            self.on_stop, self.closed = on_stop, False
+            self.made.append(self)
+            return self.free
+
+        def close(self):
+            self.closed = True
+
+    async def open_fake(*_args, **_kw):
+        return provider
+
+    monkeypatch.setattr(Backend, "open", open_fake)
+    monkeypatch.setattr(guard, "EmergencyStop", FakeStop)
+    monkeypatch.setattr(core_set, "default_registry", lambda: ToolRegistry([tool]))
+    monkeypatch.chdir(tmp_path)
+    return tool, FakeStop
+
+
+@pytest.mark.parametrize("free", [True, False])
+def test_single_request_listens_for_the_emergency_stop(monkeypatch, one_shot, free):
+    tool, stop = one_shot
+    stop.free, seen = free, []
+
+    async def look(_args, ctx):
+        seen.append(ctx.can_stop)
+        return ToolResult("oldu")
+
+    tool.run = look
+    assert run(monkeypatch, "-p", "bak") == 0
+    assert seen == [free] and [s.closed for s in stop.made] == [True]
+
+
+def test_emergency_stop_ends_a_single_request(monkeypatch, one_shot, capsys):
+    tool, stop = one_shot
+    tool.behaviour["hang"] = True
+    original = tool.run
+
+    async def stopped(args, ctx):
+        threading.Thread(target=stop.made[0].on_stop).start()
+        return await original(args, ctx)
+
+    tool.run = stopped
+    assert run(monkeypatch, "-p", "bak") == 1
+    assert stop.made[0].closed and "Durduruldu" in capsys.readouterr().out

@@ -2,7 +2,7 @@
 <h1 align="center">NeuroX</h1>
 
 Bilgisayarında çalışan yapay zekâ ajanı. Açık kaynak bir modeli (varsayılan: Qwen3.5 9B) kendi içinde
-çalıştırır ve ona dosya, komut, uygulama ve internet araçları verir. İstersen ChatGPT, Gemini, Claude veya Grok'u
+çalıştırır ve ona dosya, komut, internet ve masaüstü araçları verir. İstersen ChatGPT, Gemini, Claude veya Grok'u
 kendi API anahtarınla kullanabilirsin.
 
 > **v3 geliştiriliyor.** Kullanıma hazır sürüm: [v2.1.0](https://github.com/D3XSIM/NEUROX/releases/tag/v2.1.0).
@@ -48,9 +48,26 @@ sonuç bulamazsa sırayla Tavily ve Wikipedia'ya gider. Bu servisler çok sık a
 - Arama sözcükleri sorulmaz: model okuduğu dosyadaki bir bilgiyi ararsa o bilgi arama servisine gider. İstemediğin
   klasörleri `local_only_dirs` listesine yaz; onlar okunduktan sonra internete giden her iş, her modda sorulur.
 
+## Masaüstü
+
+"Hesap makinesini aç, 47 ile 89'u çarp" ya da "Ayarlar'dan ekran çözünürlüğüme bak" dersen NeuroX açık programları
+kullanır. Penceredeki düğmeleri ve alanları Windows'un erişilebilirlik bilgisinden numarayla listeler, model numaraya
+basar. Orada görünmeyen yazıyı ekrandan tanır, en son çare olarak ekran görüntüsüne bakar.
+
+- **Durdurma:** Ctrl+Alt+Esc her şeyi keser. Fareyi oynatırsan işlem yarıda kalır. Kısayol kurulamazsa fare ve klavye
+  hiç kullanılmaz.
+- **Oyun ve FACEIT:** bir oyun ya da hile koruması açıkken masaüstü araçları kapanır; hiçbir mod bunu aşmaz. Tanınmayan
+  bir oyun oynuyorsan NeuroX'e masaüstü işi verme.
+- **Parola ve ödeme:** bu alanları NeuroX doldurmaz, sana bırakır. Komut pencerelerine, yönetici olarak çalışan
+  programlara ve kendi penceresine dokunmaz.
+- **İzin:** tıklama ve yazma, program başına sorulur. Para harcatabilecek düğmeler ve geri dönüşümsüz silme her modda,
+  dosya silme ve program çalıştırma gibi işler izin verdiğin programda da yeniden sorulur.
+- **Gizlilik:** bulut modeli kullanıyorsan okunan pencerenin içeriği o şirkete gider. `local_only_dirs` listen doluysa
+  her okumadan önce sorulur.
+
 ## İzinler
 
-| Mod | Okuma, internette arama | Dosya yazma, uygulama açma | Komut, silme |
+| Mod | Okuma, internette arama | Dosya yazma, uygulama açma | Komut, silme, tıklama |
 |---|---|---|---|
 | Plan | serbest | kapalı | kapalı |
 | Normal | serbest | sorar | sorar |
@@ -58,12 +75,11 @@ sonuç bulamazsa sırayla Tavily ve Wikipedia'ya gider. Bu servisler çok sık a
 | İzinleri atla | serbest | serbest | serbest |
 
 Mod Shift+Tab ya da `/mod` ile değişir. "İzinleri atla" yalnızca `/mod atla` ile ve onayınla açılır. O modda da dört
-durumda sana sorulur: çok şey silebilecek komut, okunan bir metinden kaynaklanabilecek ve isteğinde görünmeyen
-işte modelin ısrar etmesi, bunun için denetlenemeyecek kadar uzun komut, "yalnızca yerel" bir klasör okunduktan
-sonra internete giden iş. Parola
-içerebilecek dosyalar öbür modlarda okunurken de sorulur. Disk biçimlendirme ve kullanıcı klasörünü silme gibi
-işlemler her modda engellidir. Bu denetim bir emniyet kemeridir, korumalı alan değildir: çalışan bir komut,
-senin hesabının yapabildiği her şeyi yapabilir.
+durumda sana sorulur: çok şey silebilecek komut ile silen ya da para harcatabilecek düğme, okunan bir metinden kaynaklanabilecek
+ve isteğinde görünmeyen işte modelin ısrar etmesi, bunun için denetlenemeyecek kadar uzun komut, "yalnızca yerel" bir
+klasör okunduktan sonra internete giden iş. Parola içerebilecek dosyalar öbür modlarda okunurken de sorulur. Disk
+biçimlendirme ve kullanıcı klasörünü silme gibi işlemler her modda engellidir. Bu denetim bir emniyet kemeridir,
+korumalı alan değildir: çalışan bir komut, senin hesabının yapabildiği her şeyi yapabilir.
 
 Kalıcı kurallar `%LOCALAPPDATA%\NeuroX\v3\ayarlar.json` dosyasındadır:
 
@@ -78,7 +94,8 @@ Kalıcı kurallar `%LOCALAPPDATA%\NeuroX\v3\ayarlar.json` dosyasındadır:
 }
 ```
 
-- Kural türleri: `Oku`, `Yaz`, `Sil`, `Komut`, `Uygulama`, `Ara`. `deny` her modda üstündür.
+- Kural türleri: `Oku`, `Yaz`, `Sil`, `Komut`, `Uygulama`, `Ara`, `Kontrol`, `Ekran`. `deny` her modda üstündür.
+- `Kontrol` fare ve klavye, `Ekran` pencereyi okuma içindir: `Kontrol(notepad.exe: *)`, `Ekran(*banka*)`.
 - `*` klasör sınırını geçmez, `**` alt klasörleri de kapsar.
 - `local_only_dirs` içindeki dosyalar bulut modellerine gönderilmez.
 - Dosyada yazım hatası varsa NeuroX kuralları yok saymaz, hatayı gösterip açılmaz.

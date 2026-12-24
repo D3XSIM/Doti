@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import ctypes
 import math
+import threading
 from collections.abc import Callable, Iterator, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from ctypes import wintypes
 from types import TracebackType
@@ -24,8 +25,15 @@ from winrt.windows.graphics.imaging import (
 from winrt.windows.storage.streams import Buffer, InMemoryRandomAccessStream, InputStreamOptions
 
 from neurox.core.messages import Image
+from neurox.desktop import windows
 from neurox.desktop.types import Box, Picture
 
+# Ölçüldü: model gösterdiği yeri ancak bu büyüklükteki resimde tutturuyor. 522x452'lik pencere olduğu gibi
+# gidince 50 piksel kayıyor, 1280 piksele küçültülmüş tam ekran da bozuluyor.
+MIN_PIXELS = 1_600_000
+MAX_PIXELS = 2_100_000
+_PATCH = 32  # model resmi bu boyda karelere bölerek görür
+_MAX_ENLARGE = 4.0
 _JPEG_QUALITY = 0.85
 _RELATIVE = 1000  # modelin koordinatları resmin boyundan bağımsız, 0-1000 arasıdır
 
@@ -37,6 +45,7 @@ _COPY = 0x00CC0020  # SRCCOPY
 _SMOOTH = 4  # HALFTONE
 _ABORT_IF_HUNG = 2  # SMTO_ABORTIFHUNG
 _ANSWER_MS = 1000
+_PRINT_SECONDS = 2.0
 
 
 class _BitmapHeader(ctypes.Structure):
@@ -125,7 +134,7 @@ def grab(window: int, box: Box) -> Picture:
         area = box.clip(_visible_box(window, outer))
         if area.is_empty:
             raise ValueError("İstenen bölge pencerenin dışında kalıyor.")
-        pixels = _print(window, outer, area) if _responds(window) else None
+        pixels = _print_in_time(window, outer, area) if _responds(window) else None
         if pixels is None and _is_on_top(window, area):
             pixels = _copy_screen(area)
         if pixels is None:
@@ -135,10 +144,13 @@ def grab(window: int, box: Box) -> Picture:
         return Picture(pixels, area)
 
 
-def to_jpeg(picture: Picture, max_side: int = 1280) -> Image:
-    """Uzun kenarı ``max_side``ı aşıyorsa küçültür, küçük görüntüyü büyütmez."""
-    scale = min(1.0, max_side / max(picture.box.width, picture.box.height))
-    return Image(run_winrt(lambda: _encode(picture, scale)), "image/jpeg")
+def to_jpeg(picture: Picture) -> Image:
+    """Görüntüyü modelin yer gösterebildiği büyüklüğe getirir: küçüğü büyütür, büyüğü küçültür."""
+    width, height = picture.box.width, picture.box.height
+    area = width * height
+    scale = min(math.sqrt(min(max(area, MIN_PIXELS), MAX_PIXELS) / area), _MAX_ENLARGE)
+    size = [max(round(side * scale / _PATCH), 1) * _PATCH for side in (width, height)]
+    return Image(run_winrt(lambda: _encode(picture, *size)), "image/jpeg")
 
 
 def from_relative(values: Sequence[float], box: Box) -> Box:
@@ -208,11 +220,11 @@ def _responds(window: int) -> bool:
 
 def _is_on_top(window: int, area: Box) -> bool:
     """Ekrandan kopyalanınca başka programın içeriği bu pencereninmiş gibi görünmesin."""
-    xs = [area.left + area.width * tenth // 10 for tenth in (1, 3, 5, 7, 9)]
-    ys = [area.top + area.height * tenth // 10 for tenth in (1, 3, 5, 7, 9)]
-    seen = {_user32.WindowFromPoint(wintypes.POINT(x, y)) for x in xs for y in ys}
-    owner = _user32.GetAncestor(window, _ROOT_OWNER)
-    return all(_user32.GetAncestor(other, _ROOT_OWNER) == owner for other in seen)
+    # Gizli ya da başka sanal masaüstündeki pencerenin önü boş olabilir, ama ekranda duran o değildir.
+    middle = _user32.WindowFromPoint(wintypes.POINT(*area.center))
+    if _user32.GetAncestor(middle, _ROOT_OWNER) != _user32.GetAncestor(window, _ROOT_OWNER):
+        return False
+    return not windows.covering(window, area)
 
 
 # --- piksel ---------------------------------------------------------------------------------
@@ -267,6 +279,31 @@ class _Canvas:
         _gdi32.DeleteObject(self._bitmap)
 
 
+_late: dict[int, threading.Thread] = {}  # pencere -> ondan görüntü bekleyen iş parçacığı
+
+
+def _print_in_time(window: int, outer: Box, area: Box) -> bytes | None:
+    """Pencerenin içinde donmuş başka bir programın parçası varsa ``PrintWindow`` hiç dönmeyebilir."""
+    if window in _late and _late[window].is_alive():
+        return None
+    printed: Future[bytes | None] = Future()
+
+    def run() -> None:
+        try:
+            with _dpi_context(_PER_MONITOR_V2):
+                printed.set_result(_print(window, outer, area))
+        except BaseException as error:
+            printed.set_exception(error)
+
+    thread = threading.Thread(target=run, name="neurox-goruntu", daemon=True)
+    thread.start()
+    try:
+        return printed.result(_PRINT_SECONDS)
+    except TimeoutError:
+        _late[window] = thread
+        return None
+
+
 def _print(window: int, outer: Box, area: Box) -> bytes | None:
     # DPI'dan habersiz program penceresini kendi sandığı boyda çizer, ekrana Windows büyütüp koyar.
     with _dpi_context(_user32.GetWindowDpiAwarenessContext(window)):
@@ -311,7 +348,7 @@ def run_winrt[T](work: Callable[[], T]) -> T:
     return _worker.submit(work).result()
 
 
-def _encode(picture: Picture, scale: float) -> bytes:
+def _encode(picture: Picture, width: int, height: int) -> bytes:
     stream = InMemoryRandomAccessStream()
     quality = BitmapTypedValue(box_single(_JPEG_QUALITY), PropertyType.SINGLE)
     encoder = BitmapEncoder.create_async(
@@ -322,9 +359,12 @@ def _encode(picture: Picture, scale: float) -> bytes:
         BitmapPixelFormat.BGRA8, BitmapAlphaMode.IGNORE, box.width, box.height, 96, 96, picture.pixels
     )
     transform = encoder.bitmap_transform
-    transform.scaled_width = max(1, round(box.width * scale))
-    transform.scaled_height = max(1, round(box.height * scale))
-    transform.interpolation_mode = BitmapInterpolationMode.FANT
+    transform.scaled_width, transform.scaled_height = width, height
+    # Büyütürken CUBIC yazıyı daha keskin bırakıyor, FANT bulandırıyor.
+    shrinking = width * height < box.width * box.height
+    transform.interpolation_mode = (
+        BitmapInterpolationMode.FANT if shrinking else BitmapInterpolationMode.CUBIC
+    )
     encoder.flush_async().get()
     size = stream.size
     data = Buffer(size)

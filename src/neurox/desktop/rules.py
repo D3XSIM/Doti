@@ -8,6 +8,7 @@ Karşılaştırma ``fold`` ile yapılır, desenler o yüzden küçük harfli ve 
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from pathlib import Path
 
 from neurox.core.paths import fold
@@ -15,6 +16,10 @@ from neurox.desktop.types import Element, Role, Window
 from neurox.tools.base import ToolError
 
 TYPABLE = (Role.EDIT, Role.DOCUMENT, Role.COMBO)
+_LOCAL_PATH = re.compile(r"[A-Za-z]:[\\/]")
+_NUMBER = re.compile(r"\s*%?\s*-?\d+(?:[.,]\d+)?\s*%?\s*")
+# Kendiliğinden değişen parçalar: okunmamış sayısı, kaydedilmedi işareti, ilerleme yüzdesi
+_RESTLESS = re.compile(r"\(\d+\+?\)|^\s*[*●•]|[*●•]\s*$|%\s?\d{1,3}\b|\b\d{1,3}\s?%")
 
 UNTOUCHABLE = {
     "consent.exe": "yönetici izni penceresi",
@@ -27,25 +32,38 @@ LAUNCHERS = {"searchhost.exe", "searchapp.exe", "startmenuexperiencehost.exe"}
 _SECURITY = {"sechealthui.exe": "Windows güvenlik ayarları", "regedit.exe": "Kayıt Defteri"}
 _RUN_DIALOGS = ("calistir", "run", "yeni gorev olustur", "create new task")
 
-_PASSWORD_FIELD = re.compile(r"\b(parola|sifre|password|passcode|passphrase|pin kodu)")
+_PASSWORD_FIELD = re.compile(
+    r"\b(parola|sifre|password|passcode|passphrase|pin kodu|pin$|(dogrulama|onay|sms) kodu|verification code)"
+)
 _PAYMENT_FIELD = re.compile(
     r"kart (numara|no)|kredi kart|banka kart|card ?number|\bcv[vc]2?\b|guvenlik kodu|security code"
-    r"|son kullanma|expir|\biban\b|hesap (numara|no)\b"
+    r"|son kullanma|expir|\bskt\b|\b(aa|ay|mm) ?/ ?(yy|yil)|\biban\b|hesap (numara|no)\b"
 )
 # İçinde terminal olan programlar: yazının nereye gideceği bilinmiyorsa yazılmaz.
 _EDITORS = re.compile(
     r"(code|code - insiders|cursor|windsurf|vscodium|devenv|rider|idea|pycharm|webstorm|clion|goland|studio)"
     r"(64)?\.exe"
 )
-_CARD_NUMBER = re.compile(r"(?<!\d)[3-6]\d{3}(?:[ -]?\d{4}){3}(?!\d)")
+_CARD_NUMBER = re.compile(r"(?<!\d)[3-6]\d{3}(?:[ .\t-]?\d{4}){3}(?!\d)")
 _COMMAND_FIELD = re.compile(r"\bterminal\b|\bkonsol|\bconsole\b|komut istemi|command (?:prompt|line)")
 _PROGRAM_FILE = re.compile(
     r"\.(exe|bat|cmd|com|ps1|vbs|vbe|js|jse|wsf|hta|msi|msix|appx|scr|reg|lnk|url|jar|pyw?)$"
 )
+# Sağ tık menüsünde seçili dosyayı çalıştıranlar
+_RUNS = re.compile(
+    r"\bcalistir|yonetici olarak|\brun\b|^yukle\b|\binstall|^birlestir\b|\bmerge\b|terminalde ac|in terminal"
+)
+_DESTROYS = re.compile(r"\bbosalt|\bbicimlendir|\bformat\b|kalici olarak|\bempty\b|\bpermanently")
+_BIN = re.compile(r"geri donusum kutusu|recycle bin")
 _SPENDS = re.compile(
-    r"\bsatin al|\bode(?:me|yi|r|n)?\b|\bodeme|siparis\w* (?:ver|tamamla|onayla)|alisverisi tamamla"
-    r"|\babone ol|\bpara (?:gonder|yatir|cek)|\bhavale|\bbagis yap"
-    r"|\bbuy\b|\bpay\b|\bpurchase|\bcheckout|place order|\bsubscribe|\bdonate"
+    r"\bsatin ?al|\b(?:hemen|simdi|bilet) al(?:in)?\b|\bode(?:me|yi|r|n)?\b(?! gecmis)"
+    r"|\bodeme(?!\w*(?: gecmis|$))|\bbagis yap|\babone ol"
+    r"|(?:siparis|rezervasyon)\w* (?:ver|tamamla|onayla|olustur)(?:in|yin|un)?\b|\bteklif ver"
+    r"|alisverisi tamamla|\bsepeti onayla|\bonayla ve bitir|\bhavale"
+    r"|\bpara (?:gonder|yatir|cek)|\btransferi? (?:et|yap|onayla)|\bbahis (?:yap|oyna)"
+    r"|\b(?:eft|fast)\b.*\b(?:yap|gonder|onayla)"
+    r"|\bbuy\b|\bpay\b|\bpurchase|\bcheckout|\b(?:place|complete|confirm|submit)(?: (?:your|my|the))? order\b"
+    r"|\b(?:order|book) now\b|\bsend money|\btransfer (?:money|funds)|\bsubscribe\b|\bdonate"
 )
 _LASTING = re.compile(
     r"\bsil(?:in|me)?\b|\bkaldir|\bgonder|\bsifirla|\bbicimlendir|\bpaylas|\byayinla|\bkaydetme\b|\bbosalt"
@@ -55,35 +73,73 @@ _LASTING = re.compile(
 # İçeriğini başkalarının yazdığı pencereler: web sayfası, posta, sohbet
 _WEB_PROGRAMS = re.compile(
     r"(chrome|msedge|firefox|opera|brave|vivaldi|browser|iexplore|outlook|olk|hxoutlook|thunderbird|discord"
-    r"|telegram|whatsapp\w*|slack|teams|ms-teams|zoom|signal|skype)(\.root)?\.exe"
+    r"|telegram|whatsapp\w*|slack|teams|ms-teams|zoom|signal|skype|viber|wechat|line|steam|steamwebhelper"
+    r"|phoneexperiencehost)(\.root)?\.exe"
 )
+_LEAVE_IT = (
+    "NeuroX bunu yazmaz, başka yoldan da deneme. "
+    "Kullanıcıya bu alanı kendisinin doldurması gerektiğini söyle."
+)
+_WEB_CLASSES = ("Chrome_WidgetWin", "MozillaWindowClass")
+_SEARCH_FIELD = re.compile(r"\bara\b|\barama|\bsearch")
+_PATH_FIELD = re.compile(r"\bdosya ad|\bfile ?name|\bklasor\b|\bfolder\b")
 
 
 def is_foreign(window: Window) -> bool:
     """Pencerede yazanlar başkasının sözü olabilir: web sayfası, posta, mesaj."""
-    return bool(_WEB_PROGRAMS.fullmatch(window.program)) or window.class_name.startswith("Chrome_WidgetWin")
+    return bool(_WEB_PROGRAMS.fullmatch(window.program)) or window.class_name.startswith(_WEB_CLASSES)
+
+
+def is_file_view(window: Window) -> bool:
+    """Dosya Gezgini ya da bir programın aç/kaydet kutusu: ikisinde de dosya silinir, program çalışır."""
+    return window.program == "explorer.exe" or window.class_name == "#32770"
+
+
+def steady(title: str) -> str:
+    """Soru açıkken kendiliğinden değişmeyen başlık; yoksa her yeni mesaj onayı geçersiz kılardı."""
+    return " ".join(_RESTLESS.sub("", title).split()) or title
 
 
 def refuse_secret(text: str, field: str, window: Window, *, known: bool = True) -> None:
     """Parola, ödeme bilgisi ve komut yazılmaz. ``known``: yazının gideceği alanın adı biliniyor."""
     name = fold(field)
     if _PASSWORD_FIELD.search(name):
-        raise ToolError("Bu bir parola alanı. NeuroX parola yazmaz; kullanıcıdan kendisinin yazmasını iste.")
-    if _PAYMENT_FIELD.search(name) or (not known and _is_card(text)):
-        raise ToolError("Bu bir ödeme bilgisi. NeuroX bunu yazmaz; kullanıcıdan kendisinin yazmasını iste.")
+        raise ToolError(f"Bu bir parola alanı. {_LEAVE_IT}")
+    if _PAYMENT_FIELD.search(name) or ((not known or is_foreign(window)) and _is_card(text)):
+        raise ToolError(f"Bu bir ödeme bilgisi. {_LEAVE_IT}")
     hidden_terminal = not known and _EDITORS.fullmatch(window.program)
     if _COMMAND_FIELD.search(name) or is_run_dialog(window) or hidden_terminal:
         raise ToolError("Buraya yazılan şey komut olarak çalışır. Komut için komut_calistir aracını kullan.")
-    in_address_bar = window.program == "explorer.exe" and re.search(r"\baddress|\badres", name)
-    if in_address_bar and not Path(text.strip()).is_dir():  # oraya yazılan komut çalıştırılır
+    # Oraya yazılan komut çalıştırılır. Ağ yoluna bakmak bile o sunucuya bağlanmak olurdu.
+    folder = text.strip()
+    if folder and is_address_bar(field, window) and not (_LOCAL_PATH.match(folder) and Path(folder).is_dir()):
         raise ToolError("Adres çubuğuna yalnızca var olan bir klasörün tam yolu yazılır.")
 
 
 def refuse_field(text: str, element: Element, window: Window, *, seen: bool) -> None:
     """``seen``: öğe yalnızca görüntüde bulundu; türü ve gerçek adı bilinmiyor."""
     refuse_secret(text, "parola" if element.password else element.name, window, known=not seen)
-    if element.role not in TYPABLE and not seen:
-        raise ToolError(f"{element.role} «{element.name}» yazı alanı değil. Yazı alanının numarasını ver.")
+    if element.role is Role.SLIDER:
+        if not _NUMBER.fullmatch(text):
+            raise ToolError("Kaydırıcıya yalnızca sayı yazılır, ör. 30.")
+    elif element.role not in TYPABLE and not seen:
+        raise ToolError(f"Bu öğe ({element.role}) yazı alanı değil. Yazı alanının numarasını ver.")
+
+
+def is_address_bar(field: str, window: Window) -> bool:
+    if window.class_name == "#32770":  # sıradan kutularda "E-posta adresi" gibi alanlar olur
+        return bool(re.search(r"\badres cubugu|\baddress bar", fold(field)))
+    return window.program == "explorer.exe" and bool(re.search(r"\baddress|\badres", fold(field)))
+
+
+def is_path_field(name: str) -> bool:
+    """Aç/Kaydet kutusunda dosyanın ya da klasörün yazıldığı alan."""
+    return bool(_PATH_FIELD.search(fold(name)))
+
+
+def may_send_form(field: str, buttons: Iterable[str]) -> bool:
+    """Alandaki Enter, web formunun ya da kutunun para harcatan düğmesine basmış olur mu?"""
+    return not _SEARCH_FIELD.search(fold(field)) and any(_SPENDS.search(fold(b)) for b in buttons)
 
 
 def is_run_dialog(window: Window) -> bool:
@@ -98,24 +154,34 @@ def _is_card(text: str) -> bool:
     return any(valid(re.sub(r"\D", "", match[0])) for match in _CARD_NUMBER.finditer(text))
 
 
-def risk_of(window: Window, name: str = "", keys: str = "", *, opens: bool = False) -> tuple[str, bool]:
+def risk_of(
+    window: Window, name: str = "", keys: str = "", *, role: Role = Role.BUTTON, opens: bool = False
+) -> tuple[str, bool]:
     """(neden, ağır mı): kayıtlı izin olsa da sorulacak işlemler. Ağır olan her modda sorulur.
 
     ``keys``: ``parse_keys``in adlarıyla, ``shift+delete`` gibi.
     """
-    name = fold(name)
-    explorer = window.program == "explorer.exe"
-    deletes = explorer and re.search(r"\bdelete\b|^ctrl\+d$", keys)
-    if _SPENDS.search(name):
+    name, files = fold(name), is_file_view(window)
+    is_file = files and role in (Role.ITEM, Role.TREE)  # adı bir iş değil, dosyanın adıdır
+    deletes = files and re.search(r"\bdelete\b|^ctrl\+d$", keys)
+    lasting = not is_file and _LASTING.search(name)
+    if _SPENDS.search(name) and not is_file:
         return "Bu düğme para harcayabilir ya da ödeme başlatabilir.", True
     if what := _SECURITY.get(window.program):
         return f"Bu pencere {what}; değişiklik bilgisayarın güvenliğini etkileyebilir.", True
     if deletes and "shift" in keys:
         return "Shift+Delete seçili dosyaları geri dönüşümsüz siler.", True
+    in_bin = files and _BIN.search(fold(window.title)) and (deletes or lasting)
+    if in_bin or (files and not is_file and _DESTROYS.search(name)):
+        return "Bu iş dosyaları geri dönüşümsüz siler.", True
     if deletes:
-        return "Bu tuş, Dosya Gezgini'nde seçili dosyaları siler.", False
+        return "Bu tuş seçili dosyaları siler.", False
     if opens and _PROGRAM_FILE.search(name):
-        return "Çift tıklanan dosya bir program ya da betik; açılınca çalışır.", False
-    if _LASTING.search(name):
+        return "Açılacak dosya bir program ya da betik; açılınca çalışır.", False
+    # Kutunun Aç düğmesi dosyayı programa verir, menüsündeki Aç ise çalıştırır.
+    launches = name in ("ac", "open") and (window.class_name != "#32770" or role is Role.MENU)
+    if files and not is_file and (_RUNS.search(name) or launches):
+        return "Bu, seçili dosyayı açar; dosya bir programsa çalışır.", False
+    if lasting:
         return "Bu düğme geri alınamayan bir iş yapabilir.", False
     return "", False

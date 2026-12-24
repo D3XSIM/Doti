@@ -342,6 +342,19 @@ async def test_images_are_replaced_when_model_cannot_see() -> None:
     assert "görüntü göremiyor" in script.payload["messages"][0]["content"]
 
 
+async def test_images_are_replaced_when_restart_drops_vision() -> None:
+    class RestartedBlind(FakeEngine):
+        async def ensure_running(self) -> None:
+            await super().ensure_running()
+            self.vision = self.starts < 2
+
+    script, server = Script(_error(503), DONE), RestartedBlind()
+    await collect(engine_provider(script, server), [Message("user", "bak", images=[Image(b"x")])])
+    first, second = (json.loads(request.content)["messages"][0]["content"] for request in script.requests)
+    assert first[1]["type"] == "image_url"  # yeniden deneme eski isteği yollamaz
+    assert "görüntü göremiyor" in second
+
+
 async def test_vision_is_enabled_on_demand() -> None:
     script, server = Script(DONE), FakeEngine(vision=False)
     provider = engine_provider(script, server)

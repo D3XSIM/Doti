@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import cmath
 import math
 import re
 import struct
@@ -27,6 +28,7 @@ from neurox.desktop.types import Box, Picture, TextLine
 
 _ENLARGE = 2.0  # 9-11 punto yazıda isabeti artırıyor, daha fazlası yalnızca yavaşlatıyor
 _COLUMN_GAP = 2.0  # satır yüksekliğinin katı
+_MIN_ANGLE = 0.2  # derece; daha azı ölçüm gürültüsü
 
 # Eş aralıklı yazı tiplerinde noktalamanın yanındaki dar boşluk sözcük arası sanılıyor:
 # "C :", "https: //", "1 .234,56", "ayse@ornek. com", "rapor_2026. docx"
@@ -42,7 +44,7 @@ class OcrUnavailable(RuntimeError):
 
 def read_text(picture: Picture) -> list[TextLine]:
     """Görüntüdeki satırlar, yukarıdan aşağı. Büyük/küçük harf ve "1"/"ı" karışabilir."""
-    return run_winrt(lambda: _in_reading_order(_recognize(picture)))
+    return run_winrt(lambda: _recognize(picture))
 
 
 def _recognize(picture: Picture) -> list[TextLine]:
@@ -52,9 +54,12 @@ def _recognize(picture: Picture) -> list[TextLine]:
     found = engine.recognize_async(bitmap).get()
     across = picture.box.width / bitmap.pixel_width
     down = picture.box.height / bitmap.pixel_height
-    return [
+    lines = [
         _text_line(words, picture.box, across, down) for line in found.lines for words in _split_columns(line)
     ]
+    angle = found.text_angle or 0.0
+    # Sıra döndürmeden önce bulunur: eğik sayfada aynı satırın iki ucu farklı yüksekliktedir.
+    return [TextLine(line.text, _turned(line.box, angle, picture.box)) for line in _in_reading_order(lines)]
 
 
 def _create_engine() -> OcrEngine:
@@ -121,7 +126,19 @@ def _text_line(words: list[OcrWord], origin: Box, across: float, down: float) ->
         origin.left + math.ceil(max(rect.x + rect.width for rect in rects) * across),
         origin.top + math.ceil(max(rect.y + rect.height for rect in rects) * down),
     )
-    return TextLine(text, box.clip(origin))
+    return TextLine(text, box)
+
+
+def _turned(box: Box, angle: float, picture: Box) -> Box:
+    """Tanıma eğik yazıyı önce düzeltir, yerini de düzeltilmiş görüntüye göre bildirir; bu, asıl yeridir."""
+    center = complex(*picture.center)
+    turn = cmath.rect(1, math.radians(angle)) if abs(angle) >= _MIN_ANGLE else 1
+    corners = [
+        center + (complex(x, y) - center) * turn for x in (box.left, box.right) for y in (box.top, box.bottom)
+    ]
+    xs, ys = [corner.real for corner in corners], [corner.imag for corner in corners]
+    turned = Box(math.floor(min(xs)), math.floor(min(ys)), math.ceil(max(xs)), math.ceil(max(ys)))
+    return turned.clip(picture)
 
 
 def _in_reading_order(lines: list[TextLine]) -> list[TextLine]:

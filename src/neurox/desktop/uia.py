@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import itertools
 import math
 import os
 import re
@@ -19,7 +20,7 @@ from collections import Counter
 from collections.abc import Callable, Hashable, Iterator
 from concurrent.futures import Future
 from ctypes import wintypes
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,7 @@ PRESS_SECONDS = 1.0
 SETUP_SECONDS = 30.0  # comtypes, Windows'un tür kitaplığını ilk kullanımda Python'a çevirir
 SETTLE_SECONDS = 0.5  # programın yazılan değeri, odağı, kaydırmayı işlemesi için
 MAX_VALUE = 20_000
+MAX_DOCUMENTS = 3  # tek okumada metni ayrıca istenen belge sayısı
 MAX_KNOWN = 5_000
 
 
@@ -45,7 +47,8 @@ class Reading:
 
 # UIA_*ControlTypeId
 _COMBO, _GROUP, _HEADER, _LIST = 50003, 50026, 50034, 50008
-_PROGRESS, _TREE, _WINDOW = 50012, 50023, 50032
+_MENU, _MENU_ITEM = 50009, 50011
+_PROGRESS, _SLIDER, _TREE, _WINDOW = 50012, 50015, 50023, 50032
 _ROLES = {
     50000: Role.BUTTON,
     50002: Role.CHECK,
@@ -54,9 +57,9 @@ _ROLES = {
     50005: Role.LINK,
     50006: Role.IMAGE,
     50007: Role.ITEM,
-    50011: Role.MENU,
+    _MENU_ITEM: Role.MENU,
     50013: Role.RADIO,
-    50015: Role.SLIDER,
+    _SLIDER: Role.SLIDER,
     50019: Role.TAB,
     50020: Role.TEXT,
     50022: Role.TEXT,  # araç ipucu
@@ -129,13 +132,21 @@ def _is_useful(nodes: list[Node], node: Node) -> bool:
             return False
         if element.role is Role.EDIT and element.value == parent.element.value:
             return False
-    if element.role is Role.EDIT and not node.actionable and parent.element.role is Role.ITEM:
-        return False  # dosya listesindeki satırın sütunları
+    if _is_cell(node, parent):
+        return False
     if node.actionable or element.role in _FIELDS:
         return True
     if element.role in _LABELS or element.role in _ROWS or node.kind in (_GROUP, _PROGRESS):
         return bool(element.name)
     return element.role is not Role.OTHER
+
+
+def _is_cell(node: Node, row: Node) -> bool:
+    """Dosya listesindeki satırın sütunu. Ad sütunu yazılabilir ama oraya yazmak dosyanın adını değiştirir."""
+    cell = node.element
+    if cell.role is not Role.EDIT or row.element.role is not Role.ITEM or cell.focused:
+        return False  # odaktaki, açılmış ad değiştirme kutusudur
+    return not node.actionable or (cell.value != "" and cell.value == row.element.name)
 
 
 def _is_repeated(nodes: list[Node], plain: list[str], inner: list[set[str]], index: int) -> bool:
@@ -155,6 +166,27 @@ def _is_repeated(nodes: list[Node], plain: list[str], inner: list[set[str]], ind
         if role is Role.EDIT and name in _plain(nodes[above].element.value):
             return True
     return False
+
+
+def pressed_at(nodes: list[Node], point: tuple[int, int]) -> int | None:
+    """Noktadaki en içteki öğeden pencereye doğru dizilenlerden hangisi tıklamayı alır."""
+    for index, node in enumerate(nodes):
+        if node.kind == _WINDOW:
+            break
+        if index + 1 < len(nodes):
+            above = nodes[index + 1]
+            if above.kind in (_COMBO, _SLIDER) and node.element.role is not Role.ITEM:
+                continue  # açılır listenin yazı alanı ve oku, kaydırıcının parçaları
+            if _is_cell(node, above):
+                continue
+        if _takes_clicks(node) and node.element.box.contains(point):
+            return index
+    is_label = nodes and nodes[0].element.role in _LABELS and nodes[0].element.name
+    return 0 if is_label else None
+
+
+def _takes_clicks(node: Node) -> bool:
+    return node.actionable or node.element.role in _FIELDS or node.element.role in _ROWS
 
 
 def _ancestors(nodes: list[Node], index: int) -> Iterator[int]:
@@ -191,10 +223,20 @@ for _name in ("IsWindow", "IsWindowEnabled", "IsWindowVisible", "GetDlgCtrlID"):
     getattr(_user32, _name).argtypes = [wintypes.HWND]
 _user32.GetParent.argtypes = [wintypes.HWND]
 _user32.GetParent.restype = wintypes.HWND
+_user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+_user32.GetAncestor.restype = wintypes.HWND
+_user32.IsChild.argtypes = [wintypes.HWND, wintypes.HWND]
+_user32.GetDesktopWindow.restype = wintypes.HWND
 _user32.GetForegroundWindow.restype = wintypes.HWND
 _user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 _user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 _user32.ScreenToClient.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+_user32.MapWindowPoints.argtypes = [
+    wintypes.HWND,
+    wintypes.HWND,
+    ctypes.POINTER(wintypes.RECT),
+    wintypes.UINT,
+]
 _user32.PhysicalToLogicalPointForPerMonitorDPI.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
 _user32.GetWindowDpiAwarenessContext.argtypes = [wintypes.HWND]
 _user32.GetWindowDpiAwarenessContext.restype = ctypes.c_void_p
@@ -212,7 +254,8 @@ _user32.SendMessageTimeoutW.argtypes = [
 ]
 
 _PER_MONITOR_V2 = -4
-_GWL_STYLE, _ES_MULTILINE = -16, 0x4
+_GWL_STYLE, _ES_MULTILINE, _WS_CAPTION = -16, 0x4, 0xC00000
+_GA_ROOT = 2
 _WM_NULL, _WM_COMMAND, _WM_LBUTTONDOWN, _WM_LBUTTONUP, _MK_LBUTTON = 0x0, 0x111, 0x201, 0x202, 0x1
 _BM_CLICK, _CB_SHOWDROPDOWN, _CB_GETDROPPEDSTATE, _LB_SETTOPINDEX = 0xF5, 0x14F, 0x157, 0x197
 _CBN_SELCHANGE, _EN_CHANGE = 1, 0x300
@@ -262,18 +305,56 @@ def _post(window: int, *messages: tuple[int, int, int]) -> bool:
     return True
 
 
-def _click_message(host: int, box: Box) -> bool:
-    """Fareyi oynatmadan, yalnızca öğenin bulunduğu pencereye tıklama iletisi bırakır."""
-    inside = _to_client(host, box.center)
+def _click_message(host: int, box: Box, *, menu: bool = False) -> bool:
+    """Fareyi oynatmadan, öğenin görünen bölümünün ortasına tıklama iletisi bırakır.
+
+    Kutunun pencereden taşan yerinde başka bir denetim durabilir; oraya hiç basılmaz.
+    """
+    shown = box.clip(_client_box(host))
+    # Açılmış menünün satırı menü çubuğuna bir piksel binebilir; yeri yine de kendi penceresidir.
+    if (shown.is_empty or (menu and not shown.contains(box.center))) and (
+        over := _opened_at(box.center, host)
+    ):
+        host, shown = over, box.clip(_client_box(over))
+    inside = None if shown.is_empty else _to_client(host, shown.center)
     if inside is None:
-        over = _user32.WindowFromPoint(wintypes.POINT(*box.center))  # açılmış menü ayrı bir penceredir
-        if not over or _thread_of(over) != _thread_of(host):
-            return False
-        host, inside = over, _to_client(over, box.center)
-        if inside is None:
-            return False
+        return False
     place = (inside.y & 0xFFFF) << 16 | inside.x & 0xFFFF
     return _post(host, (_WM_LBUTTONDOWN, _MK_LBUTTON, place), (_WM_LBUTTONUP, 0, place))
+
+
+def _opened_at(point: tuple[int, int], host: int) -> int:
+    """Noktadaki pencere, ``host``un programının ayrı bir pencerede açtığı menü ya da listeyse o; yoksa 0."""
+    over = _user32.WindowFromPoint(wintypes.POINT(*point))
+    if not over or _thread_of(over) != _thread_of(host) or _root(over) == _root(host):
+        return 0
+    return 0 if _user32.GetWindowLongW(_root(over), _GWL_STYLE) & _WS_CAPTION else over
+
+
+def _root(window: int) -> int:
+    return _user32.GetAncestor(window, _GA_ROOT) or 0
+
+
+def _client_box(window: int) -> Box:
+    """Pencerenin içinin (çerçevesi ve kaydırma çubukları hariç) ekrandaki yeri.
+
+    Yüksek DPI'ı bilmeyen programın ölçüsü ekranınkinden küçüktür; oran iki ölçüdeki genişlikten çıkar.
+    """
+    outer, client = _window_box(window), wintypes.RECT()
+    before = _user32.SetThreadDpiAwarenessContext(_user32.GetWindowDpiAwarenessContext(window))
+    try:
+        own = _window_box(window)
+        _user32.GetClientRect(window, ctypes.byref(client))
+        _user32.MapWindowPoints(window, None, ctypes.byref(client), 2)
+    finally:
+        _user32.SetThreadDpiAwarenessContext(before)
+    scale = outer.width / own.width if own.width else 1
+    return Box(
+        outer.left + round((client.left - own.left) * scale),
+        outer.top + round((client.top - own.top) * scale),
+        outer.left + round((client.right - own.left) * scale),
+        outer.top + round((client.bottom - own.top) * scale),
+    )
 
 
 def _to_client(window: int, point: tuple[int, int]) -> wintypes.POINT | None:
@@ -433,9 +514,13 @@ class Automation:
             left = deadline - time.monotonic()
             if left < 0.3:
                 break
+            early: list[Reading] = []
+            work = partial(self._read, client, window, limit, deadline - 0.2, stepwise, early)
             try:
-                return _in_thread(partial(self._read, client, window, limit, deadline - 0.2, stepwise), left)
+                return _in_thread(work, left)
             except (COMError, TimeoutError):
+                if early:  # yalnızca belgelerin metni yetişmedi
+                    return early[0]
                 if _user32.IsWindow(window):
                     self._large.add(window)
         return Reading([], False)
@@ -467,6 +552,65 @@ class Automation:
         except (COMError, TimeoutError):
             return None
 
+    def at(self, point: tuple[int, int]) -> Element | None:
+        """O noktaya tıklanınca basılacak öğe; anahtarı ``read``in verdiğiyle aynıdır.
+
+        Basılabilir ya da yazılabilir bir öğe yoksa oradaki adlı yazı ya da resim, o da yoksa ``None``.
+        """
+        client = self._client()
+
+        def find() -> Element | None:
+            path = list(_upward(client, _hit(client, point)))
+            if path and path[0].CachedControlType == _MENU:
+                return self._menu_row(client, point)
+            nodes = [self._node(client, live, 0, None, Counter(), -1) for live in path]
+            index = pressed_at(nodes, point)
+            return None if index is None else self._identify(client, path[index:], nodes[index].element)
+
+        try:
+            return _in_thread(find, CALL_SECONDS)
+        except (COMError, TimeoutError):
+            return None
+
+    def is_at(self, key: Hashable, point: tuple[int, int]) -> bool | None:
+        """O noktaya tıklama bu öğeye ya da içindekilere mi gider; belirlenemezse ``None``.
+
+        İçindeki ayrı bir düğme de öğeden sayılır; tam olarak neye basılacağını ``at`` söyler.
+        """
+
+        def compare(client: _Client, live: Any, element: Element) -> bool | None:
+            wanted = live.BuildUpdatedCache(client.alone)
+            path = []
+            for there in _upward(client, _hit(client, point)):
+                if _mark(there) == _mark(wanted) or _is_twin(there, wanted, point, key[0]):  # type: ignore[index]
+                    return True
+                path.append(there)
+            if not element.box.contains(point):
+                return False
+            if path and path[0].CachedControlType == _MENU and element.role is Role.MENU:
+                row = self._menu_row(client, point)
+                return row is not None and row.key == key
+            if not _gets_click(client, live, key[0], point):  # type: ignore[index]
+                return False
+            # Üstüne bir şey çizilmiş olabilir: ikisini birlikte içeren en yakın öğeye kadar bakılır.
+            marks = [_mark(there) for there in path]
+            for step, above in enumerate(_upward(client, _parent(client, wanted))):
+                if _mark(above) in marks:
+                    over = path[: marks.index(_mark(above))]
+                    nodes = [self._node(client, there, 0, None, Counter(), -1) for there in over]
+                    if any(map(_takes_clicks, nodes)):
+                        return False
+                    if any(node.element.name for node in nodes):
+                        labels = all(node.element.role in _LABELS for node in nodes)
+                        return None if labels else False  # yazı tıklamayı altındakine bırakıyor olabilir
+                    return True if over or not step else None
+                holder = self._node(client, above, 0, None, Counter(), -1)
+                if holder.clips and not holder.element.box.contains(point):
+                    return False  # listenin kaydırılmamış bölümünde
+            return None
+
+        return self._with(key, compare)
+
     def value(self, key: Hashable) -> str | None:
         """Yazı alanının ya da belgenin metni; parola alanında ``None``."""
 
@@ -475,13 +619,8 @@ class Automation:
                 return None
             # Tarayıcıda belgenin "değeri" sayfanın adresidir, metni değil.
             names = ("Text", "Value") if element.role is Role.DOCUMENT else ("Value", "Text")
-            for name in names:
-                if pattern := _pattern(client, live, name):
-                    text = (
-                        pattern.CurrentValue if name == "Value" else pattern.DocumentRange.GetText(MAX_VALUE)
-                    )
-                    return _lines(text or "")[:MAX_VALUE]
-            return None
+            texts = (_content(client, live, name) for name in names)
+            return next((text for text in texts if text is not None), None)
 
         return self._with(key, read)
 
@@ -502,7 +641,11 @@ class Automation:
         return found is not None and self._act(_open, *found)
 
     def set_value(self, key: Hashable, text: str) -> bool:
-        """Alanın bütün içeriğini değiştirir; ``True`` ancak yazılan geri okunduysa döner."""
+        """Alanın bütün içeriğini değiştirir; ``True`` ancak yazılan geri okunduysa döner.
+
+        ``False`` "alan değişmedi" demek değildir: program yazılanı alıp biçimini değiştirmiş (telefon
+        numarası, büyük harf) ya da henüz işlememiş olabilir. Yeniden yazmadan önce ``value`` okunmalıdır.
+        """
 
         def write(client: _Client, live: Any, element: Element) -> bool:
             if element.password or not element.enabled:
@@ -523,7 +666,8 @@ class Automation:
         """
 
         def move(client: _Client, live: Any, element: Element) -> bool:
-            if key[0] != _user32.GetForegroundWindow():  # type: ignore[index]
+            # Mağaza uygulamasında öğenin penceresi öndeki çerçeve değil, onun içindeki penceredir.
+            if _root(key[0]) != _root(_user32.GetForegroundWindow()):  # type: ignore[index]
                 return False
             if not element.focused:
                 live.SetFocus()
@@ -573,11 +717,10 @@ class Automation:
         if found is None:
             return None
         element = found[1]
-        name = element.name or element.role
         if not _user32.IsWindowEnabled(key[0]):  # type: ignore[index]
-            raise ValueError(f"{name}: basılamaz, pencere açık bir iletişim kutusunun yanıtını bekliyor")
+            raise ValueError("Öğeye basılamaz, pencere açık bir iletişim kutusunun yanıtını bekliyor.")
         if not element.enabled:
-            raise ValueError(f"{name}: basılamaz, şu an kapalı (soluk)")
+            raise ValueError("Öğeye basılamaz, şu an kapalı (soluk).")
         return found
 
     def _act(self, work: Callable[[_Client, Any, Element], bool], live: Any, element: Element) -> bool:
@@ -598,7 +741,37 @@ class Automation:
         area = None if popup else _window_box(same[0])
         fresh = live.BuildUpdatedCache(client.alone)
         element = self._node(client, fresh, same[0], area, Counter({tuple(same): repeat}), -1).element
-        return (live, element) if element.key == key else None
+        return (live, _with_text(client, live, element)) if element.key == key else None
+
+    def _menu_row(self, client: _Client, point: tuple[int, int]) -> Element | None:
+        """Windows Forms noktadaki menü satırını değil menüyü bildirir; satır okunmuş olanlardan bulunur."""
+        with self._lock:
+            known = [key for key in reversed(self._known) if key[1] == _MENU_ITEM]  # type: ignore[index]
+        for key in known:
+            with contextlib.suppress(COMError):
+                if (found := self._refresh(client, key)) and found[1].box.contains(point):
+                    return found[1]
+        return None
+
+    def _identify(self, client: _Client, path: list[Any], element: Element) -> Element:
+        """``path``in başındaki öğe, daha önce okunduysa o zamanki anahtarıyla."""
+        kind, identity = element.key[1:3]  # type: ignore[index]
+        with self._lock:
+            known = [key for key in reversed(self._known) if key[1:3] == (kind, identity)]  # type: ignore[index]
+        for key in known:
+            with contextlib.suppress(COMError):
+                found = self._refresh(client, key)
+                # Kimliği olmayan adaş satırları yalnızca yerleri ayırt eder.
+                if found and (isinstance(identity, tuple) or found[1].box == element.box):
+                    return found[1]
+        handles = [live.CachedNativeWindowHandle for live in path]
+        windows = [live.CachedNativeWindowHandle for live in path if live.CachedControlType == _WINDOW]
+        window = next(filter(None, windows), 0) or _root(next(filter(None, handles), 0))
+        same = window, kind, identity
+        repeat = next(number for number in itertools.count() if (*same, number) not in known)
+        element = self._node(client, path[0], window, None, Counter({same: repeat}), -1).element
+        self._remember({element.key: (path[0], True)})
+        return element
 
     def _remember(self, found: dict[Hashable, tuple[Any, bool]]) -> None:
         with self._lock:
@@ -608,12 +781,22 @@ class Automation:
             while len(self._known) > max(MAX_KNOWN, len(found)):
                 del self._known[next(iter(self._known))]
 
-    def _read(self, client: _Client, window: int, limit: int, deadline: float, stepwise: bool) -> Reading:
+    def _read(
+        self,
+        client: _Client,
+        window: int,
+        limit: int,
+        deadline: float,
+        stepwise: bool,
+        early: list[Reading],
+    ) -> Reading:
+        """``early``: belgelerin metni istenmeden önceki okuma; metin yetişmezse o kullanılır."""
         target = window
         root = client.root.ElementFromHandleBuildCache(window, client.alone if stepwise else client.whole)
         nodes: list[Node] = []
         lives: dict[Hashable, tuple[Any, bool]] = {}
         seen: Counter[Hashable] = Counter()
+        documents: list[tuple[int, Any]] = []
         stack: list[tuple[Any, int, int, Box | None]] = [(root, -1, window, _window_box(window))]
         while stack and time.monotonic() < deadline:
             live, parent, window, area = stack.pop()
@@ -625,6 +808,8 @@ class Automation:
             if live.CachedControlType == _WINDOW and handle and handle != window:
                 window, area = handle, _window_box(handle)  # sahibinin içinde görünen iletişim kutusu
             node = self._node(client, live, window, area, seen, parent)
+            if node.element.role is Role.DOCUMENT and len(documents) < MAX_DOCUMENTS:
+                documents.append((len(nodes), live))
             nodes.append(node)
             element = node.element
             lives[element.key] = live, area is None
@@ -639,9 +824,19 @@ class Automation:
             stack.extend((child, index, window, inner) for child in reversed(children))
         if not stack:
             self._large.discard(target)
-        reading = tidy(nodes, limit)
-        self._remember({element.key: lives[element.key] for element in reading.elements})
-        return Reading(reading.elements, reading.complete and not stack)
+
+        def finish() -> Reading:
+            reading = tidy(nodes, limit)
+            self._remember({element.key: lives[element.key] for element in reading.elements})
+            return Reading(reading.elements, reading.complete and not stack)
+
+        if not documents:
+            return finish()
+        early.append(replace(finish(), complete=False))
+        for index, live in documents:
+            if time.monotonic() < deadline:
+                nodes[index] = replace(nodes[index], element=_with_text(client, live, nodes[index].element))
+        return finish()
 
     def _node(
         self, client: _Client, live: Any, window: int, area: Box | None, seen: Counter[Hashable], parent: int
@@ -742,10 +937,73 @@ def _next(client: _Client, live: Any, parent_kind: int) -> Any:
     return sibling
 
 
+def _parent(client: _Client, live: Any) -> Any:
+    return client.root.ControlViewWalker.GetParentElementBuildCache(live, client.alone)
+
+
+def _upward(client: _Client, live: Any) -> Iterator[Any]:
+    """Öğenin kendisi ve üstündekiler, içten dışa; masaüstü hariç."""
+    desktop = _user32.GetDesktopWindow()
+    while live and live.CachedNativeWindowHandle != desktop:
+        yield live
+        live = _parent(client, live)
+
+
+def _hit(client: _Client, point: tuple[int, int]) -> Any:
+    """Noktadaki en içteki öğe."""
+    found = client.root.ElementFromPointBuildCache(wintypes.POINT(*point), client.alone)
+    return found and client.root.ControlViewWalker.NormalizeElementBuildCache(found, client.alone)
+
+
+def _mark(live: Any) -> tuple[Any, ...]:
+    """Ayrı ayrı bulunan iki öğenin aynı olup olmadığı bununla anlaşılır."""
+    return tuple(live.GetRuntimeId() or ()) or (
+        live.CachedControlType,
+        live.CachedName,
+        _box(live.CachedBoundingRectangle),
+    )
+
+
+def _is_twin(there: Any, wanted: Any, point: tuple[int, int], window: int) -> bool:
+    """Ayrı pencerede açılan listenin satırı; WPF ona noktadan bulununca başka bir kimlik verir."""
+    if not _opened_at(point, window):
+        return False
+    one, other = (
+        (e.CachedControlType, e.CachedName, _box(e.CachedBoundingRectangle)) for e in (there, wanted)
+    )
+    return one == other
+
+
+def _gets_click(client: _Client, live: Any, window: int, point: tuple[int, int]) -> bool:
+    """Noktadaki tıklamayı öğenin çizildiği pencere mi alır, onu örten başka bir pencere ya da denetim mi."""
+    over = _user32.WindowFromPoint(wintypes.POINT(*point))
+    if not over or _root(over) != _root(window):
+        return False
+    host = _host(client, live)
+    return not host or over == host or bool(_user32.IsChild(host, over))
+
+
 def _pattern(client: _Client, live: Any, name: str) -> Any:
     """Öğenin yöntemi; desteklemiyorsa ``None``."""
     found = live.GetCurrentPattern(getattr(client.api, f"UIA_{name}PatternId"))
     return found.QueryInterface(getattr(client.api, f"IUIAutomation{name}Pattern")) if found else None
+
+
+def _content(client: _Client, live: Any, name: str) -> str | None:
+    """Öğenin ``Value`` ya da ``Text`` yönteminin verdiği metin; yöntemi yoksa ``None``."""
+    if not (pattern := _pattern(client, live, name)):
+        return None
+    text = pattern.CurrentValue if name == "Value" else pattern.DocumentRange.GetText(MAX_VALUE)
+    return _lines(text or "")[:MAX_VALUE]
+
+
+def _with_text(client: _Client, live: Any, element: Element) -> Element:
+    """``Value`` yöntemi olmayan belgeye metnini değer olarak ekler (Word, zengin metin alanı)."""
+    if element.role is Role.DOCUMENT and not element.value and not element.password:
+        with contextlib.suppress(COMError):
+            if not _pattern(client, live, "Value"):
+                return replace(element, value=_content(client, live, "Text") or "")
+    return element
 
 
 def _other_name(client: _Client, live: Any) -> str:
@@ -793,7 +1051,7 @@ def _press(client: _Client, live: Any, element: Element) -> bool:
         if element.box.is_empty and (pattern := _pattern(client, live, "SelectionItem")):
             pattern.Select()  # satırı görünür yapar
         box = _box(live.CurrentBoundingRectangle)
-        return not box.is_empty and _click_message(host, box)
+        return not box.is_empty and _click_message(host, box, menu=element.role is Role.MENU)
     done = any(_use(client, live, name) for name in _PRESS_WITH.get(element.role, _PRESS_OTHERS))
     if done and element.role is Role.ITEM:
         _close_combo(client, live)

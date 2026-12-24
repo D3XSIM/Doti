@@ -91,6 +91,13 @@ _OUTCOMES = {
     "hata": " (hata verdi, yapılmamış olabilir)",
     "durduruldu": " (yarıda kesildi, tamamlanmış olabilir)",
 }
+# Model, görüntüde olmayan şey için de kutu uyduruyor (23'te 17); önce sorulunca eleniyor. Tarifin Türkçe
+# olduğu söylenmeyince görünen 18 şeyden 7'sine "yok" dedi (docs/olcumler.md).
+_IS_THERE = (
+    'This is a screenshot of a program window. The user describes something in Turkish: "{what}". '
+    "Is it visible in the screenshot? Answer only yes or no."
+)
+_YES = re.compile(r"\W*(yes|evet)\b", re.IGNORECASE)
 # Modelin eğitildiği biçim: böyle sorulunca yanılma birkaç piksel, yoksa 50-150 (docs/olcumler.md).
 _LOCATE = (
     'Locate "{what}" in the image. Output its bounding box as JSON: {{"bbox_2d": [x1, y1, x2, y2]}}. '
@@ -108,8 +115,8 @@ _STOPPED = (
 )
 _NOT_STARTED = "Kullanıcı durdurdu; bu işlem hiç başlamadı."
 _CHANGED = (
-    "Onay beklenirken diskteki durum değişti, işlem yapılmadı. Güncel durumu kontrol edip gerekiyorsa "
-    "yeniden dene."
+    "Onay beklenirken durum değişti (dosya ya da pencere), işlem yapılmadı. Güncel durumu kontrol edip "
+    "gerekiyorsa yeniden dene."
 )
 
 
@@ -188,6 +195,8 @@ class Agent:
         self.permissions = permissions
         self.context = context
         context.may_read = lambda path: self.permissions.may_read(path, cloud=self.provider.is_cloud)
+        context.may_see = lambda window: self.permissions.may_see(window, cloud=self.provider.is_cloud)
+        context.may_press = self.permissions.may_press
         context.may_visit = self.permissions.may_visit
         context.spelled = self.permissions.spelled
         context.open_set = tools.open_set
@@ -232,6 +241,11 @@ class Agent:
             raise LocalOnlyError(
                 'Bu sohbette "yalnızca yerel" bir klasörden içerik var. Bulut modeline geçmek için '
                 "önce yeni sohbet aç."
+            )
+        if provider.is_cloud and self.permissions.read_screen:
+            raise LocalOnlyError(
+                'Bu sohbette bir pencere okundu; içinde "yalnızca yerel" bir klasörün içeriği görünmüş '
+                "olabilir. Bulut modeline geçmek için önce yeni sohbet aç."
             )
         self.provider = provider
         self._density = 1.0  # sağlayıcının saydığı token / bizim tahminimiz
@@ -578,11 +592,16 @@ class Agent:
 
     async def _locate(self, image: Image, what: str) -> tuple[float, float, float, float] | None:
         """Görüntüde tarif edilen şeyin kutusu. Temiz bağlamda sorulur: konuşma uzunken de hızlı kalır."""
-        own = self.provider.id == "yerel"
-        options = GenOptions(200 if own else 2048, False, 0.0 if own else None, allow_tools=False)
-        question = Message("user", _LOCATE.format(what=what.replace('"', "'")), images=[image])
-        text, _ = await self._ask_aside(question, options, self._turn)
-        if not (match := _BOX.search(text)):
+        own = self.provider.id == "yerel"  # ötekilerde düşünme kapanmayabilir ve sınıra dahildir
+
+        async def ask(question: str, limit: int) -> str:
+            options = GenOptions(limit if own else 2048, False, 0.0 if own else None, allow_tools=False)
+            message = Message("user", question.format(what=what.replace('"', "'")), images=[image])
+            return (await self._ask_aside(message, options, self._turn))[0]
+
+        if not _YES.match(await ask(_IS_THERE, 10)):
+            return None
+        if not (match := _BOX.search(await ask(_LOCATE, 200))):
             return None
         left, top, right, bottom = map(float, match[1].split(","))
         return left, top, right, bottom

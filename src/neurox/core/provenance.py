@@ -233,7 +233,10 @@ def means_yes(answer: str) -> bool:
 def work_text(actions: Sequence[Action]) -> str:
     """İşlemin sorularda geçen anlatımı."""
     command = ActionKind.COMMAND
-    works = (f"{a.summary}: {a.target}" if a.kind is command else a.summary for a in actions)
+    seen = ActionKind.SCREEN  # tıklamanın yanında bildirilen okuma ayrı bir iş değildir
+    works = (
+        f"{a.summary}: {a.target}" if a.kind is command else a.summary for a in actions if a.kind != seen
+    )
     return _plain("; ".join(dict.fromkeys(works)))
 
 
@@ -320,9 +323,14 @@ def _names(action: Action) -> list[str]:
     return [n for n in dict.fromkeys(names) if n]
 
 
+_CLICKED = re.compile(r"^([^:]*):.*?(: [^:«»]+ «.*»)$", re.DOTALL)
+
+
 def target_names(actions: Sequence[Action]) -> set[str]:
     """Değiştirilecek bütün hedefler; reddedilen iş başka araçla ya da yazılışla sorulmadan geri gelmesin."""
     names = {(a.kind, name) for a in actions if changes(a) for name in _names(a)}
+    # Pencerenin başlığı iş sürerken değişir ("*Adsız - Not Defteri"); öğe, programı ve adıyla tanınır.
+    names |= {(a.kind, _CLICKED.sub(r"\1\2", a.target)) for a in actions if a.kind is ActionKind.INPUT}
     return {fold(name) for kind, name in names if kind is not ActionKind.COMMAND or not only_reads(name)}
 
 

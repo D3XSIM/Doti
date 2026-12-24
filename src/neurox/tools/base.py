@@ -77,6 +77,11 @@ class ToolContext:
     locate: Callable[[Image, str], Awaitable[tuple[float, float, float, float] | None]] | None = None
     can_stop: bool = False  # Ctrl+Alt+Esc dinleniyor; dinlenmiyorsa fare ve klavye kullanılmaz
     enable_vision: Callable[[], Awaitable[bool]] | None = None  # model resim görebilir hâle getirilir
+    # "program: başlık" sorulmadan okunabilir mi; "program: başlık: öğe" yasak değil mi? Ajan izne bağlar.
+    may_see: Callable[[str], bool] = lambda _window: True
+    may_press: Callable[[str], bool] = lambda _element: True
+    # uygulama_ac'ın açtığı, henüz kullanılmamış pencere. Liste, çünkü bağlamın kopyaları da görmeli.
+    new_windows: list[int] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -124,6 +129,7 @@ class ToolSet:
     name: str
     guide: str  # set açılınca modele giden kullanım bilgisi
     tools: Sequence[Tool]
+    forget: Callable[[], None] = lambda: None  # yeni sohbette önceki sohbetten kalanı siler
 
 
 class ToolRegistry:
@@ -151,6 +157,7 @@ class ToolRegistry:
 
     def close_sets(self) -> None:
         for tool_set in self._sets.values():
+            tool_set.forget()
             for tool in tool_set.tools:
                 self._tools.pop(tool.name, None)
 

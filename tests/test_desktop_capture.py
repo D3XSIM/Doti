@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import cmath
+import math
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -71,20 +73,39 @@ def decode(image: Image) -> tuple[int, int, bytes]:
 
 
 @pytest.mark.parametrize(
-    ("size", "max_side", "expected"),
+    ("size", "expected"),
     [
-        ((2560, 1440), 1280, (1280, 720)),
-        ((900, 1800), 1280, (640, 1280)),
-        ((641, 333), 1280, (641, 333)),
-        ((5000, 2), 1000, (1000, 1)),
+        ((3840, 2160), (1920, 1088)),
+        ((900, 1800), (896, 1792)),  # 1,6-2,1 megapiksel arası yalnızca 32'nin katına yuvarlanır
+        ((522, 452), (1344, 1184)),
+        ((120, 40), (480, 160)),  # en çok dört kat büyütülür
+        ((3, 2), (32, 32)),
     ],
 )
-def test_jpeg_is_only_ever_shrunk(size, max_side: int, expected) -> None:
-    image = to_jpeg(two_halves(*size), max_side)
+def test_jpeg_has_the_size_the_model_can_point_at(size, expected) -> None:
+    image = to_jpeg(two_halves(*size))
     width, height, pixels = decode(image)
     assert (image.mime, width, height) == ("image/jpeg", *expected)
     left, right = pixels[:4], pixels[(width - 1) * 4 : width * 4]
     assert left[2] > 200 > 60 > left[0] and right[0] > 200 > 60 > right[2]
+
+
+@pytest.mark.parametrize("size", [(522, 452), (1000, 230), (3000, 1700)])
+def test_places_in_the_jpeg_point_back_to_the_window(size) -> None:
+    width, height = size
+    origin = Box(-300, 40, width - 300, height + 40)
+    target = Box(-300 + width // 5, 40 + height // 2, -300 + width // 3, 40 + height * 3 // 4)
+    rows = bytearray(b"\xff" * (width * height * 4))
+    for y in range(target.top - 40, target.bottom - 40):
+        start = (y * width + target.left + 300) * 4
+        rows[start : start + target.width * 4] = b"\x00\x00\x00\xff" * target.width
+    wide, high, pixels = decode(to_jpeg(Picture(bytes(rows), origin)))
+    dark = [index for index, green in enumerate(pixels[1::4]) if green < 128]
+    xs, ys = [index % wide for index in dark], [index // wide for index in dark]
+    seen = (min(xs) / wide, min(ys) / high, (max(xs) + 1) / wide, (max(ys) + 1) / high)
+    found = from_relative([1000 * side for side in seen], origin)
+    for side in ("left", "top", "right", "bottom"):
+        assert abs(getattr(found, side) - getattr(target, side)) <= 1, side
 
 
 # --- pencere ----------------------------------------------------------------------------------
@@ -113,9 +134,21 @@ user32.CreateWindowExW.argtypes = [
     wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID,
 ]
 
-def new_window(left, top):
-    style = 0x90000100  # WS_POPUP | WS_VISIBLE | SS_NOTIFY (yoksa fareye saydamdır)
-    return user32.CreateWindowExW(8, "STATIC", "", style, left, top, 200, 100, *[None] * 4)
+def new_window(left, top, width=200, height=100, parent=None):
+    # WS_CHILD ya da WS_POPUP | WS_VISIBLE | SS_NOTIFY (yoksa fareye saydamdır)
+    style = 0x50000100 if parent else 0x90000100
+    return user32.CreateWindowExW(8, "STATIC", "", style, left, top, width, height, parent, *[None] * 3)
+
+kernel32 = ctypes.WinDLL("kernel32")
+kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+user32.GetGuiResources.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+objects = lambda: user32.GetGuiResources(kernel32.GetCurrentProcess(), 0)
+
+def fake_screen(area):
+    copied.append(area)
+    return b"ekran"
+
+copied = []
 """
 
 FORM = (
@@ -163,10 +196,6 @@ picture = capture.Picture(capture._print(form, double, part), part)
 assert pixel(picture, left + 2, top + 2) == "ffffffff"
 assert pixel(picture, left - 3, top + 2) == pixel(picture, left + 2, top - 3) == "f0f0f0ff"
 
-kernel32 = ctypes.WinDLL("kernel32")
-kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-user32.GetGuiResources.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-objects = lambda: user32.GetGuiResources(kernel32.GetCurrentProcess(), 0)
 before = objects()
 canvas = capture._Canvas(part)
 assert objects() == before + 2  # sayaç gerçekten sayıyor
@@ -210,14 +239,9 @@ def test_window_pixels_are_where_the_box_says() -> None:
 BLANK = (
     HELPERS
     + """
-def fake_screen(area):
-    copied.append(area)
-    return b"ekran"
-
-copied = []
 capture._copy_screen = fake_screen
+capture._print_in_time = capture._print  # pencerenin iş parçacığı burası, beklerken çizemezdi
 window = new_window(100, 100)
-started = time.monotonic()
 assert capture.grab(window, EVERYTHING).pixels == b"ekran"  # PrintWindow'dan tek renk geldi
 part = Box(120, 120, 150, 140)
 assert capture.grab(window, part).box == part
@@ -233,15 +257,80 @@ thread.join(10)
 assert hung == [b"ekran"]
 
 copied.clear()
-cover = new_window(180, 80)
+new_window(125, 135, 12, 9)
+assert capture.grab(window, Box(140, 100, 300, 200)).pixels == b"ekran"  # yanındaki pencere engel değil
+copied.clear()
 print(refusal(window))
-assert not copied  # öndeki pencerenin içeriği bununmuş gibi verilmez
+assert not copied  # öndeki pencere ne kadar küçük olsa da içeriği bununmuş gibi verilmez
+
+hidden = new_window(500, 100)
+user32.ShowWindow(hidden, 0)
+print(refusal(hidden))
+assert not copied  # önünde pencere yok, ama ekranda duran da o değil
 """
 )
 
 
 def test_blank_or_hung_window_is_copied_from_the_screen_unless_covered() -> None:
-    assert "önünde başka pencere" in run_hidden(BLANK)
+    covered, hidden = run_hidden(BLANK).splitlines()
+    assert "önünde başka pencere" in covered and "önünde başka pencere" in hidden
+
+
+FROZEN_PART = (
+    HELPERS
+    + """
+capture._copy_screen = fake_screen
+capture.windows.covering = lambda *_: []
+capture._PRINT_SECONDS = 0.5
+created, thaw = threading.Event(), threading.Event()
+
+def pump(until):
+    message = wintypes.MSG()
+    while not until():
+        while user32.PeekMessageW(ctypes.byref(message), None, 0, 0, 1):
+            user32.DispatchMessageW(ctypes.byref(message))
+        time.sleep(0.005)
+
+def frozen_part():
+    new_window(10, 10, 80, 40, parent=window)
+    created.set()
+    thaw.wait()
+    pump(lambda: not capture._late[window].is_alive())
+
+def use():
+    started = time.monotonic()
+    assert capture.grab(window, EVERYTHING).pixels == b"ekran"
+    times.append(time.monotonic() - started)
+
+def work():
+    threading.Thread(target=frozen_part, daemon=True).start()
+    created.wait()
+    use()
+    printing = capture._late[window]
+    use()
+    assert capture._responds(window) and printing.is_alive() and capture._late[window] is printing
+    held = objects()
+    thaw.set()
+    printing.join(5)
+    assert not printing.is_alive()
+    assert objects() == held - 4  # geç biten iş iki tuvalinin bitmap'ini ve DC'sini geri verdi
+    use()
+    assert capture._late[window] is printing
+
+times = []
+window = new_window(100, 100)
+worker = threading.Thread(target=work)
+worker.start()
+pump(lambda: not worker.is_alive())
+print(*times)
+"""
+)
+
+
+def test_frozen_part_inside_a_window_does_not_block_forever() -> None:
+    first, second, third = map(float, run_hidden(FROZEN_PART).split())
+    assert 0.5 <= first < 1.5
+    assert second < 0.4 and third < 0.4  # takılan iş bitene dek yenisi başlatılmaz
 
 
 # --- yazı tanıma ------------------------------------------------------------------------------
@@ -249,10 +338,11 @@ def test_blank_or_hung_window_is_copied_from_the_screen_unless_covered() -> None
 DRAW = r"""
 param($Folder)
 Add-Type -AssemblyName System.Drawing
-function Save-Picture($name, $size, $back, $front, $texts) {
+function Save-Picture($name, $size, $back, $front, $texts, $angle = 0) {
     $bitmap = New-Object Drawing.Bitmap 800, 200, ([Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $draw = [Drawing.Graphics]::FromImage($bitmap); $draw.TextRenderingHint = 'ClearTypeGridFit'
     $draw.Clear([Drawing.ColorTranslator]::FromHtml($back))
+    $draw.TranslateTransform(400, 100); $draw.RotateTransform($angle); $draw.TranslateTransform(-400, -100)
     $brush = New-Object Drawing.SolidBrush ([Drawing.ColorTranslator]::FromHtml($front))
     $font = New-Object Drawing.Font 'Segoe UI', $size
     foreach ($text in $texts) { $draw.DrawString($text[0], $font, $brush, $text[1], $text[2]) }
@@ -267,6 +357,9 @@ foreach ($size in 9, 11, 14) {
     Save-Picture "acik$size" $size 'White' 'Black' $lines
     Save-Picture "koyu$size" $size '#202020' '#E0E0E0' $lines
 }
+$menu = @(@('Dosyayı kaydet', 20, 60), @('Ayarları aç', 600, 60), @('Bağlantıyı kes', 20, 115),
+    @('Yazdır', 600, 115))
+foreach ($angle in -3, 0, 3) { Save-Picture "egik$angle" 12 'White' 'Black' $menu $angle }
 Save-Picture 'sutun' 10 'White' 'Black' @(@('Otomatik kaydet', 20, 60), @('Kapalı', 500, 60))
 """
 
@@ -309,6 +402,24 @@ def test_distant_columns_are_separate(drawings: Path) -> None:
     left, right = read_text(drawn(drawings, "sutun"))
     assert (left.text, right.text) == ("Otomatik kaydet", "Kapalı")
     assert left.box.right < -500 <= right.box.left
+
+
+@turkish
+@pytest.mark.parametrize("angle", [-3, 3])
+def test_tilted_text_is_found_where_it_is_drawn(drawings: Path, angle: int) -> None:
+    straight = read_text(drawn(drawings, "egik0"))
+    tilted = {line.text: line.box.center for line in read_text(drawn(drawings, f"egik{angle}"))}
+    assert set(tilted) == {"Dosyayı kaydet", "Ayarları aç", "Bağlantıyı kes", "Yazdır"}
+    middle = complex(-600, 400)
+    for line in straight:
+        place = middle + (complex(*line.box.center) - middle) * cmath.rect(1, math.radians(angle))
+        assert abs(complex(*tilted[line.text]) - place) < 5, line.text
+
+
+def test_tiny_angle_is_ignored() -> None:
+    box, picture = Box(10, 10, 60, 30), Box(0, 0, 4000, 2000)
+    assert ocr._turned(box, 0.19, picture) == ocr._turned(box, -0.19, picture) == box
+    assert ocr._turned(box, 0.21, picture) != box
 
 
 @turkish

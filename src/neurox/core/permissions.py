@@ -8,7 +8,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import neurox
 from neurox.core.command_guard import (
@@ -30,7 +30,7 @@ from neurox.core.links import (
     without_urls,
 )
 from neurox.core.links import spellings as web_spellings
-from neurox.core.paths import display_path, resolve_path
+from neurox.core.paths import display_path, fold, resolve_path
 from neurox.core.readonly import only_reads
 from neurox.tools.base import Action, ActionKind, ToolError
 
@@ -77,6 +77,7 @@ _FOLLOWED = Decision(
     "sitenin bağlantıları bu istekte yeniden sorulmaz.",
 )
 _FILE_KINDS = {ActionKind.READ, ActionKind.WRITE, ActionKind.DELETE}
+_WINDOW_KINDS = {ActionKind.INPUT, ActionKind.SCREEN}
 _RULE = re.compile(r"^\s*(\w+)\s*(?:\[(.+?)\])?\s*\((.*)\)\s*$", re.DOTALL)
 _WEB_PAGES = (".html", ".htm", ".xhtml", ".mht", ".mhtml", ".svg", ".url")
 _DOWNLOADS = re.compile(r"https?://|\b(curl|wget|iwr|irm|invoke-(webrequest|restmethod))\b", re.IGNORECASE)
@@ -163,6 +164,8 @@ class PathPattern:
             parts.append(None)
         self._parts = parts  # None: sıfır ya da daha çok klasör
         self.anywhere = anywhere
+        name = os.path.normcase(text.rpartition("\\")[2])
+        self._name = name if re.search(r"\w", name) else ""  # * ve ** bir dosyanın adı değildir
         self.folder = root if rest in ("", "**") else ""  # kural tek bir dosya ya da klasör içinse yolu
 
     def _skip(self, states: set[int]) -> set[int]:
@@ -191,6 +194,25 @@ class PathPattern:
     def matches(self, path: str) -> bool:
         return len(self._parts) in self._after(path)
 
+    def matches_title(self, name: str) -> Verdict:
+        """Pencere başlığında yazan ad ya da yol bu kurala giriyor mu?
+
+        Yalnızca ad yazıyorsa dosyanın klasörü bilinmez: ``C:/Gizli/*.xlsx`` için karar kullanıcınındır.
+        """
+        path = PureWindowsPath(name)
+        if path.is_absolute():
+            return Verdict.DENY if self.matches(name) else Verdict.ALLOW
+        if self._name and _fits(os.path.normcase(path.name), self._name):
+            return Verdict.ASK if re.search(r"[*?]", self._name) and not self.anywhere else Verdict.DENY
+        return Verdict.ASK if self.holds(name) else Verdict.ALLOW
+
+    def holds(self, name: str) -> bool:
+        """Bu ad, kuralın klasörünün kendisi ya da doğrudan içindeki bir öğe mi?"""
+        if not self.folder or PureWindowsPath(name).name != name:
+            return False
+        folder = Path(self.folder)
+        return os.path.normcase(name) == folder.name or (folder / name).exists()
+
     def may_match_under(self, folder: str) -> bool:
         """Klasörün içindeki bir öğe bu kurala uyabilir mi?"""
         return any(i < len(self._parts) for i in self._after(folder))
@@ -212,6 +234,18 @@ def _command_allowed_by(rule: Rule, command: str) -> bool:
     return _fits(text, pattern) or (pattern.endswith(" *") and text == pattern[:-2])
 
 
+def _window_denied_by(rule: Rule, target: str) -> bool:
+    """``chrome``: programın bütün pencereleri; ``chrome.exe: *Ziraat``, ``*Transfer Et*``: başlık, öğe."""
+    pattern = fold(rule.pattern)
+    program, _, rest = fold(target).partition(":")
+    name = program.removesuffix(".exe")
+    if pattern.removesuffix(".exe") == name:
+        return True
+    # Hedefin sonunda tıklanan öğe de yazar; başlığa yazılan kural * ile bitmese de onu kapsar.
+    named = "*" in pattern or ":" in pattern
+    return named and any(_fits(f"{p}:{rest}", f"{pattern}*") for p in (program, name))
+
+
 def _command_denied_by(rule: Rule, command: str) -> bool:
     pattern = " ".join(rule.pattern.casefold().split())
     if "*" not in pattern:
@@ -223,6 +257,31 @@ def _command_denied_by(rule: Rule, command: str) -> bool:
 _VAULTS = re.compile(
     r"(keepass\w*|bitwarden|1password|lastpass|dashlane|nordpass|enpass|protonpass|proton pass)\.exe:", re.I
 )
+
+
+_TITLE_BREAK = re.compile(r"\s+[-–—|]\s+")
+# belge.docx [Salt okunur], Raporlar ve 2 diğer sekme
+_TITLE_NOTE = re.compile(r"(?<=\S)\s*(?:[\[(][^\[\]()]*[\])]|\s(?:ve \d+ diğer sekme|and \d+ more tabs?))$")
+_CLICKED = re.compile(r": [^:«»]+ «.*»$", re.DOTALL)
+
+
+def _names_in_title(action: Action) -> set[str]:
+    """Pencere başlığının parçaları: "*.env - Not Defteri" için ``.env``, "Not Defteri" ve bütünü."""
+    title = action.target.partition(":")[2].strip()
+    if action.kind is ActionKind.INPUT:
+        title = _CLICKED.sub("", title)
+    breaks = [match.span() for match in _TITLE_BREAK.finditer(title)]
+    starts, ends = [0, *(end for _, end in breaks)], [*(start for start, _ in breaks), len(title)]
+    # Dosyanın adında da " - " geçebilir; o yüzden baştan ve sondan birleşik hâllerine de bakılır.
+    spans = {*zip(starts, ends, strict=True), *((0, e) for e in ends), *((s, len(title)) for s in starts)}
+    return {
+        _TITLE_NOTE.sub("", title[start:end].strip(" *●•\"'")).strip(" *●•\"'[]") for start, end in spans
+    } - {""}
+
+
+def _files_in_title(action: Action) -> set[str]:
+    """Başlıkta yazan dosya adları ve yollar. "Cookies - Chrome" dosya değildir."""
+    return {name for name in _names_in_title(action) if re.search(r"[._]", name)}
 
 
 def _goes_online(action: Action) -> bool:
@@ -304,6 +363,7 @@ class PermissionEngine:
         """Yeni sohbet: önceki sohbette okunanlar modelin önünde değil."""
         self.tainted = False  # oturuma web içeriği girdi
         self.touched_local_only = False  # "yalnızca yerel" içerik okundu
+        self.read_screen = False  # okunan pencerede "yalnızca yerel" içerik görünmüş olabilir
         self.links = SeenLinks()
         self._read_private = False  # dosya, komut çıktısı ya da yapıştırılan yazı okundu
         self._approved: set[str] = set()  # bu istekte bağlantılarının açılmasına evet denen sunucular
@@ -341,6 +401,14 @@ class PermissionEngine:
         """Arama gibi toplu işler her öğeyi buradan geçirir; sorulması gereken de okunmaz."""
         return self._decide_one(Action(ActionKind.READ, str(path), ""), cloud).verdict is Verdict.ALLOW
 
+    def may_see(self, window: str, *, cloud: bool = False) -> bool:
+        """Bir işlemin açtığı pencere, ayrıca sorulmadan modele gösterilebilir mi?"""
+        return self.decide([Action(ActionKind.SCREEN, window, "")], cloud=cloud).verdict is Verdict.ALLOW
+
+    def may_press(self, element: str) -> bool:
+        """Klavyenin üzerinde durduğu öğe yasak değil mi? Tuşun kendisi zaten onaylandı."""
+        return self.decide([Action(ActionKind.INPUT, element, "")]).verdict is not Verdict.DENY
+
     def _decide_one(self, action: Action, cloud: bool) -> Decision:
         block = self._hard_block(action)
         if block and block.hard:
@@ -362,6 +430,8 @@ class PermissionEngine:
         if block:
             return Decision(Verdict.ASK, f"Riskli komut: {block.reason}. Neyin silineceğini kontrol et.")
         if named is Verdict.ASK:
+            if action.kind in _WINDOW_KINDS:
+                return Decision(Verdict.ASK, "Pencerede açık dosya, reddetme kuralın olan klasörde olabilir.")
             return Decision(Verdict.ASK, "Komut, reddetme kuralın olan bir yola dokunuyor.")
         if inside:
             return Decision(
@@ -406,8 +476,9 @@ class PermissionEngine:
         return bool(done) and all(self._is_allowed_by(bound, action) for action in done)
 
     def _is_allowed_by(self, rules: Sequence[_Bound], action: Action) -> bool:
-        # Klasör kuralı, o klasördeki anahtar dosyalarını ve kendiliğinden çalışan dosyaları kapsamaz.
-        sensitive = action.kind in _FILE_KINDS and self._is_sensitive(action)
+        # Klasör kuralı, o klasördeki anahtar dosyalarını ve kendiliğinden çalışan dosyaları kapsamaz;
+        # program kuralı da o programda açık bir anahtar dosyasını.
+        sensitive = action.kind in (*_FILE_KINDS, ActionKind.SCREEN) and self._is_sensitive(action)
         return any(self._matches(r, action) and (r.is_exact or not sensitive) for r in rules)
 
     def _default(self, action: Action) -> Decision:
@@ -420,6 +491,8 @@ class PermissionEngine:
         if action.kind is ActionKind.SCREEN:
             if _VAULTS.match(action.target):
                 return Decision(Verdict.ASK, "Parola saklayan bir program.")
+            if self._is_sensitive(action):
+                return Decision(Verdict.ASK, "Pencerede parola veya anahtar içerebilecek bir dosya açık.")
             return _ALLOW
         if self.mode is Mode.EDITS:
             if action.kind is ActionKind.APP:
@@ -479,6 +552,8 @@ class PermissionEngine:
         return self._inside(target, self._secret_dirs) or bool(SECRET_NAMES.match(Path(target).name))
 
     def _is_sensitive(self, action: Action) -> bool:
+        if action.kind in _WINDOW_KINDS:
+            return any(map(self._is_secret, _files_in_title(action)))
         if self._is_secret(action.target):
             return True
         runs_later = (
@@ -533,8 +608,27 @@ class PermissionEngine:
         return any(re.search(rf"(?<!\w){name}(?!\w)", text) for name in names)
 
     def _named_paths(self, action: Action) -> Verdict:
-        """Komuttaki yollar dosya reddetme kurallarına giriyor mu? Joker, girebileceği için sorulur."""
+        """Komuttaki yollar dosya reddetme kurallarına giriyor mu? Joker, girebileceği için sorulur.
+
+        Pencerede ise başlıkta yazan dosyanın okunması yasak mı? Tıklamanın ve tuşun onu değiştirip
+        değiştirmeyeceği bilinmediği için yazma ve silme kuralında karar kullanıcınındır.
+        """
         rules = [r for r in self._deny if r.paths]
+        if action.kind in _WINDOW_KINDS:
+            files, names = _files_in_title(action), _names_in_title(action)
+            in_explorer = action.target.startswith("explorer.exe:")
+            found = set()
+            for rule in rules:
+                reads = rule.rule.kind is ActionKind.READ
+                if rule.paths is None or not (reads or action.kind is ActionKind.INPUT):
+                    continue
+                verdicts = {rule.paths.matches_title(name) for name in files}
+                if in_explorer and any(map(rule.paths.holds, names)):
+                    verdicts.add(Verdict.ASK)
+                if not reads and Verdict.DENY in verdicts:
+                    verdicts = {Verdict.ASK}
+                found |= verdicts
+            return next((v for v in (Verdict.DENY, Verdict.ASK) if v in found), Verdict.ALLOW)
         if action.kind is not ActionKind.COMMAND or not rules:
             return Verdict.ALLOW
         paths = self._paths_in(action)
@@ -592,6 +686,8 @@ class PermissionEngine:
         for action in actions:
             if self._is_local_only(action, cloud=cloud) or self._reaches_local_only(action):
                 self.touched_local_only = True
+            if action.kind is ActionKind.SCREEN and self._local_only and ":" in action.target:
+                self.read_screen = True  # başlık, görünen dosyanın klasörünü çoğu zaman söylemez
             if action.kind is ActionKind.COMMAND and _DOWNLOADS.search(action.target):
                 self.tainted = True
             if action.kind in (ActionKind.READ, ActionKind.COMMAND, ActionKind.SCREEN):
@@ -626,10 +722,8 @@ class PermissionEngine:
             if bound.folder and bound.folder != os.path.normcase(str(action.cwd or self.cwd)):
                 return False
             return (_command_denied_by if strict else _command_allowed_by)(rule, action.target)
-        if strict and action.kind in (ActionKind.INPUT, ActionKind.SCREEN) and "*" not in rule.pattern:
-            # Kontrol(chrome.exe) ya da Ekran(chrome): programın bütün pencereleri
-            name = action.target.partition(":")[0].casefold()
-            return rule.pattern.casefold().removesuffix(".exe") == name.removesuffix(".exe")
+        if strict and action.kind in _WINDOW_KINDS:
+            return _window_denied_by(rule, action.target)
         if not _WEB.match(action.target):
             return _fits(action.target.casefold(), rule.pattern.casefold())
         if strict:
@@ -641,12 +735,16 @@ class PermissionEngine:
     def suggest_rules(self, actions: Sequence[Action]) -> list[Rule]:
         """ "Hep izin ver" seçilirse eklenecek kurallar; genellenemiyorsa boş."""
         rules = []
-        for action in actions:
+        inputs = [a for a in actions if a.kind is ActionKind.INPUT]
+        if inputs and all(self._is_allowed_by([*self._allow, *self._session], a) for a in inputs):
+            return []  # soru, yazılan dosya yolu için; Kontrol kuralı onu kapsamaz
+        for action in inputs or actions:
             if action.kind is ActionKind.DELETE:
                 return []
-            if action.kind in (ActionKind.INPUT, ActionKind.SCREEN):
+            if action.kind in _WINDOW_KINDS:
                 program = action.target.partition(":")[0]
-                if _VAULTS.match(action.target) or not re.fullmatch(r"[\w .()+-]+\.exe", program):
+                secret = _VAULTS.match(action.target) or self._is_sensitive(action)
+                if secret or not re.fullmatch(r"[\w .()+-]+\.exe", program):
                     return []
                 rules.append(Rule(action.kind, f"{program}: *"))
                 continue

@@ -3,19 +3,32 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import threading
 from collections.abc import Callable
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from neurox.desktop.rules import is_foreign, refuse_field, refuse_secret, risk_of
-from neurox.desktop.session import Button, Desktop, Direction, Outcome
-from neurox.desktop.types import Halted, Window
+from neurox.core.paths import fold, resolve_path
+from neurox.desktop.rules import (
+    is_address_bar,
+    is_foreign,
+    is_path_field,
+    refuse_field,
+    refuse_secret,
+    risk_of,
+    steady,
+)
+from neurox.desktop.session import Button, Desktop, Direction, Outcome, Shown, describe, place
+from neurox.desktop.types import Halted, Role, Window
 from neurox.tools._job import finish_in_thread
 from neurox.tools.base import Action, ActionKind, Tool, ToolContext, ToolError, ToolResult, ToolSet
 
 _WINDOW = Field("", description="Pencerenin başlığından bir parça. Boş: öndeki ya da en son kullanılan")
+_FULL_PATH = re.compile(r"[A-Za-z]:[\\/]|%\w+%[\\/]")
+_NOT_ONE_PATH = re.compile(r'["<>|?*\n\t]')
+_OPENS_FILE = re.compile(r"\b(ac|open|yukle|upload|sec|select|choose|gozat|browse|ekle|insert)\b")
 _GUIDE = """Masaüstü araçları açıldı: pencereler, ekrani_oku, tikla, yaz, tus, kaydir, ekran_goruntusu.
 Nasıl çalışılır:
 1. Program açık değilse uygulama_ac ile aç.
@@ -24,6 +37,7 @@ Nasıl çalışılır:
 kalır, her adımda yeniden okuman gerekmez.
 4. Aradığın listede yoksa ekrani_oku(ara="...") dene, sonra ekran_goruntusu(bul="...").
 Klavyeyle yapılabilen işte tus ve yaz daha kısadır (hesap makinesine yaz(metin="12*5=") gibi).
+Kaydırıcıya basılmaz, yaz ile sayı yazılır.
 Dosya, komut ve web işlerini yine kendi araçlarıyla yap. Parola ve ödeme alanlarını kullanıcıya bırak.
 İşin bittiğini ancak sonuçta gördüğünde söyle."""
 
@@ -51,19 +65,36 @@ class _DesktopTool[A: BaseModel](Tool[A]):
     def __init__(self, desktop: Desktop) -> None:
         self.desktop = desktop
 
-    async def _do(self, work: Callable[[threading.Event], Outcome]) -> ToolResult:
+    async def _do(self, work: Callable[[threading.Event], Outcome], ctx: ToolContext) -> ToolResult:
+        self.desktop.may_press = ctx.may_press
         try:
             outcome = await finish_in_thread(work, lambda done: done.text)
         except Halted as halted:
             raise ToolError(f"{halted} İşlem yarım kalmış olabilir; ekrani_oku ile bak.") from None
         except (ValueError, OSError) as error:
             raise ToolError(str(error)) from None
-        return self._result(outcome)
+        return self._result(outcome, ctx)
 
-    def _result(self, outcome: Outcome) -> ToolResult:
+    def _result(self, outcome: Outcome, ctx: ToolContext) -> ToolResult:
+        """İşlem başka bir pencere açmış olabilir; onun içeriği yalnızca okunmasına izin varsa gösterilir."""
+        target = place(outcome.window) if outcome.window else ""
+        if target and target != self.desktop.approved and not ctx.may_see(target):
+            return ToolResult(
+                f"İşlem yapıldı. Şimdiki pencereyi ({outcome.window.program}) okumak ayrı izin istiyor; "
+                "gerekiyorsa ekrani_oku çağır."
+            )
         foreign = outcome.window is not None and is_foreign(outcome.window)
         images = [outcome.image] if outcome.image else []
         return ToolResult(outcome.text, images=images, untrusted=foreign, quoted=True)
+
+    def _pick(self, ctx: ToolContext, name: str = "") -> Window:
+        if ctx.new_windows:
+            self.desktop.expect(ctx.new_windows.pop())
+        return self.desktop.pick(name)
+
+    def _item(self, number: int, ctx: ToolContext) -> Shown:
+        ctx.new_windows.clear()  # model açtığı programla değil, bu pencereyle sürdürüyor
+        return self.desktop.item(number)
 
     def _touch(self, window: Window, ctx: ToolContext) -> None:
         """Fare ve klavye yalnızca kullanıcı durdurabilecekken ve dokunulabilir pencerede kullanılır."""
@@ -74,9 +105,24 @@ class _DesktopTool[A: BaseModel](Tool[A]):
             )
         self.desktop.check_touchable(window)
 
+    def _screen(self, window: Window, what: str) -> Action:
+        self.desktop.approved = place(window)
+        return Action(ActionKind.SCREEN, place(window), f"{what}: {steady(window.title)}")
 
-def _screen(window: Window, what: str) -> Action:
-    return Action(ActionKind.SCREEN, f"{window.program}: {window.title}", f"{what}: {window.title}")
+    def _input(
+        self,
+        window: Window,
+        target: str,
+        summary: str,
+        detail: str = "",
+        risk: tuple[str, bool] = ("", False),
+    ) -> list[Action]:
+        """Her işlemin sonucunda pencerenin içeriği de okunur; ikisi aynı soruda gösterilir."""
+        self.desktop.approved, (reason, grave) = place(window), risk
+        return [
+            Action(ActionKind.INPUT, target, summary, detail, risk=reason, grave=grave),
+            Action(ActionKind.SCREEN, place(window), summary),
+        ]
 
 
 # --- okuma ----------------------------------------------------------------------------------
@@ -97,20 +143,20 @@ class WindowsTool(_DesktopTool[WindowsArgs]):
         if not args.one_getir.strip():
             self.desktop.check_allowed()
             return [Action(ActionKind.SCREEN, "pencere listesi", "Açık pencereleri listele")]
-        window = self.desktop.pick(args.one_getir)
+        window = self._pick(ctx, args.one_getir)
         self._touch(window, ctx)
-        target = f"{window.program}: {window.title}"
-        return [Action(ActionKind.INPUT, target, f"Öne getir: {window.title}")]
+        return self._input(window, place(window), f"Öne getir: {steady(window.title)}")
 
     async def run(self, args: WindowsArgs, ctx: ToolContext) -> ToolResult:
         if args.one_getir.strip():
-            return await self._do(lambda stop: self.desktop.bring_front(self.desktop.current(), stop))
+            return await self._do(lambda stop: self.desktop.bring_front(self.desktop.current(), stop), ctx)
         windows = await asyncio.to_thread(self.desktop.open_windows)
         marks = {
             w.handle: " (önde)" if w.front else " (simge durumunda)" if w.minimized else "" for w in windows
         }
         lines = [f"«{w.title}» ({w.program}){marks[w.handle]}" for w in windows]
-        return ToolResult("\n".join(lines) or "Açık pencere yok.", quoted=True)
+        foreign = any(map(is_foreign, windows))  # başlığı web sayfası yazar
+        return ToolResult("\n".join(lines) or "Açık pencere yok.", untrusted=foreign, quoted=True)
 
 
 class LookArgs(BaseModel):
@@ -125,14 +171,14 @@ class LookTool(_DesktopTool[LookArgs]):
     repeatable = True
 
     def describe(self, args: LookArgs, ctx: ToolContext) -> list[Action]:
-        return [_screen(self.desktop.pick(args.pencere), "Pencereyi oku")]
+        return [self._screen(self._pick(ctx, args.pencere), "Pencereyi oku")]
 
     async def run(self, args: LookArgs, ctx: ToolContext) -> ToolResult:
         def work(_stop: threading.Event) -> Outcome:
-            window = self.desktop.current()
+            window = self.desktop.dialog(self.desktop.current())
             return Outcome(self.desktop.look(window, args.ara), window)
 
-        return await self._do(work)
+        return await self._do(work, ctx)
 
 
 class PhotoArgs(BaseModel):
@@ -153,23 +199,26 @@ class PhotoTool(_DesktopTool[PhotoArgs]):
     repeatable = True
 
     def describe(self, args: PhotoArgs, ctx: ToolContext) -> list[Action]:
-        return [_screen(self.desktop.pick(args.pencere), "Ekran görüntüsü al")]
+        return [self._screen(self._pick(ctx, args.pencere), "Ekran görüntüsü al")]
 
     async def run(self, args: PhotoArgs, ctx: ToolContext) -> ToolResult:
         if ctx.enable_vision is None or not await ctx.enable_vision():
             raise ToolError("Kullanılan model resim göremiyor. ekrani_oku ile devam et.")
-        window = await asyncio.to_thread(self.desktop.current)
+        window = await asyncio.to_thread(lambda: self.desktop.dialog(self.desktop.current()))
         picture, image = await asyncio.to_thread(self.desktop.photograph, window)
         what = args.bul.strip()
         if not what or ctx.locate is None:
-            return self._result(Outcome(f"«{window.title}» penceresinin görüntüsü ekte.", window, image))
+            return self._result(Outcome(f"«{window.title}» penceresinin görüntüsü ekte.", window, image), ctx)
         values = await ctx.locate(image, what)
-        found = self.desktop.add_found(window, picture, what, values) if values else None
-        if found is None:
+        found = values and await asyncio.to_thread(self.desktop.add_found, window, picture, what, values)
+        if not found:
             return ToolResult(
                 f"«{what}» görüntüde bulunamadı. Başka türlü tarif et ya da kaydırıp yeniden bak.", True
             )
-        return ToolResult(f"Bulundu: {found} «{what}». Basmak için tikla(no={found}).")
+        number, text = found.number, describe(found.element)
+        return self._result(
+            Outcome(f"Bulundu: {number} {text}. Basmak için tikla(no={number}).", window), ctx
+        )
 
 
 # --- işlem ----------------------------------------------------------------------------------
@@ -187,15 +236,23 @@ class ClickTool(_DesktopTool[ClickArgs]):
     repeatable = True
 
     def describe(self, args: ClickArgs, ctx: ToolContext) -> list[Action]:
-        item = self.desktop.item(args.no)
-        self._touch(item.window, ctx)
+        item = self._item(args.no, ctx)
+        window, element = item.window, item.element
+        self._touch(window, ctx)
+        if element.role is Role.SLIDER and args.tur != "sag":
+            raise ToolError(f"Kaydırıcıya basılmaz, değeri yazılır: yaz(no={args.no}, metin='30').")
+        opens = args.tur == "cift"
+        named = risk_of(window, element.name, role=element.role)
+        risk = self.desktop.opening_risk(window, element) if opens else named
+        if item.guessed:
+            reason = risk[0] or "Yeri yalnızca görüntüde bulundu, ne olduğu doğrulanamadı."
+            risk = reason, risk[1] or is_foreign(window)
         verb = {"sol": "Tıkla", "cift": "Çift tıkla", "sag": "Sağ tıkla"}[args.tur]
-        risk, grave = risk_of(item.window, item.element.name, opens=args.tur == "cift")
-        summary = f"{verb}: «{item.element.name}» ({item.element.role}, {item.window.title})"
-        return [Action(ActionKind.INPUT, item.target, summary, risk=risk, grave=grave)]
+        summary = f"{verb}: «{element.name}» ({element.role}, {steady(window.title)})"
+        return self._input(window, item.target, summary, risk=risk)
 
     async def run(self, args: ClickArgs, ctx: ToolContext) -> ToolResult:
-        return await self._do(lambda stop: self.desktop.press(args.no, args.tur, stop))
+        return await self._do(lambda stop: self.desktop.press(args.no, args.tur, stop), ctx)
 
 
 class TypeArgs(BaseModel):
@@ -212,22 +269,48 @@ class TypeTool(_DesktopTool[TypeArgs]):
     repeatable = True
 
     def describe(self, args: TypeArgs, ctx: ToolContext) -> list[Action]:
-        if not args.metin:
-            raise ToolError(
-                "metin boş olamaz. Alanı boşaltmak için: tus(tuslar='ctrl+a'), sonra tus(tuslar='delete')."
-            )
-        item = self.desktop.item(args.no) if args.no is not None else None
-        window = item.window if item else self.desktop.pick()
+        from neurox.desktop.input import check_text
+
+        if not args.metin and not args.temizle:
+            raise ToolError("metin boş olamaz. Alanı boşaltmak için: yaz(no=..., metin='', temizle=true).")
+        try:
+            text = check_text(args.metin) if args.metin else ""
+        except ValueError as error:
+            raise ToolError(str(error)) from None
+        item = self._item(args.no, ctx) if args.no is not None else None
+        window = item.window if item else self._pick(ctx)
         self._touch(window, ctx)
         if item:
-            refuse_field(args.metin, item.element, window, seen=item.picture is not None)
+            refuse_field(text, item.element, window, seen=item.picture is not None)
         else:
-            refuse_secret(args.metin, "", window, known=False)
-        where = f"«{item.element.name}» alanı, {window.title}" if item else window.title
-        target = item.target if item else f"{window.program}: {window.title}"
+            refuse_secret(text, "", window, known=False)
+        title = steady(window.title)
+        where = f"«{item.element.name}» alanı, {title}" if item else title
         extra = (" (eskisi silinir)" if args.temizle else "") + (" ve Enter'a bas" if args.enter else "")
-        risk, grave = risk_of(window)
-        return [Action(ActionKind.INPUT, target, f"Yaz{extra}: {where}", args.metin, risk=risk, grave=grave)]
+        if lines := text.count("\n"):
+            extra += f" (satır sonlarında {lines} kez Enter'a basılabilir)"
+        summary = f"Yaz{extra}: {where}"
+        actions = self._input(window, item.target if item else place(window), summary, text, risk_of(window))
+        path = self._path(window, item.element.name if item else "", text, summary, ctx)
+        return [*actions, path] if path else actions
+
+    def _path(self, window: Window, field: str, text: str, summary: str, ctx: ToolContext) -> Action | None:
+        """Aç/Kaydet kutusuna yazılan yol, dosya araçlarının izinlerinden de geçer.
+
+        Yalın ad kabul edilmez: önce "Gizli", sonra "n.txt" yazmak kutuyu o klasöre götürüp oraya kaydederdi.
+        """
+        text = text.strip().strip('"')
+        in_address_bar = is_address_bar(field, window)
+        asks_path = not field or is_path_field(field) or re.search(r"\badres|\baddress", fold(field))
+        in_box = not in_address_bar and asks_path and self.desktop.is_file_box(window)
+        if not text or not (in_address_bar or in_box):
+            return None
+        if not _FULL_PATH.match(text) or _NOT_ONE_PATH.search(text):
+            example = resolve_path("Masaüstü", ctx.cwd) / "ad.txt"
+            raise ToolError(f"Dosya kutusuna tek dosyanın tam yolunu yaz, ör. {example}")
+        reads = in_address_bar or _OPENS_FILE.search(fold(window.title))
+        kind = ActionKind.READ if reads else ActionKind.WRITE
+        return Action(kind, str(resolve_path(text, ctx.cwd)), summary)
 
     async def run(self, args: TypeArgs, ctx: ToolContext) -> ToolResult:
         item = self.desktop.item(args.no) if args.no is not None else None
@@ -236,7 +319,7 @@ class TypeTool(_DesktopTool[TypeArgs]):
             window = item.window if item else self.desktop.current()
             return self.desktop.write(args.metin, window, item, args.temizle, args.enter, stop)
 
-        return await self._do(work)
+        return await self._do(work, ctx)
 
 
 class KeysArgs(BaseModel):
@@ -256,17 +339,14 @@ class KeysTool(_DesktopTool[KeysArgs]):
             names = "+".join(key.name for key in parse_keys(args.tuslar))
         except ValueError as error:
             raise ToolError(str(error)) from None
-        window = self.desktop.pick()
+        window = self._pick(ctx)
         self._touch(window, ctx)
         keys = " ".join(args.tuslar.lower().split())
-        risk, grave = risk_of(window, keys=names)
-        target = f"{window.program}: {window.title}"
-        return [
-            Action(ActionKind.INPUT, target, f"Tuşa bas: {keys} ({window.title})", risk=risk, grave=grave)
-        ]
+        risk = risk_of(window, keys=names)
+        return self._input(window, place(window), f"Tuşa bas: {keys} ({steady(window.title)})", risk=risk)
 
     async def run(self, args: KeysArgs, ctx: ToolContext) -> ToolResult:
-        return await self._do(lambda stop: self.desktop.keys(args.tuslar, self.desktop.current(), stop))
+        return await self._do(lambda stop: self.desktop.keys(args.tuslar, self.desktop.current(), stop), ctx)
 
 
 class ScrollArgs(BaseModel):
@@ -282,12 +362,11 @@ class ScrollTool(_DesktopTool[ScrollArgs]):
     repeatable = True
 
     def describe(self, args: ScrollArgs, ctx: ToolContext) -> list[Action]:
-        item = self.desktop.item(args.no) if args.no is not None else None
-        window = item.window if item else self.desktop.pick()
+        item = self._item(args.no, ctx) if args.no is not None else None
+        window = item.window if item else self._pick(ctx)
         self._touch(window, ctx)
         way = "aşağı" if args.yon == "asagi" else "yukarı"
-        target = f"{window.program}: {window.title}"
-        return [Action(ActionKind.INPUT, target, f"Kaydır ({way}): {window.title}")]
+        return self._input(window, place(window), f"Kaydır ({way}): {steady(window.title)}")
 
     async def run(self, args: ScrollArgs, ctx: ToolContext) -> ToolResult:
         item = self.desktop.item(args.no) if args.no is not None else None
@@ -296,10 +375,10 @@ class ScrollTool(_DesktopTool[ScrollArgs]):
             window = item.window if item else self.desktop.current()
             return self.desktop.scroll(args.yon, args.sayfa, window, item, stop)
 
-        return await self._do(work)
+        return await self._do(work, ctx)
 
 
 def desktop_set(desktop: Desktop | None = None) -> ToolSet:
     desktop = desktop or Desktop()
     tools = (WindowsTool, LookTool, ClickTool, TypeTool, KeysTool, ScrollTool, PhotoTool)
-    return ToolSet("masaustu", _GUIDE, [tool(desktop) for tool in tools])
+    return ToolSet("masaustu", _GUIDE, [tool(desktop) for tool in tools], desktop.forget)

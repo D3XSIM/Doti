@@ -15,10 +15,13 @@ from rich.console import Console
 from neurox import __version__
 from neurox.cli.view import DenyAll, View
 from neurox.core.config import Settings, SettingsError, undo_dir
+from neurox.core.events import Notice
 from neurox.core.permissions import Mode, Rule
 
 if TYPE_CHECKING:
     from prompt_toolkit import PromptSession
+
+    from neurox.core.agent import Agent
 
 _CLOUD = ["openai", "gemini", "claude", "grok"]
 _KEYS = [*_CLOUD, "uyumlu", "tavily"]  # tavily: isteğe bağlı arama servisi
@@ -142,6 +145,31 @@ def _open_prompt() -> PromptSession[str] | None:
         return None
 
 
+async def _run_once(agent: Agent, view: View, text: str) -> int:
+    """Tek isteği yapar. Ctrl+Alt+Esc işi durdurur; dinlenemiyorsa fare ve klavye kullanılmaz."""
+    from neurox.desktop.guard import EmergencyStop
+
+    async def turn() -> int:
+        failed = False
+        async for event in agent.run(text):
+            view.show(event)
+            failed = getattr(event, "reason", "tamam") != "tamam"
+        return int(failed)
+
+    loop, job = asyncio.get_running_loop(), asyncio.create_task(turn())
+    emergency = EmergencyStop()
+    agent.context.can_stop = emergency.start(lambda: loop.call_soon_threadsafe(job.cancel))
+    try:
+        return await job
+    except asyncio.CancelledError:
+        if (current := asyncio.current_task()) and current.cancelling():
+            raise  # Ctrl+C
+        view.show(Notice("Durduruldu.", "uyarı"))
+        return 1
+    finally:
+        emergency.close()
+
+
 async def _run(options: argparse.Namespace, settings: Settings, console: Console) -> int:
     # Ağır modüller burada yüklenir ki `neurox --help` ve anahtar komutları hızlı açılsın.
     from neurox.cli.backend import Backend, BackendError
@@ -199,11 +227,7 @@ async def _run(options: argparse.Namespace, settings: Settings, console: Console
         if chat:
             await chat.run()
             return 0
-        failed = False
-        async for event in agent.run(options.istek):
-            view.show(event)
-            failed = getattr(event, "reason", "tamam") not in ("tamam",)
-        return int(failed)
+        return await _run_once(agent, view, options.istek)
     except (BackendError, EngineError, KeyStoreError, ProviderError, SettingsError, ValueError) as error:
         console.print(str(error), style="red", markup=False)
         return 1

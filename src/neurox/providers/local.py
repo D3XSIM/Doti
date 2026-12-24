@@ -172,14 +172,11 @@ class ChatCompletionsProvider(Provider):
     async def stream(
         self, messages: Sequence[Message], tools: Sequence[ToolSpec], options: GenOptions
     ) -> AsyncIterator[StreamEvent]:
-        payload = self._build_payload(messages, tools, options)
-        # Araçlar kapalıyken de ayıklanır: ham <tool_call> metni kullanıcıya görünmesin.
-        recoverable = {tool.name: tool.parameters for tool in tools}
         for attempt in range(1, _MAX_ATTEMPTS + 1):
             started = False
             try:
                 # aclosing: tüketici akışı yarıda bırakırsa HTTP bağlantısı hemen kapanır.
-                async with aclosing(self._stream_once(payload, recoverable)) as events:
+                async with aclosing(self._stream_once(messages, tools, options)) as events:
                     async for event in events:
                         started = True
                         yield event
@@ -191,10 +188,13 @@ class ChatCompletionsProvider(Provider):
                 await asyncio.sleep(min(delay, _MAX_RETRY_WAIT))
 
     async def _stream_once(
-        self, payload: dict[str, Any], tools: Mapping[str, dict[str, Any]]
+        self, messages: Sequence[Message], tools: Sequence[ToolSpec], options: GenOptions
     ) -> AsyncGenerator[StreamEvent, None]:
         await self._ensure_engine()
-        reply = _ReplyBuilder(tools)
+        # Motor yeniden açılırken görüntü dosyasını bırakmış olabilir; istek ondan önce hazırlanmaz.
+        payload = self._build_payload(messages, tools, options)
+        # Araçlar kapalıyken de ayıklanır: ham <tool_call> metni kullanıcıya görünmesin.
+        reply = _ReplyBuilder({tool.name: tool.parameters for tool in tools})
         try:
             async with self._client.stream(
                 "POST", self._url("/chat/completions"), json=payload, headers=self._headers()

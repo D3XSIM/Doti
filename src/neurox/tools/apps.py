@@ -107,7 +107,7 @@ class OpenTool(Tool[OpenArgs]):
         text = await finish_in_thread(
             lambda stop: self._open(args.hedef, ctx, stop), lambda text: f"İptal geldiğinde açılmıştı. {text}"
         )
-        return ToolResult(text)
+        return ToolResult(text, quoted=True)  # pencerenin başlığını açılan sayfa ya da belge yazar
 
     def _open(self, text: str, ctx: ToolContext, stop: threading.Event) -> str:
         target = _find_target(text, ctx)
@@ -121,13 +121,14 @@ class OpenTool(Tool[OpenArgs]):
             launch(target.launch)
         except OSError as exc:
             raise ToolError(f"Açılamadı: {target.label} ({exc.strerror or exc})") from exc
-        window = _wait_for_window(before, front, stop)
-        if window is None:
+        window, name = _wait_for_window(before, front, stop)
+        ctx.new_windows[:] = [window] if window else []
+        if not window:
             return (
                 f"Açma isteği Windows'a iletildi: {target.label}. Yeni bir pencere görülmedi; "
                 "açıldığı doğrulanamadı. Kullanıcıya ekranda görüp görmediğini sor."
             )
-        return f"Açma isteği iletildi: {target.label}. Öne gelen pencere: {window}"
+        return f"Açma isteği iletildi: {target.label}. Öne gelen pencere: {name}"
 
 
 # --- hedefi bulma ---------------------------------------------------------------------------
@@ -359,7 +360,7 @@ def foreground_window() -> int:
     return _user32.GetForegroundWindow() or 0
 
 
-def _wait_for_window(before: dict[int, str], front: int, stop: threading.Event) -> str | None:
+def _wait_for_window(before: dict[int, str], front: int, stop: threading.Event) -> tuple[int, str]:
     """Yeni açılan ya da öne gelen pencere; açık bir tarayıcı yeni pencere açmayıp öne gelebilir."""
     deadline = time.monotonic() + WINDOW_WAIT_SECONDS
     while time.monotonic() < deadline and not stop.is_set():
@@ -369,9 +370,9 @@ def _wait_for_window(before: dict[int, str], front: int, stop: threading.Event) 
         if current != front and current in windows:
             opened.insert(0, current)
         if opened:
-            return f"'{windows[opened[0]]}' ({_process_name(opened[0])})"
+            return opened[0], f"'{windows[opened[0]]}' ({_process_name(opened[0])})"
         time.sleep(0.2)
-    return None
+    return 0, ""
 
 
 def _process_name(window: int) -> str:

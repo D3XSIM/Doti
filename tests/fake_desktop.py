@@ -27,6 +27,7 @@ class World:
     """``Desktop``un gördüğü her şey. ``on_press`` öğeye basılınca ne olacağını söyler."""
 
     TERMINALS = frozenset({"cmd.exe"})
+    POPUP_CLASSES = frozenset({"#32768"})
 
     def __init__(self, *windows: Window) -> None:
         self.windows = {w.handle: w for w in windows}
@@ -44,12 +45,16 @@ class World:
         self.can_activate = True
         self.patterns = True  # öğelerin kendi basma yöntemi var
         self.on_press: dict[str, Callable[[], None]] = {}
+        self.hung: set[int] = set()
+        self.silent: set[int] = set()  # içeriği okunamayan pencereler
+        self.covered: set[str] = set()  # üstünde başka bir öğe duranlar
+        self.files: dict = {}  # Dosya Gezgini'nde o adla görünenler: klasör mü
         self.log: list[tuple] = []  # sırayla yapılanlar
 
     def desktop(self) -> Desktop:
-        return Desktop(
-            self, self, self, SimpleNamespace(game_running=lambda: self.game, UserWatch=_Watch), self.hands
-        )
+        guard = SimpleNamespace(game_running=lambda: self.game, UserWatch=_Watch)
+        shell = SimpleNamespace(files_named=lambda *_: self.files)
+        return Desktop(self, self, self, guard, self.hands, shell)
 
     def add(self, new: Window, *elements: Element, front: bool = True) -> None:
         self.windows[new.handle] = new
@@ -111,13 +116,25 @@ class World:
     def own_windows(self) -> set[int]:
         return self.own
 
+    def is_hung(self, handle: int) -> bool:
+        return handle in self.hung
+
     # uia.py
     def read(self, handle: int):
+        if handle in self.silent:
+            return SimpleNamespace(elements=[], complete=False)
         return SimpleNamespace(elements=list(self.elements[handle]), complete=True)
 
     def current(self, key) -> Element | None:
         place = self.find(key)
-        return self.elements[place[0]][place[1]] if place else None
+        return self.elements[place[0]][place[1]] if place and place[0] not in self.hung else None
+
+    def at(self, point) -> Element | None:
+        inside = [e for e in self.elements.get(self.front, []) if e.box.contains(point)]
+        return min(inside, key=lambda e: e.box.width * e.box.height, default=None)
+
+    def is_at(self, key, _point) -> bool | None:
+        return key not in self.covered
 
     def press(self, key) -> bool:
         if not self.patterns:
@@ -164,7 +181,7 @@ class World:
         return self.lines
 
     def to_jpeg(self, _picture) -> Image:
-        return Image("image/jpeg", "AAAA")
+        return Image(b"\xff\xd8", "image/jpeg")
 
     def from_relative(self, values, box: Box) -> Box:
         x1, y1, x2, y2 = values
@@ -195,6 +212,7 @@ class World:
             def press(self, keys):
                 check()
                 world.log.append(("tuş", keys))
+                world.on_press.get(keys, lambda: None)()
 
             def scroll(self, point, notches):
                 check()

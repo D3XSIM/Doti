@@ -71,6 +71,7 @@ _SUBSCRIBES = re.compile(r"\babone ol\w*|\bsubscribe\b")
 # Onay kutusunun, "Evet"in geri dönüşü olmadığını söyleyen yazısı
 _FOR_GOOD = re.compile(r"kalici olarak|\bpermanently|bicimlendir\w*.*\bsil|\bformatting\b.*\berase")
 _CANCELS = re.compile(r"(?:hayir|iptal|vazgec|kapat|no|cancel|close)\b")
+_ONLY_HELPS = re.compile(r"(?:gozat|browse|yardim|help)\b")
 _LASTING = re.compile(
     r"\bsil(?:in|me)?\b|\bkaldir|\bgonder|\bsifirla|\bbicimlendir|\bpaylas|\byayinla|\bkaydetme\b|\bbosalt"
     r"|\bdelete|\bremove|\buninstall|\bsend\b|\breset|\bformat\b|\bshare\b|\bpublish|\bdiscard|don.t save"
@@ -164,6 +165,11 @@ def path_fields(elements: Iterable[Element]) -> list[Element]:
     picks = any(e.role is Role.BUTTON and _PICKS_FOLDER.match(plain(e.name)) for e in elements)
     is_wanted = is_path_field if picks else lambda name: bool(_FILE_NAME.search(fold(name)))
     return [e for e in elements if e.role in TYPABLE and is_wanted(e.name)]
+
+
+def may_commit(button: str) -> bool:
+    """Dosya kutusunun bu düğmesi yazılı yolu kullanabilir mi? Programlar düğmeye kendi adını verebilir."""
+    return not (_CANCELS.match(plain(button)) or _ONLY_HELPS.match(plain(button)))
 
 
 def may_send_form(field: str, buttons: Iterable[str]) -> bool:

@@ -1,5 +1,7 @@
 """Masaüstü araçları: izin sorusunda ne yazdığı, onaylanan pencere, set açma, ajanla birlikte çalışma."""
 
+import threading
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -468,6 +470,97 @@ async def test_permission_for_a_path_ends_with_that_save(tmp_path, world):
     assert writes == [True, False, False, True]
 
 
+@pytest.mark.parametrize("keys", ["alt+k", "alt+shift+k", "k", "space", "shift+enter", "ctrl+enter"])
+async def test_waiting_path_is_not_saved_with_another_key(tmp_path, world, keys):
+    save_box(world, value=str(tmp_path / "gizli" / "n.txt"))
+    world.change("kaydet", shortcut="k")
+    world.focus_key = "kaydet"
+    agent, _ = make(tmp_path, world, [call("ekrani_oku"), call("tus", tuslar=keys), says("tamam")])
+    done = await results(agent, "kaydet")
+    assert done[1].is_error and not world.log
+
+
+async def test_permission_for_one_path_does_not_submit_another(tmp_path, world):
+    """Klavye "Etiketler"deydi: izin sorulan yol oraya yazılır, Enter ise addaki yola kaydederdi."""
+    save_box(world, value=str(tmp_path / "gizli" / "n.txt"))
+    world.elements[5].append(element("etiket", "Etiketler:", Role.EDIT))
+    world.focus_key = "etiket"
+    script = [call("ekrani_oku"), call("yaz", metin=str(tmp_path / "ok.txt"), enter=True), says("tamam")]
+    agent, _ = make(tmp_path, world, script)
+    done = await results(agent, "ok.txt olarak kaydet")
+    assert "Enter'a basılmadı" in done[1].text and ("tuş", "enter") not in world.log
+
+
+@pytest.mark.parametrize("name", ["Klasör Seç", "Ekle", "İçe Aktar", "Farklı Kaydet"])
+def test_any_button_that_is_not_a_way_out_may_use_the_path(world, ctx, tmp_path, name):
+    save_box(world, value=str(tmp_path / "n.txt"))
+    world.change("kaydet", name=name)
+    tools = tools_of(world)
+    tools["tikla"].desktop.look(world.windows[5])
+    assert len(every_action(tools, ctx, "tikla", no=3)) == 3
+    assert len(every_action(tools, ctx, "tikla", no=4)) == 2  # İptal
+
+
+SAVED = [{"enter": True}, "enter", "return", "giriş"]
+
+
+@pytest.mark.parametrize("how", SAVED)
+async def test_permission_ends_however_the_save_was_sent(tmp_path, world, how):
+    save_box(world)
+    path = str(tmp_path / "rapor.txt")
+    extra = how if isinstance(how, dict) else {}
+    keys = [] if extra else [call("tus", tuslar=how)]
+    script = [call("ekrani_oku"), call("yaz", metin=path, no=1, **extra), *keys, call("tikla", no=3)]
+    approver = FakeApprover(*[Answer.ONCE] * 3)
+    agent, _ = make(tmp_path, world, [*script, says("tamam")], Mode.NORMAL, approver)
+    await results(agent, "rapor.txt olarak kaydet")
+    assert ActionKind.WRITE in [action.kind for action in approver.requests[-1].actions]
+
+
+def test_permission_for_a_path_does_not_pass_to_another_box_or_chat(world, ctx, tmp_path):
+    save_box(world, value=str(tmp_path / "n.txt"))
+    tools = tools_of(world)
+    desktop = tools["tikla"].desktop
+    desktop.look(world.windows[5])
+    path = str((tmp_path / "n.txt").resolve())
+    for handle, count in ((5, 2), (9, 3)):
+        desktop.typed_path = ActionKind.WRITE, path, handle
+        assert len(every_action(tools, ctx, "tikla", no=3)) == count
+    desktop.forget()
+    assert not any(desktop.typed_path) and not desktop.approved_path
+
+
+async def test_choosing_the_file_type_does_not_ask_for_the_path_again(tmp_path, world):
+    save_box(world)
+    world.elements[5].append(element("tür", "Kayıt türü:", Role.COMBO))
+    world.fixed.add("tür")
+    script = [call("ekrani_oku"), call("yaz", metin=str(tmp_path / "a.png"), no=1)]
+    script += [call("yaz", metin="PNG", no=14), call("tikla", no=3), says("tamam")]
+    approver = FakeApprover(*[Answer.ONCE] * 3)
+    agent, _ = make(tmp_path, world, script, Mode.NORMAL, approver)
+    await results(agent, "a.png olarak kaydet")
+    writes = [ActionKind.WRITE in [action.kind for action in r.actions] for r in approver.requests]
+    assert writes == [True, False, False] and world.log[-1] == ("bas", "kaydet")
+
+
+def test_unnamed_field_of_a_settings_box_takes_any_text(world, ctx):
+    fields = [element("yer", "Geçici klasör:", Role.EDIT), replace(element("sayı", role=Role.EDIT), name="")]
+    world.add(window(5, "Seçenekler", "app.exe", class_name="#32770"), *fields, element("tamam", "Tamam"))
+    tools = tools_of(world)
+    desktop = tools["yaz"].desktop
+    desktop.look(world.windows[5])
+    assert len(every_action(tools, ctx, "yaz", no=desktop._numbers["sayı"], metin="30")) == 2
+    world.focus_key = "sayı"
+    desktop.write("30", world.windows[5], None, False, False, threading.Event())
+    assert world.log == [("yaz", "30")]
+    save_box(world)
+    world.change("ara", name="")  # dosya kutusunda ise adsız alan ad alanı olabilir
+    desktop.look(world.windows[5])
+    with pytest.raises(ToolError, match="tam yolunu") as refused:
+        act(tools, ctx, "yaz", no=desktop._numbers["ara"], metin="30")
+    assert "numarasını" not in str(refused.value)
+
+
 async def test_path_typed_with_permission_is_not_asked_again_by_the_button(tmp_path, world):
     save_box(world)
     path = str(tmp_path / "rapor.txt")
@@ -501,6 +594,7 @@ def test_folder_field_of_a_settings_box_does_not_block_its_button(world, ctx, fo
         assert [a.kind for a in actions] == [ActionKind.INPUT, ActionKind.SCREEN]
     world.change("tamam", name="Klasör Seç")
     world.change("yer", value="C:\\Windows\\Temp")
+    tools["tikla"].desktop.look(world.windows[5])
     assert len(every_action(tools, ctx, "tikla", no=2)) == 3  # burada seçilen klasörün kendisi
 
 

@@ -6,6 +6,7 @@ değiştiyse ya da kaybolduysa işlem yapılmaz. Buradaki yöntemler eşzamanlı
 
 from __future__ import annotations
 
+import os
 import re
 import threading
 import time
@@ -16,7 +17,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from neurox.core.messages import Image
-from neurox.core.paths import DOCUMENT_SUFFIXES, fold
+from neurox.core.paths import DOCUMENT_SUFFIXES, fold, resolve_path
 from neurox.desktop.rules import (
     LAUNCHERS,
     TYPABLE,
@@ -26,6 +27,7 @@ from neurox.desktop.rules import (
     is_file_view,
     is_foreign,
     is_path_field,
+    may_commit,
     may_send_form,
     path_fields,
     plain,
@@ -62,7 +64,9 @@ _NEEDS_PATH = (
     "Dosya kutusuna ve adres çubuğuna tuşla yazılmaz, yapıştırılmaz. yaz(no=..., metin=...) ile o alanın "
     "numarasını ve tam yolu ver."
 )
+_CLICK_IT = "Kutuda bir dosya yolu hazır duruyor. Düğmesine tuşla değil, tikla(no=...) ile bas."
 _BEHIND = "Önünde bir iletişim kutusu açık. Önce ekrani_oku ile onu oku ve cevapla."
+NO_PATH: tuple[str, str, int] = "", "", 0
 _SEPARATORS = {"\n": "enter", "\t": "tab"}
 _FRAMES = (Role.DOCUMENT, Role.TEXT, Role.IMAGE, Role.OTHER)  # basınca ne olacağı adından anlaşılmayanlar
 _MINIMIZED = "Pencere simge durumunda, içeriği okunamıyor. Önce pencereler(one_getir=...) çağır."
@@ -125,7 +129,7 @@ class Desktop:
         self._watch: Any = None
         self.approved = ""  # kullanıcının okunmasına izin verdiği pencere (``place``)
         self.approved_path = ""  # yazılması ya da açılması için izin sorulan dosya yolu
-        self.typed_path: tuple[str, str] = "", ""  # izniyle kutuya yazılan yol: (izin türü, yol)
+        self.typed_path = NO_PATH  # izniyle kutuya yazılan yol: (izin türü, yol, pencere)
         self.may_press: Callable[[str], bool] = lambda _element: True  # reddetme kuralı yok mu
         self.may_see: Callable[[str], bool] = lambda _window: True  # sorulmadan okunabilir mi
         self.may_read: Callable[[Path], bool] = lambda _path: True  # klasör sorulmadan açılabilir mi
@@ -144,6 +148,7 @@ class Desktop:
         self._known.clear()
         self._shown.clear()
         self._openers.clear()
+        self.approved_path, self.typed_path = "", NO_PATH
 
     # --- parçalar: ağır modüller ilk kullanımda yüklenir ------------------------------------
 
@@ -252,21 +257,32 @@ class Desktop:
 
     def tool_windows(self, listed: Sequence[Window]) -> list[Window]:
         """Kullanılan programın, görev çubuğunda düğmesi olmadığı için ``listed``da bulunmayan pencereleri."""
+        if not (main := self._current):
+            return []
+        while owner := self.windows.owner_of(main):  # kullanılan pencere de bir araç penceresi olabilir
+            main = owner
+        found = {p.handle: p for p in self.windows.popups(main)}
+        if current := self.windows.window(self._current):
+            found.setdefault(current.handle, current)
         known = {w.handle for w in listed} | self.windows.own_windows()
-        popups = self.windows.popups(self._current) if self._current else []
         menus = self.windows.POPUP_CLASSES
-        return [p for p in popups if p.title and p.handle not in known and p.class_name not in menus]
+        return [p for p in found.values() if p.title and p.handle not in known and p.class_name not in menus]
 
     def dialog(self, window: Window) -> Window:
         """Pencereyi kilitleyen iletişim kutusu, yoksa kendisi."""
         return self.windows.dialog_of(window.handle) or window
 
-    def is_file_box(self, window: Window) -> bool:
-        """Dosya adı sorulan Aç/Kaydet kutusu mu? Okunamayan kutu öyle sayılır."""
+    def is_file_box(self, window: Window, *, strict: bool = False) -> bool:
+        """Dosya adı sorulan Aç/Kaydet kutusu mu? Okunamayan kutu öyle sayılır.
+
+        ``strict``: içinde yalnızca "Geçici klasör" gibi bir alan olan ayar kutusu sayılmaz.
+        """
         if window.class_name != "#32770":
             return False
         reading = self.automation.read(window.handle)
-        return not reading.complete or not reading.elements or any(map(_takes_path, reading.elements))
+        if not reading.complete or not reading.elements:
+            return True
+        return bool(path_fields(reading.elements)) if strict else any(map(_takes_path, reading.elements))
 
     def takes_path(self, focused: Element | None, window: Window) -> bool:
         """Buraya yazılan, Enter'la kaydedilecek ya da açılacak dosyanın yolu mu olur?"""
@@ -274,8 +290,11 @@ class Desktop:
             return self.is_file_box(window)
         if focused.role not in TYPABLE:
             return False
-        named = is_address_bar(focused.name, window) or not focused.name or is_path_field(focused.name)
-        return named and (is_address_bar(focused.name, window) or self.is_file_box(window))
+        if is_address_bar(focused.name, window):
+            return True
+        if focused.name and not is_path_field(focused.name):
+            return False
+        return self.is_file_box(window, strict=not focused.name)
 
     def waiting_path(self, window: Window) -> str:
         """Enter'ın ya da Kaydet'in kullanacağı, kutunun ad alanında duran yol.
@@ -286,6 +305,19 @@ class Desktop:
             return ""
         fields = path_fields(self.automation.read(window.handle).elements)
         return next((e.value.strip() for e in fields if re.search(r"[\\/]", e.value)), "")
+
+    def is_approved(self, path: str, window: Window) -> bool:
+        """Bu yolun izni bu pencere için soruldu mu? Harf büyüklüğü ve bağlantılar fark etmez."""
+        path = os.path.expandvars(path.strip().strip('"'))
+        if not os.path.isabs(path):
+            return False
+        try:
+            wanted = os.path.normcase(resolve_path(path, Path.cwd()))
+        except ToolError:
+            return False
+        _, typed, handle = self.typed_path
+        asked = [self.approved_path, typed if handle == window.handle else ""]
+        return wanted in [os.path.normcase(each) for each in asked if each]
 
     def in_address_bar(self, window: Window) -> bool:
         focused = self.automation.focused()
@@ -609,7 +641,7 @@ class Desktop:
 
     def bring_front(self, window: Window, stop: threading.Event) -> Outcome:
         work = _Work(self, window, stop)
-        work.activate()
+        work.activate(itself=True)
         fresh = self._refreshed(window.handle)
         return Outcome(f"Öne getirildi.\n{self.look(fresh)}", self.dialog(fresh))
 
@@ -871,8 +903,9 @@ class _Work:
 
     # --- fare ve klavye ---
 
-    def activate(self) -> None:
-        if self.is_front():
+    def activate(self, *, itself: bool = False) -> None:
+        """``itself``: önünde kendi araç penceresi duruyorsa da asıl pencere öne gelir."""
+        if self._front() == self.window.handle or (not itself and self.is_front()):
             return
         activate = self._desktop.windows.activate
         if not activate(self.window.handle):
@@ -978,8 +1011,21 @@ class _Work:
         if not self._desktop.approved_path and self._desktop.takes_path(focused, window):
             raise ToolError(_NEEDS_PATH)
         self._check_rules(focused)
+        self._check_letters(piece, focused, window)
         refuse_secret(piece, _field_name(focused, window), window, known=focused is not None)
         self._hands.type_text(piece)
+
+    def _check_letters(self, piece: str, focused: Element | None, window: Window) -> None:
+        """Klavye yazı alanında değilse yazılan harf bir düğmenin kısayolu olabilir."""
+        role = focused.role if focused else None
+        if role in TYPABLE:
+            return
+        if role in (Role.BUTTON, Role.LINK) and (
+            window.class_name == "#32770" or (" " in piece and self._desktop.risk(window, focused)[0])
+        ):
+            raise ToolError(f"Klavye bir {role} üzerinde, yazı alanında değil. Alanın numarasını (no) ver.")
+        for letter in sorted(set(piece)):
+            self._check_shortcut(letter, set(), role, window)
 
     def _check_rules(self, focused: Element | None) -> None:
         target = place(self._target())
@@ -1035,6 +1081,8 @@ class _Work:
             raise ToolError(_NEEDS_PATH)
         if last == "enter":
             self._check_enter(focused, window)
+        if focused and presses and role is Role.BUTTON and last != "enter":
+            self._check_commit(focused.name, window)
         if presses or types or pastes or last in ("backspace", "delete"):
             value = focused.value if focused and presses else ""
             refuse_secret(value, _field_name(focused, window), window, known=focused is not None)
@@ -1048,6 +1096,11 @@ class _Work:
                 )
         self._hands.press(keys)
 
+    def _check_commit(self, button: str, window: Window) -> None:
+        """Yolun izni yalnızca tikla ile Enter'da sorulur."""
+        if may_commit(button) and self._desktop.waiting_path(window):
+            raise ToolError(_CLICK_IT)
+
     def _is_menu_open(self, role: Role | None) -> bool:
         """Fareyle açılan menüde klavye odağı eski yerinde görünebilir; harf yine menüye gider."""
         if role is Role.MENU:
@@ -1056,9 +1109,10 @@ class _Work:
         return role not in TYPABLE and any(s.part != s.window.handle for s in rows)
 
     def _check_shortcut(self, last: str, held: set[str], role: Role | None, window: Window) -> None:
-        """Alt+harf, kutuda ise harfin kendisi, o harfle gösterilen düğmeye basar."""
-        in_box = window.class_name == "#32770"
-        if len(last) != 1 or not (held == {"alt"} or (in_box and role not in TYPABLE and not held)):
+        """Alt+harf o harfli düğmeye basar; klavye yazı alanında değilse harfin kendisi de basar."""
+        in_box, held = window.class_name == "#32770", held - {"shift"}  # Shift düğmenin harfini değiştirmez
+        may_be_text = (*TYPABLE, *(() if in_box else (Role.OTHER, None)))
+        if len(last) != 1 or not (held == {"alt"} or (not held and role not in may_be_text)):
             return
         letter, texts = fold(last), [s.element.name for s in self.now.shown]
         for item in self.now.shown:
@@ -1068,33 +1122,34 @@ class _Work:
             marked = element.shortcut or fold("".join(re.findall(r"&(\w)", element.name)[:1]))
             if not marked and in_box:  # harfini bildirmeyen kutu düğmesi; hangi harf olduğu bilinmiyor
                 marked = "".join(word[0] for word in plain(element.name).split())
-            if letter not in marked:
+            if not letter.strip() or letter not in marked:
                 continue
+            if in_box:
+                self._check_commit(element.name, window)
             if self._desktop.risk(item.window, element, texts)[0] or not self._desktop.may_press(item.target):
                 raise ToolError(
-                    "Bu kısayol, sorulması gereken bir düğmeye basar. Gerçekten o düğme gerekiyorsa "
+                    "Bu tuş, sorulması gereken bir düğmenin kısayolu olabilir. Gerçekten o düğme gerekiyorsa "
                     "numarasıyla tikla."
                 )
 
     def _check_enter(self, focused: Element | None, window: Window) -> None:
         """Enter, klavye başka bir yerdeyken de formu gönderir ya da kutunun varsayılan düğmesine basar."""
-        desktop, own = self._desktop, (Role.BUTTON, Role.LINK, Role.MENU, Role.ITEM, Role.TREE, Role.TAB)
-        if focused and focused.role in own:
-            return
-        if focused and is_address_bar(focused.name, window):
-            folder = Path(focused.value.strip())
-            if (
-                not desktop.approved_path
-                and desktop.typed_path[1] != str(folder)
-                and not desktop.may_read(folder)
-            ):
+        desktop, name = self._desktop, focused.name if focused and focused.role in TYPABLE else ""
+        is_button = focused is not None and focused.role in (Role.BUTTON, Role.LINK, Role.MENU)
+        if focused and name and is_address_bar(name, window):
+            folder = focused.value.strip()
+            if not desktop.is_approved(folder, window) and not desktop.may_read(_resolved(folder)):
                 raise ToolError(f"Bu klasörü açmak ayrı izin istiyor. {_NEEDS_PATH}")
-        elif desktop.waiting_path(window) and not desktop.approved_path:
-            raise ToolError(_NEEDS_PATH)
+        elif not (is_button and focused and not may_commit(focused.name)):
+            path = desktop.waiting_path(window)
+            if path and not desktop.is_approved(path, window):
+                raise ToolError(_NEEDS_PATH)
+        if is_button:
+            return  # yalnızca kendi işini yapar
         shown = [s.element for s in self.now.shown]
         texts, buttons = [e.name for e in shown], [e.name for e in shown if e.role is Role.BUTTON]
         loses = window.class_name == "#32770" and any(confirms_loss(name, texts) for name in buttons)
-        if loses or may_send_form(focused.name if focused else "", buttons):
+        if loses or may_send_form(name, buttons):
             raise ToolError(
                 "Buradaki Enter, para harcatan ya da geri dönüşü olmayan bir düğmeye basabilir. Formu kendi "
                 "düğmesiyle gönder (ör. Ara, Giriş yap): tikla(no=...)."
@@ -1106,7 +1161,8 @@ class _Work:
         if self._target().handle in self.now.withheld:
             raise ToolError(
                 "Tuşlar, programın okunması ayrı izin isteyen öteki penceresine gider. Orada çalışacaksan "
-                "pencereler ile adına bak, ekrani_oku(pencere=...) ile onu seç."
+                "pencereler ile adına bak, ekrani_oku(pencere=...) ile onu seç. Asıl pencerede çalışacaksan "
+                "önce onu pencereler(one_getir=...) ile öne getir."
             )
         focused = self._desktop.automation.focused()
         if focused is not None and focused.password:
@@ -1236,6 +1292,14 @@ def _field_name(focused: Element | None, window: Window) -> str:
 
 def _takes_path(element: Element) -> bool:
     return element.role in TYPABLE and is_path_field(element.name)
+
+
+def _resolved(folder: str) -> Path:
+    """Adres çubuğunda yol yerine "Bu bilgisayar" gibi bir ad da durabilir."""
+    try:
+        return resolve_path(folder, Path.cwd()) if os.path.isabs(folder) else Path(folder)
+    except ToolError:
+        return Path(folder)
 
 
 def _is_same(one: Element, other: Element) -> bool:

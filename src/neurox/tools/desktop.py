@@ -17,13 +17,14 @@ from neurox.desktop.rules import (
     is_address_bar,
     is_foreign,
     is_path_field,
+    may_commit,
     plain,
     refuse_field,
     refuse_secret,
     risk_of,
     steady,
 )
-from neurox.desktop.session import Button, Desktop, Direction, Outcome, Shown, describe, place
+from neurox.desktop.session import NO_PATH, Button, Desktop, Direction, Outcome, Shown, describe, place
 from neurox.desktop.types import Halted, Role, Window
 from neurox.tools._job import finish_in_thread
 from neurox.tools.base import Action, ActionKind, Tool, ToolContext, ToolError, ToolResult, ToolSet
@@ -31,7 +32,6 @@ from neurox.tools.base import Action, ActionKind, Tool, ToolContext, ToolError, 
 _WINDOW = Field("", description="Pencerenin başlığından bir parça. Boş: öndeki ya da en son kullanılan")
 _FULL_PATH = re.compile(r"[A-Za-z]:[\\/]")
 _NOT_ONE_PATH = re.compile(r'["<>|?*\n\t]')
-_COMMITS = re.compile(r"(kaydet|save|ac|open|sec|select|tamam|ok)\b")  # yazılı yolu kullanan düğmeler
 _OPENS_FILE = re.compile(r"\b(ac|open|yukle|upload|sec|select|choose|gozat|browse|ekle|insert)\b")
 _GUIDE = """Masaüstü araçları açıldı: pencereler, ekrani_oku, tikla, yaz, tus, kaydir, ekran_goruntusu.
 Nasıl çalışılır:
@@ -132,7 +132,16 @@ class _DesktopTool[A: BaseModel](Tool[A]):
             Action(ActionKind.SCREEN, place(window), summary),
         ]
 
-    def _file_action(self, window: Window, text: str, summary: str, ctx: ToolContext, opens: bool) -> Action:
+    def _file_action(
+        self,
+        window: Window,
+        text: str,
+        summary: str,
+        ctx: ToolContext,
+        *,
+        opens: bool = False,
+        unnumbered: bool = False,
+    ) -> Action:
         """Aç/Kaydet kutusundaki yol, dosya araçlarının izinlerinden de geçer.
 
         Yalın ad kabul edilmez: önce "Gizli", sonra "n.txt" yazmak kutuyu o klasöre götürüp oraya kaydederdi.
@@ -140,10 +149,8 @@ class _DesktopTool[A: BaseModel](Tool[A]):
         text = text.strip().strip('"')
         if not _FULL_PATH.match(os.path.expandvars(text)) or _NOT_ONE_PATH.search(text):
             example = resolve_path("Masaüstü", ctx.cwd) / "ad.txt"
-            raise ToolError(
-                f"Dosya kutusuna tek dosyanın tam yolunu yaz, ör. {example}. Başka bir alana yazıyorsan "
-                "numarasını (no) ver."
-            )
+            hint = " Başka bir alana yazıyorsan numarasını (no) ver." if unnumbered else ""
+            raise ToolError(f"Dosya kutusuna tek dosyanın tam yolunu yaz, ör. {example}.{hint}")
         reads = opens or _OPENS_FILE.search(fold(window.title))
         kind = ActionKind.READ if reads else ActionKind.WRITE
         self.desktop.approved_path = str(resolve_path(text, ctx.cwd))
@@ -155,13 +162,13 @@ class _DesktopTool[A: BaseModel](Tool[A]):
         if not path:
             return []
         try:
-            action = self._file_action(window, path, summary, ctx, opens=False)
+            action = self._file_action(window, path, summary, ctx)
         except ToolError:
             raise ToolError(
                 "Kutunun dosya adı alanında duran yolun izni denetlenemiyor. O alana tek dosyanın tam yolunu "
                 "yaz ya da kutuyu kullanıcıya bırak."
             ) from None
-        is_asked = self.desktop.typed_path == (action.kind, action.target)
+        is_asked = self.desktop.typed_path == (action.kind, action.target, window.handle)
         return [] if is_asked else [replace(action, waiting=True)]
 
 
@@ -298,15 +305,16 @@ class ClickTool(_DesktopTool[ClickArgs]):
         summary = f"{verb}: «{element.name}» ({element.role}, {steady(window.title)})"
         actions = self._input(window, item.target, summary, risk=risk)
         self._commits = (
-            element.role is Role.BUTTON and bool(_COMMITS.match(name)) and window.class_name == "#32770"
+            element.role is Role.BUTTON and may_commit(element.name) and window.class_name == "#32770"
         )
         return [*actions, *self._waiting(window, summary, ctx)] if self._commits else actions
 
     async def run(self, args: ClickArgs, ctx: ToolContext) -> ToolResult:
-        result = await self._do(lambda stop: self.desktop.press(args.no, args.tur, stop), ctx)
-        if self._commits:
-            self.desktop.typed_path = "", ""  # izin bu kayıt içindi
-        return result
+        try:
+            return await self._do(lambda stop: self.desktop.press(args.no, args.tur, stop), ctx)
+        finally:
+            if self._commits:
+                self.desktop.typed_path = NO_PATH  # izin bu kayıt içindi
 
 
 class TypeArgs(BaseModel):
@@ -321,7 +329,7 @@ class TypeTool(_DesktopTool[TypeArgs]):
     description = "Açık penceredeki alana yazı yazar. Dosya oluşturmak için değil, onun için dosya_yaz var."
     args_model = TypeArgs
     repeatable = True
-    _asked: tuple[str, str] = "", ""
+    _asked: tuple[str, str, int] = NO_PATH
 
     def describe(self, args: TypeArgs, ctx: ToolContext) -> list[Action]:
         from neurox.desktop.input import check_text
@@ -350,18 +358,23 @@ class TypeTool(_DesktopTool[TypeArgs]):
         actions = self._input(window, item.target if item else place(window), summary, text, risk_of(window))
         # Yalnızca görüntüde bulunan öğenin gerçek adı bilinmez.
         field = item.element.name if item and item.picture is None else ""
-        path = self._path(window, field, text, summary, ctx)
-        self._asked = (path.kind, path.target) if path else ("", "")
+        path = self._path(window, item, field, text, summary, ctx)
+        self._asked = (path.kind, path.target, window.handle) if path else NO_PATH
         return [*actions, path] if path else actions
 
-    def _path(self, window: Window, field: str, text: str, summary: str, ctx: ToolContext) -> Action | None:
+    def _path(
+        self, window: Window, item: Shown | None, field: str, text: str, summary: str, ctx: ToolContext
+    ) -> Action | None:
         self.desktop.approved_path = ""
         in_address_bar = is_address_bar(field, window)
         asks_path = not field or is_path_field(field) or re.search(r"\badres|\baddress", fold(field))
-        in_box = not in_address_bar and asks_path and self.desktop.is_file_box(window)
+        is_unnamed = item is not None and item.picture is None and not field
+        in_box = (
+            not in_address_bar and asks_path and self.desktop.is_file_box(window, strict=bool(is_unnamed))
+        )
         if not text.strip() or not (in_address_bar or in_box):
             return None
-        return self._file_action(window, text, summary, ctx, in_address_bar)
+        return self._file_action(window, text, summary, ctx, opens=in_address_bar, unnumbered=item is None)
 
     async def run(self, args: TypeArgs, ctx: ToolContext) -> ToolResult:
         item = self.desktop.item(args.no) if args.no is not None else None
@@ -370,8 +383,14 @@ class TypeTool(_DesktopTool[TypeArgs]):
             window = item.window if item else self.desktop.current()
             return self.desktop.write(args.metin, window, item, args.temizle, args.enter, stop)
 
-        result = await self._do(work, ctx)
-        self.desktop.typed_path = self._asked  # Kaydet'e basarken yeniden sorulmaz
+        sends = args.enter or "\n" in args.metin
+        try:
+            result = await self._do(work, ctx)
+        finally:
+            if sends:
+                self.desktop.typed_path = NO_PATH  # izin bu kayıt içindi
+        if self._asked[1] and not sends:
+            self.desktop.typed_path = self._asked  # Kaydet'e basarken yeniden sorulmaz
         return result
 
 
@@ -401,12 +420,15 @@ class KeysTool(_DesktopTool[KeysArgs]):
         return [*actions, *self._waiting(window, summary, ctx)] if names == "enter" else actions
 
     async def run(self, args: KeysArgs, ctx: ToolContext) -> ToolResult:
-        result = await self._do(
-            lambda stop: self.desktop.keys(args.tuslar, self.desktop.current(), stop), ctx
-        )
-        if "enter" in args.tuslar.lower():
-            self.desktop.typed_path = "", ""  # izin bu kayıt içindi
-        return result
+        from neurox.desktop.input import parse_keys
+
+        try:
+            return await self._do(
+                lambda stop: self.desktop.keys(args.tuslar, self.desktop.current(), stop), ctx
+            )
+        finally:
+            if parse_keys(args.tuslar)[-1].name == "enter":
+                self.desktop.typed_path = NO_PATH  # izin bu kayıt içindi
 
 
 class ScrollArgs(BaseModel):

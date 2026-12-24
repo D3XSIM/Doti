@@ -1183,9 +1183,9 @@ def _select_row(client: _Client, live: Any, opener: Any, wanted: str) -> str | N
 
 
 def _letter(access_key: str) -> str:
-    """``Alt+S`` ya da ``Alt, S`` biçiminde bildirilen kısayolun harfi."""
-    last = re.split(r"[+,\s]+", access_key.strip())[-1]
-    return fold(last) if len(last) == 1 else ""
+    """``Alt+S``, ``Alt, S`` ya da ``S`` diye bildirilen kısayolun harfi. ``Alt, H, S`` tek tuş değildir."""
+    keys = [key for key in re.split(r"[+,\s]+", access_key.strip()) if fold(key) != "alt"]
+    return fold(keys[0]) if len(keys) == 1 and len(keys[0]) == 1 else ""
 
 
 def _write(live: Any, pattern: Any, text: str, done: Callable[[str], bool] | None = None) -> bool:

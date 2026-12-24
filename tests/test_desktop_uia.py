@@ -36,6 +36,14 @@ def _tree(*rows: tuple[int, int, str], **changes: dict[int, object]) -> list[uia
     return nodes
 
 
+@pytest.mark.parametrize(
+    ("reported", "letter"),
+    [("Alt+S", "s"), ("Alt, S", "s"), ("Ş", "s"), ("Alt, H, D, S", ""), ("Ctrl+S", ""), ("F5", ""), ("", "")],
+)
+def test_only_a_single_key_counts_as_a_shortcut_letter(reported, letter):
+    assert uia._letter(reported) == letter
+
+
 def _kept(nodes: list[uia.Node], limit: int = 100) -> list[object]:
     return [element.key for element in uia.tidy(nodes, limit).elements]
 

@@ -1433,6 +1433,82 @@ def test_no_key_goes_to_a_window_whose_content_was_not_read(world):
     assert not world.log
 
 
+def deletes_for_good(world, *more):
+    """Klavyesi "Hayır"da duran onay kutusu; Windows'ta ötekinin harfi yazılınca silme onaylanır."""
+    text = element("soru", "Bu dosyayı kalıcı olarak silmek istediğinizden emin misiniz?", Role.TEXT)
+    buttons = [element("evet", "Evet", shortcut="e"), element("hayır", "Hayır", shortcut="h")]
+    world.add(window(5, "Dosya Sil", "explorer.exe", class_name="#32770"), text, *buttons, *more)
+    world.focus_key = "hayır"
+    return world.desktop()
+
+
+@pytest.mark.parametrize("keys", ["e", "alt+e", "shift+e", "alt+shift+e"])
+def test_letter_does_not_confirm_deleting_for_good(world, keys):
+    desktop = deletes_for_good(world)
+    with pytest.raises(ToolError, match="kısayol"):
+        desktop.keys(keys, world.windows[5], STOP())
+    desktop.keys("h", world.windows[5], STOP())
+    assert world.log == [("tuş", "h")]
+
+
+def test_text_is_not_typed_onto_a_button_of_a_box(world):
+    desktop = deletes_for_good(world, element("özel", "Özel alan", Role.OTHER))
+    for focus, words in (("hayır", "yazı alanında değil"), ("özel", "kısayol")):
+        world.focus_key = focus
+        with pytest.raises(ToolError, match=words):
+            desktop.write("e", world.windows[5], None, False, False, STOP())
+    assert not world.log
+    desktop.write("1", world.windows[5], None, False, False, STOP())
+    assert world.log == [("yaz", "1")]
+
+
+def test_letter_on_a_button_counts_as_a_shortcut_outside_boxes_too(world):
+    """WinForms ve WPF, klavye yazı alanında değilken Alt'sız harfi de kısayol sayar."""
+    world.elements[1].append(element("al", "Satın al", shortcut="s"))
+    world.focus_key = "kaydet"
+    desktop = world.desktop()
+    with pytest.raises(ToolError, match="kısayol"):
+        desktop.keys("s", world.windows[1], STOP())
+    with pytest.raises(ToolError, match="kısayol"):
+        desktop.write("ses", world.windows[1], None, False, False, STOP())
+    desktop.write("12*5=", world.windows[1], None, False, False, STOP())  # hesap makinesi böyle kullanılır
+    world.focus_key = "alan"
+    desktop.write("ses", world.windows[1], None, False, False, STOP())
+    assert world.log == [("yaz", "12*5="), ("yaz", "ses")]
+
+
+@pytest.mark.parametrize("role", [Role.ITEM, Role.TREE, Role.TAB])
+def test_enter_on_a_row_may_press_the_default_button(world, role):
+    desktop = deletes_for_good(world, element("satır", "arama.txt", role))
+    world.focus_key = "satır"
+    with pytest.raises(ToolError, match="Enter"):
+        desktop.keys("enter", world.windows[5], STOP())
+    world.elements[1] += [element("satır2", "arama.txt", role), element("al", "Satın al")]
+    world.front, world.focus_key = 1, "satır2"
+    with pytest.raises(ToolError, match="Enter"):
+        desktop.keys("enter", world.windows[1], STOP())
+    assert not world.log
+
+
+def test_tool_window_stays_reachable_after_it_is_chosen(world, monkeypatch):
+    desktop = tool_window(world)
+    world.add(window(7, "Araçlar", "notepad.exe"), element("kalem"), front=False)
+    world.owned[1] = [6, 7]
+    monkeypatch.setattr(world, "list_windows", lambda: [world.windows[1]])
+    desktop.pick("not")
+    assert [desktop.pick(name).handle for name in ("kasası", "kasası", "araçlar", "not")] == [6, 6, 7, 1]
+
+
+def test_main_window_comes_in_front_of_its_tool_window(world):
+    desktop = tool_window(world)
+    desktop.may_see = lambda place: "Kasası" not in place
+    with pytest.raises(ToolError, match="one_getir"):
+        desktop.keys("ctrl+s", world.windows[1], STOP())
+    desktop.bring_front(world.windows[1], STOP())
+    desktop.keys("ctrl+s", world.windows[1], STOP())
+    assert world.log == [("öne", 1), ("tuş", "ctrl+s")]
+
+
 def test_window_without_a_taskbar_button_is_found_by_its_name(world, monkeypatch):
     desktop = tool_window(world)
     listed = [world.windows[1]]
@@ -1451,8 +1527,12 @@ def test_address_bar_opens_only_what_may_be_read(world, tmp_path):
     desktop.may_read = lambda path: path != tmp_path
     with pytest.raises(ToolError, match="ayrı izin"):
         desktop.keys("enter", EXPLORER, STOP())
-    desktop.typed_path = "Oku", str(tmp_path)  # yaz ile sorulmuş
+    desktop.typed_path = "Oku", str(tmp_path), 1  # yaz ile sorulmuş
+    world.change("adres", value=str(tmp_path).upper())  # klasör bu harflerle de aynı yer
     desktop.keys("enter", EXPLORER, STOP())
+    desktop.typed_path = "Oku", str(tmp_path), 9  # başka bir pencerede sorulmuş
+    with pytest.raises(ToolError, match="ayrı izin"):
+        desktop.keys("enter", EXPLORER, STOP())
     assert world.log == [("tuş", "enter")] * 2
 
 

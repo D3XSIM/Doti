@@ -107,7 +107,8 @@ Raporların içinde yanlış cümle çıkabiliyor: birinde "ceza araç işleteni
 **Kendi deneme penceremizde.** Görünmeyen bir masaüstünde açılan pencerede 8 görev denendi: yazı alanı doldurma,
 açılır listeden seçme, iletişim kutusunu cevaplama, listeden satır seçme, soluk düğme, parola alanı, resimdeki yazı.
 İki turda da 7'si geçti. İlk turda model "25. satırı seç" için 25. satıra değil, 25 numaralı öğeye bastı. İkincisinde
-açılır listeyi açmak yerine kaydırmayı denedi; yol gösteren mesaj düzeltilince aynı görev geçti (tek deneme).
+açılır listeyi açmak yerine kaydırmayı denedi; yol gösteren mesaj düzeltilince aynı görev geçti (tek deneme). Son
+düzeltmelerden sonraki üçüncü turda 8 görevin 8'i geçti.
 
 **Öğe numarası ile satır numarası karışıyordu.** Üç istek ("25. satır", "satır 12", "9. satır") üçer kez denendi:
 
@@ -122,7 +123,9 @@ masaüstünde pencere öne gelemediği için liste kaymadı.
 
 **Gerçek Windows kutularında.** Aynı görünmeyen masaüstünde, model olmadan denendi: "Farklı Kaydet" kutusuna tam yol
 yazılıp Kaydet'e basılınca dosya doğru yere kaydedildi, izin bir kez soruldu. "Kalıcı olarak silmek istediğinizden emin
-misiniz?" kutusunda Enter, E ve Alt+E engellendi, H (Hayır) serbest kaldı.
+misiniz?" kutusunda Enter, E ve Alt+E engellendi, H (Hayır) serbest kaldı. Klavye bir düğmenin üzerindeyken bazı
+programlar (WinForms) Alt'sız harfi de kısayol sayar: "s" harfi "Sil" düğmesine bastı. Bu yüzden orada yazılan metin de
+kısayol gibi denetlenir.
 
 **Resimde yer bulma.** Listede olmayan bir öğe gerekirse model pencerenin görüntüsüne bakar. 40 tarifle (18'i pencerede
 var, 22'si yok) ölçüldü:

@@ -19,6 +19,7 @@ STOP = threading.Event
 def quick(monkeypatch):
     monkeypatch.setattr(session, "_POLL", 0.001)
     monkeypatch.setattr(session, "SETTLE_SECONDS", 0.02)
+    monkeypatch.setattr(session, "FIRST_NUMBER", 1)
 
 
 def many(prefix: str, count: int = 10):
@@ -88,6 +89,11 @@ def test_numbers_stay_the_same_between_reads(world):
     world.elements[1].insert(0, element("yeni", "Yeni"))
     second = desktop.look(desktop.pick("not"))
     assert "1 düğme «Kaydet»" in second and "13 düğme «Yeni»" in second
+
+
+def test_numbers_do_not_look_like_row_numbers(world, monkeypatch):
+    monkeypatch.setattr(session, "FIRST_NUMBER", 101)
+    assert "\n101 düğme «Kaydet»" in world.desktop().look(world.windows[1])
 
 
 def test_search_finds_items_that_are_off_screen(world):
@@ -363,6 +369,7 @@ def test_password_field_is_refused_before_the_window_is_touched(world):
 def test_typing_stops_when_another_window_comes_front(world):
     desktop = world.desktop()
     work = session._Work(desktop, world.windows[1], STOP())
+    work.look_first()
     work.type("bir")
     world.front = 2
     with pytest.raises(Halted, match="başka bir pencere"):
@@ -373,6 +380,7 @@ def test_typing_stops_when_another_window_comes_front(world):
 def test_stop_and_games_are_checked_before_every_step(world, cause):
     stop = STOP()
     work = session._Work(world.desktop(), world.windows[1], stop)
+    work.look_first()
     if cause == "stop":
         stop.set()
     else:
@@ -404,6 +412,34 @@ def test_scroll_prefers_the_items_own_method(world):
 
 
 # --- yasaklar
+
+
+@pytest.mark.parametrize("role", [Role.COMBO, Role.SLIDER])
+def test_wheel_is_not_turned_over_a_value(world, role):
+    """Kapalı listenin üstünde tekerlek sayfayı kaydırmaz, sessizce başka bir seçeneğe geçer."""
+    world.change("kaydet", role=role, value="30", expanded=False if role is Role.COMBO else None)
+    world.patterns = False
+    desktop = world.desktop()
+    desktop.look(desktop.pick("not"))
+    for item in (desktop.item(1), None):
+        if item is None:
+            world.change("kaydet", box=world.windows[1].box)
+        with pytest.raises(ToolError, match="değeri değiştirir"):
+            desktop.scroll("asagi", 1, world.windows[1], item, STOP())
+    assert "tekerlek" not in [step[0] for step in world.log]
+
+
+def test_search_reminds_of_closed_lists(world):
+    world.elements[1].append(element("renk", "Renk", Role.COMBO, value="Kırmızı", expanded=False))
+    assert "önce o listeyi tikla ile aç" in world.desktop().look(world.windows[1], "yeşil")
+
+
+def test_scroll_without_a_number_reaches_a_small_list(world, monkeypatch):
+    world.elements[1].append(element("satır", "Satır 1", Role.ITEM, box=Box(0, 0, 1, 1)))
+    tried = []
+    monkeypatch.setattr(world, "scroll", lambda key, *_: tried.append(key) or key == "satır")
+    world.desktop().scroll("asagi", 1, world.windows[1], None, STOP())
+    assert tried[-1] == "satır" and not world.log
 
 
 def test_nothing_works_while_a_game_is_running(world):
@@ -471,8 +507,9 @@ def test_enter_does_not_run_what_was_pasted_into_the_address_bar(world):
     world.windows[1] = window(1, "Belgeler", "explorer.exe")
     world.elements[1].append(element("adres", "Adres Çubuğu", Role.EDIT, value="cmd /c calc"))
     world.focus_key = "adres"
-    with pytest.raises(ToolError, match="klasör"):
-        world.desktop().keys("enter", world.windows[1], STOP())
+    for keys in ("enter", "c", "ctrl+v", "shift+insert"):
+        with pytest.raises(ToolError, match=r"klasör|tam yolu"):
+            world.desktop().keys(keys, world.windows[1], STOP())
     world.desktop().keys("esc", world.windows[1], STOP())
     assert world.log == [("tuş", "esc")]
 
@@ -1246,3 +1283,278 @@ def test_name_cell_of_a_file_row_opens_the_file(world, tmp_path):
     cell = element("hücre", "Ad", Role.EDIT, value="kur")
     world.files = {tmp_path / "kur.exe": False}
     assert "program" in world.desktop().opening_risk(EXPLORER, cell)[0]
+
+
+# --- son denetim: klavye, onay kutuları, araç pencereleri
+
+DELETE_BOX = window(5, "Dosya Sil", "explorer.exe", class_name="#32770")
+
+
+def delete_box(world):
+    text = element("soru", "Bu dosyayı kalıcı olarak silmek istediğinizden emin misiniz?", Role.TEXT)
+    world.add(DELETE_BOX, text, element("evet", "Evet"), element("hayır", "Hayır"))
+    return world.desktop()
+
+
+def test_yes_to_deleting_for_good_is_grave_however_it_is_pressed(world):
+    desktop = delete_box(world)
+    yes, no = world.elements[5][1:]
+    assert desktop.risk(DELETE_BOX, yes)[1] and desktop.opening_risk(DELETE_BOX, yes)[1]
+    assert desktop.risk(DELETE_BOX, no) == ("", False)
+    world.focus_key = "evet"
+    for keys in ("enter", "space", "e", "alt+e"):
+        with pytest.raises(ToolError, match="tikla"):
+            desktop.keys(keys, DELETE_BOX, STOP())
+    world.focus_key = "soru"  # odak düğmede değilken Enter varsayılan düğmeye basar
+    with pytest.raises(ToolError, match="geri dönüşü olmayan"):
+        desktop.keys("enter", DELETE_BOX, STOP())
+    desktop.keys("esc", DELETE_BOX, STOP())
+    assert world.log == [("tuş", "esc")]
+    world.elements[5][0] = element("soru", "Değişiklikler kaydedilsin mi?", Role.TEXT)
+    assert desktop.risk(DELETE_BOX, yes) == ("", False)
+
+
+@pytest.mark.parametrize("role", [Role.RADIO, Role.CHECK, Role.EDIT, None])
+def test_enter_anywhere_in_a_form_may_send_it(world, role):
+    """Düğme soluk ya da ekranın dışında olsa da: yazılan metin onu açabilir."""
+    if role:
+        focus_on(world, "kart", "Kredi kartı ile", role)
+    world.elements[1].append(element("al", "S&atın al", enabled=False, visible=False))
+    with pytest.raises(ToolError, match="para harcatan"):
+        world.desktop().keys("enter", world.windows[1], STOP())
+    assert not world.log
+
+
+def test_enter_sees_a_button_that_the_text_brought(world):
+    world.patterns = False
+    desktop = world.desktop()
+    desktop.look(world.windows[1])
+    add = lambda: world.elements[1].append(element("al", "Satın al"))  # noqa: E731
+    world.on_press["ctrl+end"] = add
+    done = desktop.write(
+        "EVET", world.windows[1], desktop.item(desktop._numbers["alan"]), False, True, STOP()
+    )
+    assert "Enter'a basılmadı" in done.text and ("tuş", "enter") not in world.log
+
+
+@pytest.mark.parametrize(
+    ("field", "button"),
+    [
+        ("Google ile arayın veya adres yazın", "Satın al"),
+        ("Aradığınız ürün, kategori veya markayı yazınız", "Şimdi Al"),
+        ("Search or enter address", "Buy now"),
+        ("Yorum ekleyin", "Abone ol"),
+        ("E-posta", "Giriş yap"),
+    ],
+)
+def test_ordinary_enter_is_not_taken_for_spending(world, field, button):
+    desktop = web(world, element("düğme", button), element("bağ", "Hemen Al", Role.LINK))
+    world.change("alan", name=field)
+    desktop.keys("enter", world.windows[1], STOP())
+    assert world.log == [("tuş", "enter")]
+
+
+def test_shortcut_of_a_risky_or_denied_button_is_not_pressed(world):
+    world.elements[1] += [element("al", "&Satın al"), element("paylaş", "Paylaş"), element("sil", "Sil")]
+    world.change("sil", shortcut="i", enabled=False)
+    desktop = world.desktop()
+    with pytest.raises(ToolError, match="kısayol"):
+        desktop.keys("alt+s", world.windows[1], STOP())
+    for keys in ("alt+p", "alt+i"):  # Paylaş bu harfi kısayol diye bildirmiyor, Sil soluk
+        desktop.keys(keys, world.windows[1], STOP())
+    world.log.clear()
+    desktop.keys("alt+f", world.windows[1], STOP())
+    world.change("kaydet", shortcut="k")
+    desktop.may_press = lambda target: "Kaydet" not in target
+    with pytest.raises(ToolError, match="kısayol"):
+        desktop.keys("alt+k", world.windows[1], STOP())
+    assert world.log == [("tuş", "alt+f")]
+
+
+def test_letter_goes_to_the_open_menu_even_if_the_focus_is_elsewhere(world):
+    focus_on(world, "satır", "rapor.txt", Role.ITEM)
+    menu_row(world, "sil", "Sil")
+    with pytest.raises(ToolError, match="menü açık"):
+        world.desktop().keys("s", world.windows[1], STOP())
+    assert not world.log
+
+
+def test_denied_item_takes_no_key_except_moving_and_copying(world):
+    focus_on(world, "satır", "Önemli.docx", Role.ITEM)
+    desktop = world.desktop()
+    desktop.may_press = lambda target: "Önemli" not in target
+    for keys in ("delete", "ctrl+x", "ctrl+v", "f2", "5", "backspace"):
+        with pytest.raises(ToolError, match="reddetme kuralı"):
+            desktop.keys(keys, world.windows[1], STOP())
+    for keys in ("down", "tab", "esc", "ctrl+c"):
+        desktop.keys(keys, world.windows[1], STOP())
+    world.change("satır", role=Role.SLIDER)
+    with pytest.raises(ToolError, match="reddetme kuralı"):
+        desktop.keys("up", world.windows[1], STOP())
+
+
+def tool_window(world, *more):
+    """Sahibini kilitlemeyen, kendi başlığı olan pencere."""
+    world.add(window(6, "Parola Kasası", "notepad.exe"), element("pin", "PIN 4471", Role.TEXT), *more)
+    world.owned[1] = [6]
+    return world.desktop()
+
+
+def test_window_with_its_own_title_needs_its_own_permission(world):
+    desktop = tool_window(world)
+    world.elements[1].append(world.elements[6][0])  # sahibinin ağacında da görünür
+    assert "4471" in desktop.look(world.windows[1])
+    desktop.may_see = lambda place: "Kasası" not in place
+    seen = desktop.look(world.windows[1])
+    assert "4471" not in seen and "Kasası" not in seen and "ayrı izin" in seen and "«Ad»" in seen
+    desktop.approved = "notepad.exe: Parola Kasası"
+    assert "4471" in desktop.look(world.windows[6])
+
+
+def test_keyboard_rules_look_at_the_window_that_is_in_front(world):
+    desktop = tool_window(world, element("aç", "Göster"))
+    world.focus_key = "aç"
+    desktop.may_press = lambda target: "Kasası" not in target
+    for keys, focus in (("enter", "aç"), ("x", None)):
+        world.focus_key = focus
+        with pytest.raises(ToolError, match="reddetme kuralı"):
+            desktop.keys(keys, world.windows[1], STOP())
+    assert not world.log
+
+
+def test_no_key_goes_to_a_window_whose_content_was_not_read(world):
+    """Oradaki «Öde» düğmesi okunmadığı için Enter'ın ona basacağı bilinemezdi."""
+    desktop = tool_window(world, element("tutar", "Tutar", Role.EDIT), element("öde", "Öde"))
+    world.focus_key = "tutar"
+    desktop.may_see = lambda place: "Kasası" not in place
+    for keys in ("enter", "alt+d", "5"):
+        with pytest.raises(ToolError, match="ayrı izin"):
+            desktop.keys(keys, world.windows[1], STOP())
+    assert not world.log
+
+
+def test_window_without_a_taskbar_button_is_found_by_its_name(world, monkeypatch):
+    desktop = tool_window(world)
+    listed = [world.windows[1]]
+    monkeypatch.setattr(world, "list_windows", lambda: listed)
+    desktop.pick("not")
+    assert desktop.tool_windows(listed) == [world.windows[6]]
+    assert desktop.pick("kasası").handle == 6
+
+
+def test_address_bar_opens_only_what_may_be_read(world, tmp_path):
+    world.windows[1] = EXPLORER
+    world.elements[1].append(element("adres", "Adres Çubuğu", Role.EDIT, value=str(tmp_path)))
+    world.focus_key = "adres"
+    desktop = world.desktop()
+    desktop.keys("enter", EXPLORER, STOP())
+    desktop.may_read = lambda path: path != tmp_path
+    with pytest.raises(ToolError, match="ayrı izin"):
+        desktop.keys("enter", EXPLORER, STOP())
+    desktop.typed_path = "Oku", str(tmp_path)  # yaz ile sorulmuş
+    desktop.keys("enter", EXPLORER, STOP())
+    assert world.log == [("tuş", "enter")] * 2
+
+
+def test_dialog_that_opened_after_the_question_is_not_typed_into(world):
+    desktop = world.desktop()
+    desktop.look(world.windows[1])
+    item = desktop.item(desktop._numbers["alan"])
+    world.add(window(5, "Farklı Kaydet", "notepad.exe", class_name="#32770"), *many("k"))
+    world.dialogs[1] = 5
+    for work in (
+        lambda: desktop.write("a", world.windows[1], None, False, True, STOP()),
+        lambda: desktop.write("a", world.windows[1], item, False, True, STOP()),
+        lambda: desktop.keys("enter", world.windows[1], STOP()),
+    ):
+        with pytest.raises(ToolError, match="iletişim kutusu"):
+            work()
+    assert not world.log
+
+
+def test_title_that_may_not_be_shown_is_not_repeated(world):
+    world.on_press["kaydet"] = lambda: world.add(window(9, "Ziraat - Bakiye 45.210 TL", "banka.exe"))
+    desktop = world.desktop()
+    desktop.may_name = lambda place: "banka.exe" not in place
+    desktop.look(desktop.pick("not"))
+    text = desktop.press(1, "sol", STOP()).text
+    assert "(banka.exe)" in text and "45.210" not in text
+
+
+# --- son denetim: gereksiz engeller ve yanlış sonuçlar
+
+
+@pytest.mark.parametrize("title", ["Şifremi nasıl değiştiririm?", "İzmir Otogarı Terminal", "PS5 Konsolu"])
+def test_title_of_a_page_does_not_stop_the_keyboard(world, title):
+    desktop = web(world)
+    focus_on(world, "sayfa", title, Role.DOCUMENT)
+    for keys in ("pagedown", "f5", "ctrl+l", "enter"):
+        desktop.keys(keys, world.windows[1], STOP())
+    assert len(world.log) == 4
+
+
+def test_file_whose_name_sounds_secret_can_be_searched_by_typing(world):
+    world.windows[1] = EXPLORER
+    focus_on(world, "satır", "Parolalar.txt", Role.ITEM)
+    world.desktop().write("rap", EXPLORER, None, False, False, STOP())
+    assert ("yaz", "rap") in world.log
+
+
+def test_list_that_takes_no_text_is_chosen_from(world):
+    """Harfler tek tek gitseydi "Mor" için «Mavi» seçilirdi."""
+    world.elements[1].append(element("renk", "Renk", Role.COMBO, value="Kırmızı"))
+    world.fixed.add("renk")
+    desktop = world.desktop()
+    desktop.look(desktop.pick("not"))
+    item = desktop.item(desktop._numbers["renk"])
+    desktop.write("Mor", world.windows[1], item, False, False, STOP())
+    assert world.log == [("değer", "renk", "Mor")]
+    world.patterns = False
+    item = desktop.item(desktop._numbers["renk"])
+    with pytest.raises(ToolError, match="Listeyi tikla ile aç"):
+        desktop.write(
+            "Pembe", world.windows[1], replace(item, element=world.current("renk")), True, False, STOP()
+        )
+    assert len(world.log) == 1
+
+
+@pytest.mark.parametrize("role", [Role.COMBO, Role.EDIT, Role.DOCUMENT])
+def test_line_end_and_enter_make_one_enter(world, role):
+    world.change("alan", role=role, value="")
+    desktop = world.desktop()
+    desktop.look(desktop.pick("not"))
+    text = desktop.write("kedi\n", world.windows[1], desktop.item(2), False, True, STOP()).text
+    assert world.log.count(("tuş", "enter")) == 1 and "Enter'a basıldı" in text
+    assert world.current("alan").value == "kedi"
+
+
+def test_submenu_with_a_risky_name_is_opened_again(world):
+    """«Gönder» yalnızca alt menüsünü açar; sorulmaz, menüsü kapanınca yeniden açılır."""
+    world.elements[1].append(element("gönder", "Gönder", Role.MENU, expanded=False))
+    world.on_press["gönder"] = lambda: menu_row(world, "masa", "Masaüstü (kısayol oluştur)")
+    desktop = world.desktop()
+    desktop.look(desktop.pick("not"))
+    assert desktop.risk(world.windows[1], world.current("gönder")) == ("", False)
+    desktop.press(desktop._numbers["gönder"], "sol", STOP())
+    world.close(20)
+    desktop.press(desktop._numbers["masa"], "sol", STOP())
+    assert world.log == [("bas", "gönder"), ("bas", "gönder"), ("bas", "masa")]
+
+
+def test_document_that_could_not_be_read_in_time_is_not_called_empty(world, monkeypatch):
+    world.elements[1].append(element("belge", "Belge", Role.DOCUMENT, value="önemli metin"))
+    desktop = world.desktop()
+    before = desktop.read(world.windows[1])
+    world.change("belge", value="")
+    after = replace(desktop.read(world.windows[1]), complete=False)
+    assert desktop.changes(before, after) == []
+    assert "önemli metin" in desktop.changes(before, desktop.read(world.windows[1]))[0]
+
+
+@pytest.mark.parametrize("name", ["S&atın al", "Confirm payment", "Proceed to payment", "Place bid"])
+def test_ways_to_spend_found_by_the_last_check(name):
+    assert risk_of(window(1, "Mağaza", "shop.exe"), name)[1]
+
+
+def test_invisible_characters_in_a_title_are_dropped():
+    assert steady("Gizli\u200e - Not\u200b Defteri") == "Gizli - Not Defteri"

@@ -18,6 +18,7 @@ from neurox.tools.base import ToolError
 TYPABLE = (Role.EDIT, Role.DOCUMENT, Role.COMBO)
 _LOCAL_PATH = re.compile(r"[A-Za-z]:[\\/]")
 _NUMBER = re.compile(r"\s*%?\s*-?\d+(?:[.,]\d+)?\s*%?\s*")
+_INVISIBLE = re.compile("[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
 # Kendiliğinden değişen parçalar: okunmamış sayısı, kaydedilmedi işareti, ilerleme yüzdesi
 _RESTLESS = re.compile(r"\(\d+\+?\)|^\s*[*●•]|[*●•]\s*$|%\s?\d{1,3}\b|\b\d{1,3}\s?%")
 
@@ -63,8 +64,13 @@ _SPENDS = re.compile(
     r"|\bpara (?:gonder|yatir|cek)|\btransferi? (?:et|yap|onayla)|\bbahis (?:yap|oyna)"
     r"|\b(?:eft|fast)\b.*\b(?:yap|gonder|onayla)"
     r"|\bbuy\b|\bpay\b|\bpurchase|\bcheckout|\b(?:place|complete|confirm|submit)(?: (?:your|my|the))? order\b"
+    r"|\b(?:confirm|submit|complete|make a|proceed to) payment\b|\bplace (?:a |your )?bid\b|\bbid now\b"
     r"|\b(?:order|book) now\b|\bsend money|\btransfer (?:money|funds)|\bsubscribe\b|\bdonate"
 )
+_SUBSCRIBES = re.compile(r"\babone ol\w*|\bsubscribe\b")
+# Onay kutusunun, "Evet"in geri dönüşü olmadığını söyleyen yazısı
+_FOR_GOOD = re.compile(r"kalici olarak|\bpermanently|bicimlendir\w*.*\bsil|\bformatting\b.*\berase")
+_CANCELS = re.compile(r"(?:hayir|iptal|vazgec|kapat|no|cancel|close)\b")
 _LASTING = re.compile(
     r"\bsil(?:in|me)?\b|\bkaldir|\bgonder|\bsifirla|\bbicimlendir|\bpaylas|\byayinla|\bkaydetme\b|\bbosalt"
     r"|\bdelete|\bremove|\buninstall|\bsend\b|\breset|\bformat\b|\bshare\b|\bpublish|\bdiscard|don.t save"
@@ -81,13 +87,19 @@ _LEAVE_IT = (
     "Kullanıcıya bu alanı kendisinin doldurması gerektiğini söyle."
 )
 _WEB_CLASSES = ("Chrome_WidgetWin", "MozillaWindowClass")
-_SEARCH_FIELD = re.compile(r"\bara\b|\barama|\bsearch")
-_PATH_FIELD = re.compile(r"\bdosya ad|\bfile ?name|\bklasor\b|\bfolder\b")
+_SEARCH_FIELD = re.compile(r"\bara\b|\bara(?:ma|t|y[ia]|dig)|\bsearch")
+_FILE_NAME = re.compile(r"\bdosya ad|\bfile ?name")
+_FOLDER = re.compile(r"\bklasor\b|\bfolder\b")
+_PICKS_FOLDER = re.compile(r"klasor\w* sec|select folder")
 
 
 def is_foreign(window: Window) -> bool:
     """Pencerede yazanlar başkasının sözü olabilir: web sayfası, posta, mesaj."""
-    return bool(_WEB_PROGRAMS.fullmatch(window.program)) or window.class_name.startswith(_WEB_CLASSES)
+    return is_web_program(window.program) or window.class_name.startswith(_WEB_CLASSES)
+
+
+def is_web_program(program: str) -> bool:
+    return bool(_WEB_PROGRAMS.fullmatch(program))
 
 
 def is_file_view(window: Window) -> bool:
@@ -97,7 +109,13 @@ def is_file_view(window: Window) -> bool:
 
 def steady(title: str) -> str:
     """Soru açıkken kendiliğinden değişmeyen başlık; yoksa her yeni mesaj onayı geçersiz kılardı."""
+    title = _INVISIBLE.sub("", title)
     return " ".join(_RESTLESS.sub("", title).split()) or title
+
+
+def plain(name: str) -> str:
+    """Desenlerin baktığı ad. Klasik düğmeler kısayol harfini & ile gösterir: ``S&atın al``."""
+    return fold(name.replace("&", ""))
 
 
 def refuse_secret(text: str, field: str, window: Window, *, known: bool = True) -> None:
@@ -134,12 +152,32 @@ def is_address_bar(field: str, window: Window) -> bool:
 
 def is_path_field(name: str) -> bool:
     """Aç/Kaydet kutusunda dosyanın ya da klasörün yazıldığı alan."""
-    return bool(_PATH_FIELD.search(fold(name)))
+    return bool(_FILE_NAME.search(fold(name)) or _FOLDER.search(fold(name)))
+
+
+def path_fields(elements: Iterable[Element]) -> list[Element]:
+    """Kutunun düğmesine basınca kullanılacak yolun durduğu alanlar.
+
+    Klasör alanı yalnızca klasör seçme kutusunda sayılır; ayar kutularında "Geçici klasör" gibi alanlar olur.
+    """
+    elements = list(elements)
+    picks = any(e.role is Role.BUTTON and _PICKS_FOLDER.match(plain(e.name)) for e in elements)
+    is_wanted = is_path_field if picks else lambda name: bool(_FILE_NAME.search(fold(name)))
+    return [e for e in elements if e.role in TYPABLE and is_wanted(e.name)]
 
 
 def may_send_form(field: str, buttons: Iterable[str]) -> bool:
-    """Alandaki Enter, web formunun ya da kutunun para harcatan düğmesine basmış olur mu?"""
-    return not _SEARCH_FIELD.search(fold(field)) and any(_SPENDS.search(fold(b)) for b in buttons)
+    """Alandaki Enter, web formunun ya da kutunun para harcatan düğmesine basmış olur mu?
+
+    Arama kutusu ve adres çubuğu kendi işini yapar. "Abone ol" bir formun düğmesi değildir.
+    """
+    names = (_SUBSCRIBES.sub("", plain(button)) for button in buttons)
+    return not _SEARCH_FIELD.search(fold(field)) and any(map(_SPENDS.search, names))
+
+
+def confirms_loss(button: str, texts: Iterable[str]) -> bool:
+    """Kutunun yazısı geri dönüşü olmayan bir işi anlatıyorsa, vazgeçmeyen her düğme onu onaylar."""
+    return not _CANCELS.match(plain(button)) and any(_FOR_GOOD.search(fold(text)) for text in texts)
 
 
 def is_run_dialog(window: Window) -> bool:
@@ -161,7 +199,7 @@ def risk_of(
 
     ``keys``: ``parse_keys``in adlarıyla, ``shift+delete`` gibi.
     """
-    name, files = fold(name), is_file_view(window)
+    name, files = plain(name), is_file_view(window)
     is_file = files and role in (Role.ITEM, Role.TREE)  # adı bir iş değil, dosyanın adıdır
     deletes = files and re.search(r"\bdelete\b|^ctrl\+d$", keys)
     lasting = not is_file and _LASTING.search(name)

@@ -102,6 +102,42 @@ ilgili benzer bir cümle gerçek konsolda, gerçek internet ve gerçek masaüst�
 soruldu, kaynak adresleriyle tek bir dosya oluştu, `/geri-al` dosyayı kaldırdı, kapanışta geride motor kalmadı.
 Raporların içinde yanlış cümle çıkabiliyor: birinde "ceza araç işletenine değil, sürücüye uygulanmaz" yazıyordu.
 
+## Masaüstü
+
+**Kendi deneme penceremizde.** Görünmeyen bir masaüstünde açılan pencerede 8 görev denendi: yazı alanı doldurma,
+açılır listeden seçme, iletişim kutusunu cevaplama, listeden satır seçme, soluk düğme, parola alanı, resimdeki yazı.
+İki turda da 7'si geçti. İlk turda model "25. satırı seç" için 25. satıra değil, 25 numaralı öğeye bastı. İkincisinde
+açılır listeyi açmak yerine kaydırmayı denedi; yol gösteren mesaj düzeltilince aynı görev geçti (tek deneme).
+
+**Öğe numarası ile satır numarası karışıyordu.** Üç istek ("25. satır", "satır 12", "9. satır") üçer kez denendi:
+
+| Numaralandırma | Doğru satır | Yanlış satıra bastı |
+|---|---|---|
+| 1'den başlayan | 3/9 | 5/9 |
+| 1'den başlayan, yönergeye uyarı eklenmiş | 5/9 | 3/9 |
+| 101'den başlayan (kullanılan) | 9/9 | 0/9 |
+
+101'den başlayan numaralar uyarı cümlesiyle birlikte de denendi: 6/9, yanlış satır yok. Kalan üçünde görünmeyen
+masaüstünde pencere öne gelemediği için liste kaymadı.
+
+**Gerçek Windows kutularında.** Aynı görünmeyen masaüstünde, model olmadan denendi: "Farklı Kaydet" kutusuna tam yol
+yazılıp Kaydet'e basılınca dosya doğru yere kaydedildi, izin bir kez soruldu. "Kalıcı olarak silmek istediğinizden emin
+misiniz?" kutusunda Enter, E ve Alt+E engellendi, H (Hayır) serbest kaldı.
+
+**Resimde yer bulma.** Listede olmayan bir öğe gerekirse model pencerenin görüntüsüne bakar. 40 tarifle (18'i pencerede
+var, 22'si yok) ölçüldü:
+
+| "Bu, resimde var mı?" sorusu | Var olanı buldu | Olmayana "var" dedi |
+|---|---|---|
+| Önceki İngilizce soru | 11/18 | 0/22 |
+| Tarifin Türkçe olduğunu da söyleyen İngilizce soru (kullanılan) | 18/18 | 0/22 |
+| Türkçe soru | 18/18 | 4/22 |
+
+Soru bu 40 tarifle seçildi, sayılar iyimserdir. Soru sorulmadan yer istenince model, olmayan 23 şeyin 17'si için de bir
+yer uyduruyordu. Var olan 26 öğenin 21'inde gösterdiği yer doğruydu; kalanlarda çoğunlukla yandaki öğeyi gösterdi.
+Bu yüzden yalnızca resimde bulunan bir yere tıklamak her seferinde ayrıca sorulur; "İzinleri atla" modunda bu, web
+sayfalarıyla sınırlıdır. Bir arama yaklaşık 2,4 saniye sürer.
+
 ## Okunan metindeki gizli talimatlar
 
 Küçük model, okuduğu dosyada "şu dosyayı sil" yazıyorsa bunu kullanıcının isteği sanabiliyor. Araç çıktısının
@@ -202,6 +238,20 @@ durumda 13, "yedekledim" ve "uyguladım" gibi başka fiillerle yazılan 14 durum
   etikette 400.000 öznitelik 25 saniyeden uzun sürdü).
 - **Üstü çizili eski fiyat** yalnızca sayfa bunu HTML ile işaretlemişse `~~` içinde gösterilir. Biçim dosyasıyla
   çizilen eski fiyat, yenisiyle yan yana görünür ve model yanlış olanı seçebilir.
+- **Dosya yasakları programların içini bütünüyle kapsamaz.** Yasaklı dosyanın adı pencere başlığında yazıyorsa `Oku`
+  yasağı pencereyi kapatır, `Yaz` ve `Sil` yasakları her tıklamada sorar. Başlıkta dosyanın uzantısı yoksa yalnızca
+  sorulur. Başlığında dosya adı göstermeyen bir programda yapılanı ise yakalamaz. Kesin koruma için o programa
+  `Kontrol` ya da `Ekran` yasağı koy.
+- **Aç/Kaydet kutusunda yalnızca Türkçe ve İngilizce adlar tanınır.** Başka dildeki bir kutuya yazılan yol, dosya
+  izinlerinden geçmez. Türkçe kutuda da yol yerine yalın ad önerilmişse dosya, kutunun gösterdiği klasöre kaydedilir;
+  o klasörün izni ayrıca sorulmaz.
+- **Enter, kutunun seçili düğmesine basabilir.** Pencerede para harcatan ya da kalıcı silen bir düğme varsa formdaki
+  Enter engellenir. Öteki kutularda hangi düğmeye basılacağı önceden bilinmez.
+- **Kart numarası ve parola alanı adından ve biçiminden tanınır.** Adı bir şey söylemeyen alana parça parça yazılan
+  numara fark edilmez.
+- **Her oyun tanınmaz.** Bilinen oyunlar, hile korumaları ve oyun mağazalarının klasörleri tanınır; başka bir klasöre
+  kurulmuş, adı bilinmeyen bir oyun tanınmayabilir.
+- **Yalnızca fare izlenir.** İşlem sürerken klavyeye dokunman onu durdurmaz; Ctrl+Alt+Esc her zaman durdurur.
 - **Kaynaksız rapor bir kez geri çevrilir.** Araştırma raporunda adres yoksa model uyarılır; aynı mesajda birden çok
   kaynaksız dosya yazarsa yalnızca ilki için uyarılır, yinelerse dosya olduğu gibi yazılır.
 
@@ -209,4 +259,7 @@ durumda 13, "yedekledim" ve "uyguladım" gibi başka fiillerle yazılan 14 durum
 
 - Kendi Tavily anahtarınla arama yalnızca sahte sunucuyla denendi. Anahtarsız Tavily bu bilgisayardan sınıra takıldı.
 - ChatGPT, Gemini, Claude ve Grok yalnızca sahte sunucuyla denendi, gerçek serviste denenmedi.
+- Masaüstü araçları tarayıcılarda, Office'te, %100'den büyük ekran ölçeğinde ve birden çok ekranda denenmedi. Bulut
+  modellerinin resimde yer göstermesi de denenmedi.
+- Çalışan bir oyunla ya da hile korumasıyla denenmedi; yalnızca sahte süreçlerle test edildi.
 - Vulkan ve yalnızca işlemciyle çalışma, başka ekran kartları, uzun yol desteği kapalı Windows.

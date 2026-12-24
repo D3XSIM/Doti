@@ -25,6 +25,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from neurox.core.paths import fold
 from neurox.desktop.types import Box, Element, Role
 
 READ_SECONDS = 3.0
@@ -46,7 +47,7 @@ class Reading:
 # --- okunan ağacı ayıklama ------------------------------------------------------------------
 
 # UIA_*ControlTypeId
-_COMBO, _GROUP, _HEADER, _LIST = 50003, 50026, 50034, 50008
+_COMBO, _GROUP, _HEADER, _LIST, _ROW = 50003, 50026, 50034, 50008, 50007
 _MENU, _MENU_ITEM = 50009, 50011
 _PROGRESS, _SLIDER, _TREE, _WINDOW = 50012, 50015, 50023, 50032
 _ROLES = {
@@ -56,7 +57,7 @@ _ROLES = {
     50004: Role.EDIT,
     50005: Role.LINK,
     50006: Role.IMAGE,
-    50007: Role.ITEM,
+    _ROW: Role.ITEM,
     _MENU_ITEM: Role.MENU,
     50013: Role.RADIO,
     _SLIDER: Role.SLIDER,
@@ -161,7 +162,10 @@ def _is_repeated(nodes: list[Node], plain: list[str], inner: list[set[str]], ind
     words = re.compile(rf"(?<!\w){re.escape(name)}(?!\w)")
     for above in _ancestors(nodes, index):
         role = nodes[above].element.role
-        if name == plain[above] or (role in _LABELLED and words.search(plain[above])):
+        # Salt okunur tablonun hücresi listeye girmez; içindeki yazı da atılırsa içerik hiç görünmez.
+        if name == plain[above] and _is_useful(nodes, nodes[above]):
+            return True
+        if role in _LABELLED and words.search(plain[above]):
             return True
         if role is Role.EDIT and name in _plain(nodes[above].element.value):
             return True
@@ -258,7 +262,9 @@ _GWL_STYLE, _ES_MULTILINE, _WS_CAPTION = -16, 0x4, 0xC00000
 _GA_ROOT = 2
 _WM_NULL, _WM_COMMAND, _WM_LBUTTONDOWN, _WM_LBUTTONUP, _MK_LBUTTON = 0x0, 0x111, 0x201, 0x202, 0x1
 _BM_CLICK, _CB_SHOWDROPDOWN, _CB_GETDROPPEDSTATE, _LB_SETTOPINDEX = 0xF5, 0x14F, 0x157, 0x197
-_CBN_SELCHANGE, _EN_CHANGE = 1, 0x300
+_CBN_SELCHANGE, _EN_CHANGE, _CBS_DROPDOWNLIST = 1, 0x300, 0x3
+_CB_GETCOUNT, _CB_GETLBTEXT, _CB_GETLBTEXTLEN = 0x146, 0x148, 0x149
+_MAX_OPTIONS, _MAX_OPTION = 2000, 1000  # açılır listede en çok seçenek ve bir seçeneğin en uzun adı
 _SMTO_ABORTIFHUNG = 0x2
 
 # Windows'un kendi aracılığıyla görünen eski denetimler. Bunlarda UI Automation'ın seçmesi programa haber
@@ -419,7 +425,7 @@ _PROPERTIES = (
     *("IsTogglePatternAvailable", "IsSelectionItemPatternAvailable", "IsValuePatternAvailable"),
     *("IsRangeValuePatternAvailable", "IsScrollPatternAvailable", "ToggleToggleState"),
     *("SelectionItemIsSelected", "ExpandCollapseExpandCollapseState", "ValueValue", "ValueIsReadOnly"),
-    "RangeValueValue",
+    *("RangeValueValue", "AccessKey"),
 )
 # Yavaştır ve yalnızca adı boş öğelerde gerekir; onlar için ayrıca sorulur.
 _OTHER_NAMES = ("LegacyIAccessibleName", "LegacyIAccessibleHelp", "LegacyIAccessibleDescription")
@@ -657,6 +663,40 @@ class Automation:
             return False
 
         return self._with(key, write) or False
+
+    def choose(self, key: Hashable, text: str) -> str | None:
+        """Yalnızca seçim yapılan listede adı verileni seçer; seçili kalanın adı, olmadıysa ``None``."""
+
+        def select(client: _Client, live: Any, element: Element) -> str | None:
+            wanted = fold(text.strip())
+            if element.password or not element.enabled or not wanted:
+                return None
+            pattern = _pattern(client, live, "Value")
+            if pattern and not pattern.CurrentIsReadOnly:
+                old, handle = pattern.CurrentValue, live.CurrentNativeWindowHandle
+                names = _combo_names(handle) if handle and _is_classic_combo(handle) else []
+                # Tam adı, yoksa öyle başlayan ilk seçenek; Windows'un kendi araması I/ı ayrımında yanılır.
+                exact = [name for name in names if fold(name) == wanted]
+                name = next(iter(exact or [n for n in names if fold(n).startswith(wanted)]), text.strip())
+                _write(live, pattern, name, done=lambda now: fold(now).startswith(wanted) or now != old)
+                now = pattern.CurrentValue or ""
+                return now if fold(now).startswith(wanted) or now != old else None
+            opener = _pattern(client, live, "ExpandCollapse")
+            return _select_row(client, live, opener, wanted) if opener else None
+
+        return self._with(key, select)
+
+    def takes_text(self, key: Hashable) -> bool:
+        """Açılır listeye yazı yazılabilir mi? Yalnızca seçim yapılanda her harf rastgele bir satır seçer."""
+
+        def check(client: _Client, live: Any, element: Element) -> bool:
+            handle = live.CurrentNativeWindowHandle
+            if handle and _is_classic_combo(handle):
+                return _user32.GetWindowLongW(handle, _GWL_STYLE) & 0x3 != _CBS_DROPDOWNLIST
+            pattern = _pattern(client, live, "Value")
+            return bool(pattern) and not pattern.CurrentIsReadOnly
+
+        return self._with(key, check) or False
 
     def focus(self, key: Hashable) -> bool:
         """Klavye odağını öğeye (ya da içindeki alana) taşır; penceresi önde değilse ``False``.
@@ -904,6 +944,7 @@ class Automation:
             expanded=expanded,
             focused=bool(live.CachedHasKeyboardFocus),
             visible=shown and not box.is_empty and (area is None or not box.clip(area).is_empty),
+            shortcut=_letter(get("AccessKey") or ""),
         )
         seen[key] += 1
         clips = kind in _CLIPPING or bool(get("IsScrollPatternAvailable"))
@@ -1027,6 +1068,19 @@ def _is_classic_combo(handle: int) -> bool:
     return "combobox" in _class_name(handle).lower()
 
 
+def _combo_names(handle: int) -> list[str]:
+    """Klasik açılır listenin seçenekleri."""
+    names, count = [], _send(handle, _CB_GETCOUNT)
+    for index in range(count if count < _MAX_OPTIONS else 0):  # hata çok büyük bir sayıyla bildirilir
+        size = _send(handle, _CB_GETLBTEXTLEN, index)
+        if not 0 < size < _MAX_OPTION:
+            continue
+        text = ctypes.create_unicode_buffer(size + 8)  # metni olmayan listede ad yerine bir sayı yazılır
+        _send(handle, _CB_GETLBTEXT, index, ctypes.addressof(text))
+        names.append(text.value)
+    return names
+
+
 def _host(client: _Client, live: Any) -> int:
     """Eski denetimin öğesinin çizildiği pencere; öğe öyle bir denetimde değilse 0 olabilir."""
     if handle := live.CurrentNativeWindowHandle:
@@ -1105,7 +1159,36 @@ def _use(client: _Client, live: Any, name: str) -> bool:
     return True
 
 
-def _write(live: Any, pattern: Any, text: str) -> bool:
+def _select_row(client: _Client, live: Any, opener: Any, wanted: str) -> str | None:
+    """Seçenekleri ancak açılınca oluşan liste (WPF): açar, adı uyanı seçer, kapatır."""
+    is_row = client.root.CreatePropertyCondition(client.api.UIA_ControlTypePropertyId, _ROW)
+
+    def rows() -> list[Any]:
+        found = live.FindAll(client.api.TreeScope_Descendants, is_row)
+        return [found.GetElement(index) for index in range(found.Length)]
+
+    opener.Expand()
+    try:
+        _until(lambda: bool(rows()))
+        row = next((row for row in rows() if fold(_clean(row.CurrentName)) == wanted), None)
+        pattern = _pattern(client, row, "SelectionItem") if row else None
+        if pattern is None:
+            return None
+        pattern.Select()
+        chosen = _until(lambda: fold(_selected_names(client, live)) == wanted)
+        return _selected_names(client, live) if chosen else None
+    finally:
+        with contextlib.suppress(COMError):
+            opener.Collapse()
+
+
+def _letter(access_key: str) -> str:
+    """``Alt+S`` ya da ``Alt, S`` biçiminde bildirilen kısayolun harfi."""
+    last = re.split(r"[+,\s]+", access_key.strip())[-1]
+    return fold(last) if len(last) == 1 else ""
+
+
+def _write(live: Any, pattern: Any, text: str, done: Callable[[str], bool] | None = None) -> bool:
     # Eski Windows alanları yalnız \n'i satır sonu olarak göstermez; ötekiler \r\n'i de kabul eder.
     pattern.SetValue(_lines(text).replace("\n", "\r\n"))
     if handle := live.CurrentNativeWindowHandle:
@@ -1116,7 +1199,8 @@ def _write(live: Any, pattern: Any, text: str) -> bool:
             _notify_parent(handle, _EN_CHANGE)
     # Zengin metin alanı sona kendi satır sonunu ekler.
     wanted = _lines(text).rstrip("\n")
-    return _until(lambda: _lines(pattern.CurrentValue or "").rstrip("\n") == wanted)
+    done = done or (lambda now: _lines(now).rstrip("\n") == wanted)
+    return _until(lambda: done(pattern.CurrentValue or ""))
 
 
 def _write_number(pattern: Any, text: str) -> bool:

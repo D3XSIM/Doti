@@ -1,5 +1,7 @@
 """Masaüstü araçları: izin sorusunda ne yazdığı, onaylanan pencere, set açma, ajanla birlikte çalışma."""
 
+from types import SimpleNamespace
+
 import pytest
 from fake_desktop import World, element, window
 from fakes import FakeApprover, FakeProvider, calls, says
@@ -21,6 +23,7 @@ from neurox.tools.desktop import OpenSetTool, desktop_set
 def quick(monkeypatch):
     monkeypatch.setattr(session, "_POLL", 0.001)
     monkeypatch.setattr(session, "SETTLE_SECONDS", 0.02)
+    monkeypatch.setattr(session, "FIRST_NUMBER", 1)
 
 
 @pytest.fixture
@@ -387,3 +390,222 @@ async def test_picture_question_gives_a_number(tmp_path, world):
     agent, _ = make(tmp_path, world, script)
     done = await results(agent, "mavi düğmeyi bul")
     assert "Bulundu" in done[0].text and "bulunamadı" in done[1].text and done[1].is_error
+
+
+# --- son denetim: dosya kutusunun izinleri dolaşılamaz
+
+
+def save_box(world, title="Farklı Kaydet", value="Adsız.txt"):
+    fields = [
+        element("ad", "Dosya adı:", Role.EDIT, value=value),
+        element("ara", "Arama Kutusu", Role.EDIT),
+        element("kaydet", "Kaydet"),
+        element("iptal", "İptal"),
+        *(element(f"k{i}") for i in range(9)),
+    ]
+    world.add(window(5, title, "notepad.exe", class_name="#32770"), *fields)
+    world.focus_key = "ad"
+
+
+@pytest.mark.parametrize("keys", ["ctrl+v", "shift+insert", "ctrl+shift+v", "n", "space"])
+async def test_file_name_is_not_typed_or_pasted_with_keys(tmp_path, world, keys):
+    save_box(world)
+    agent, _ = make(tmp_path, world, [call("tus", tuslar=keys), says("tamam")])
+    done = await results(agent, "kaydet")
+    assert done[0].is_error and "tam yolu" in done[0].text and not world.log
+
+
+async def test_path_already_in_the_box_goes_through_the_file_rules(tmp_path, world):
+    """Oraya nasıl geldiği önemli değil: Enter da Kaydet düğmesi de o yola yazar."""
+    save_box(world, value=str(tmp_path / "gizli" / "n.txt"))
+    rules = PermissionRules(deny=[f"Yaz({(tmp_path / 'gizli').as_posix()}/**)"])
+    script = [call("ekrani_oku"), call("tus", tuslar="enter"), call("tikla", no=3), call("tikla", no=4)]
+    agent, _ = make(tmp_path, world, [*script, says("tamam")], rules=rules)
+    done = await results(agent, "n.txt olarak kaydet")
+    assert [r.is_error for r in done] == [False, True, True, False] and world.log == [("bas", "iptal")]
+
+
+def test_suggested_name_in_the_box_needs_no_path(world, ctx):
+    save_box(world)
+    tools = tools_of(world)
+    assert len(every_action(tools, ctx, "tus", tuslar="enter")) == 2
+    world.change("ad", value="..\\gizli\\n.txt")
+    with pytest.raises(ToolError, match="tam yolu"):
+        act(tools, ctx, "tus", tuslar="enter")
+
+
+async def test_full_path_replaces_the_suggested_name(tmp_path, world):
+    save_box(world)
+    path = str(tmp_path / "rapor.txt")
+    agent, _ = make(tmp_path, world, [call("ekrani_oku"), call("yaz", metin=path, no=1), says("tamam")])
+    await results(agent, "rapor.txt olarak kaydet")
+    assert world.current("ad").value == path
+
+
+async def test_path_is_set_without_the_keyboard(tmp_path, world):
+    """Gerçek kutuda ad alanı açılır listedir; klavyeyle yazılsa Windows'un önerileri araya girerdi."""
+    save_box(world)
+    world.change("ad", role=Role.COMBO)
+    path = str(tmp_path / "rapor.txt")
+    agent, _ = make(tmp_path, world, [call("ekrani_oku"), call("yaz", metin=path, no=1), says("tamam")])
+    await results(agent, "rapor.txt olarak kaydet")
+    assert world.log == [("değer", "ad", path)]
+
+
+async def test_permission_for_a_path_ends_with_that_save(tmp_path, world):
+    save_box(world)
+    path = str(tmp_path / "rapor.txt")
+    script = [
+        call("ekrani_oku"),
+        call("yaz", metin=path, no=1),
+        call("tikla", no=3),
+        call("tus", tuslar="esc"),
+    ]
+    approver = FakeApprover(*[Answer.ONCE] * 4)
+    agent, _ = make(tmp_path, world, [*script, call("tikla", no=3), says("tamam")], Mode.NORMAL, approver)
+    await results(agent, "rapor.txt olarak kaydet")
+    writes = [ActionKind.WRITE in [action.kind for action in r.actions] for r in approver.requests]
+    assert writes == [True, False, False, True]
+
+
+async def test_path_typed_with_permission_is_not_asked_again_by_the_button(tmp_path, world):
+    save_box(world)
+    path = str(tmp_path / "rapor.txt")
+    script = [call("ekrani_oku"), call("yaz", metin=path, no=1), call("tikla", no=3), says("tamam")]
+    approver = FakeApprover(Answer.ONCE, Answer.ONCE)
+    agent, _ = make(tmp_path, world, script, Mode.NORMAL, approver)
+    await results(agent, "rapor.txt olarak kaydet")
+    kinds = [[action.kind for action in request.actions] for request in approver.requests]
+    assert ActionKind.WRITE in kinds[0] and ActionKind.WRITE not in kinds[1]
+    assert world.log[-1] == ("bas", "kaydet")
+
+
+@pytest.mark.parametrize(
+    "folder",
+    [
+        "C:\\Windows\\Temp",
+        "/public_html",
+        "\\\\sunucu\\ortak",
+        "D:\\Resimler;D:\\Foto",
+        "C:\\Program Files\\App",
+    ],
+)
+def test_folder_field_of_a_settings_box_does_not_block_its_button(world, ctx, folder):
+    many = [element(f"k{i}") for i in range(9)]
+    fields = [element("yer", "Geçici klasör:", Role.EDIT, value=folder), element("tamam", "Tamam"), *many]
+    world.add(window(5, "Seçenekler", "app.exe", class_name="#32770"), *fields)
+    world.focus_key = "yer"
+    tools = tools_of(world)
+    tools["tikla"].desktop.look(world.windows[5])
+    for actions in (every_action(tools, ctx, "tikla", no=2), every_action(tools, ctx, "tus", tuslar="enter")):
+        assert [a.kind for a in actions] == [ActionKind.INPUT, ActionKind.SCREEN]
+    world.change("tamam", name="Klasör Seç")
+    world.change("yer", value="C:\\Windows\\Temp")
+    assert len(every_action(tools, ctx, "tikla", no=2)) == 3  # burada seçilen klasörün kendisi
+
+
+async def test_path_that_the_program_wrote_is_not_taken_for_a_foreign_wish(tmp_path, world):
+    """Yolun adını model değil program verdi: istek yalnızca düğmeye basmaktı. Yine de izni sorulur."""
+    save_box(world, value=str(tmp_path / "rapor.pdf"))
+    approver = FakeApprover(Answer.ONCE)
+    script = [call("ekrani_oku"), call("tikla", no=3), says("tamam")]
+    agent, _ = make(tmp_path, world, script, Mode.NORMAL, approver)
+    done = await results(agent, "Kaydet düğmesine bas")
+    assert not done[1].is_error and world.log == [("bas", "kaydet")]
+    assert str(tmp_path / "rapor.pdf") in [action.target for action in approver.requests[0].actions]
+
+
+def test_typing_into_the_address_bar_is_refused_before_the_question(world, ctx, tmp_path):
+    world.windows[1] = window(1, "Belgeler", "explorer.exe", class_name="CabinetWClass")
+    world.elements[1].append(element("adres", "Adres Çubuğu", Role.EDIT, value="Belgeler"))
+    world.focus_key = "adres"
+    with pytest.raises(ToolError, match="numarasını"):
+        act(tools_of(world), ctx, "yaz", metin=str(tmp_path), enter=True)
+
+
+async def test_window_that_needs_its_own_permission_is_in_the_list(tmp_path, world, monkeypatch):
+    world.add(window(6, "Kasa", "calc.exe"), element("pin", "PIN 4471", Role.TEXT))
+    world.owned[1] = [6]
+    monkeypatch.setattr(world, "list_windows", lambda: [world.window(1)])
+    script = [call("ekrani_oku", pencere="hesap"), call("pencereler"), says("tamam")]
+    agent, _ = make(tmp_path, world, script)
+    done = await results(agent, "pencereleri say")
+    assert "«Kasa» (calc.exe)" in done[1].text
+
+
+def test_paste_from_the_menu_of_a_file_box_is_refused(world, ctx):
+    save_box(world)
+    world.elements[5].append(element("yapıştır", "Ya&pıştır", Role.MENU))
+    tools = tools_of(world)
+    desktop = tools["tikla"].desktop
+    desktop.look(world.windows[5])
+    with pytest.raises(ToolError, match="yapıştırılmaz"):
+        act(tools, ctx, "tikla", no=desktop._numbers["yapıştır"])
+
+
+async def test_address_bar_without_a_number_is_refused(tmp_path, world):
+    (tmp_path / "gizli").mkdir()
+    world.windows[1] = window(1, "Belgeler", "explorer.exe", class_name="CabinetWClass")
+    world.elements[1].append(element("adres", "Adres Çubuğu", Role.EDIT, value="Belgeler"))
+    world.focus_key = "adres"
+    path = str(tmp_path / "gizli")
+    script = [call("yaz", metin=path, enter=True), call("ekrani_oku"), call("yaz", metin=path, no=15)]
+    rules = PermissionRules(deny=[f"Oku({path.replace(chr(92), '/')}/**)"])
+    agent, _ = make(tmp_path, world, [*script, says("tamam")], rules=rules)
+    done = await results(agent, "klasörü aç")
+    assert "tam yolu" in done[0].text and done[2].is_error and world.current("adres").value == "Belgeler"
+
+
+def test_only_a_path_that_starts_with_a_drive_is_full(world, ctx, monkeypatch, tmp_path):
+    save_box(world)
+    monkeypatch.setenv("USERNAME", "ayse")
+    monkeypatch.setenv("DOSYALAR", str(tmp_path))
+    tools = tools_of(world)
+    with pytest.raises(ToolError, match="tam yolu"):
+        act(tools, ctx, "yaz", metin="%USERNAME%\\..\\n.txt")
+    assert every_action(tools, ctx, "yaz", metin="%DOSYALAR%\\n.txt")[-1].target == str(tmp_path / "n.txt")
+
+
+async def test_tab_does_not_carry_the_text_into_the_file_name(tmp_path, world):
+    save_box(world)
+    world.patterns = False
+    world.focus_key = "ara"
+    world.on_press["tab"] = lambda: setattr(world, "focus_key", "ad")
+    script = [call("ekrani_oku"), call("yaz", metin=f"a\t{tmp_path}\\n.txt", no=2), says("tamam")]
+    agent, _ = make(tmp_path, world, script)
+    done = await results(agent, "ara")
+    assert done[1].is_error and world.current("ad").value == "Adsız.txt"
+
+
+def test_box_that_was_read_only_partly_counts_as_a_file_box(world, ctx, monkeypatch):
+    world.add(window(5, "Aç", "notepad.exe", class_name="#32770"), *(element(f"k{i}") for i in range(12)))
+    tools = tools_of(world)
+    assert len(every_action(tools, ctx, "yaz", metin="fatura")) == 2
+    read = world.read
+    monkeypatch.setattr(
+        world, "read", lambda handle: SimpleNamespace(elements=read(handle).elements, complete=False)
+    )
+    with pytest.raises(ToolError, match="tam yolu"):
+        act(tools, ctx, "yaz", metin="fatura")
+
+
+async def test_forbidden_windows_title_is_not_in_the_list(tmp_path, world):
+    world.add(window(7, "Ziraat - Bakiye 45.210 TL", "banka.exe"))
+    script = [call("pencereler"), says("tamam")]
+    agent, _ = make(tmp_path, world, script, rules=PermissionRules(deny=["Ekran(banka.exe: *)"]))
+    done = await results(agent, "pencereleri say")
+    assert "banka.exe" in done[0].text and "45.210" not in done[0].text and "Hesap Makinesi" in done[0].text
+
+
+async def test_deleting_for_good_is_asked_even_when_permissions_are_skipped(tmp_path, world):
+    text = element("soru", "Bu dosyayı kalıcı olarak silmek istediğinizden emin misiniz?", Role.TEXT)
+    more = [element(f"k{i}") for i in range(9)]
+    world.add(
+        window(5, "Dosya Sil", "explorer.exe", class_name="#32770"), text, element("evet", "Evet"), *more
+    )
+    approver = FakeApprover(Answer.DENY)
+    agent, _ = make(
+        tmp_path, world, [call("ekrani_oku"), call("tikla", no=2), says("tamam")], approver=approver
+    )
+    await results(agent, "sil")
+    assert len(approver.requests) == 1 and not world.log

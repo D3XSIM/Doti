@@ -79,7 +79,7 @@ def results():
         ("renk", "[genişletilmiş]"),
         ("mavi", "«Renk» = «Mavi»"),
         ("kutu", "arkasındaki pencere kullanılamaz"),
-        ("arkadaki", "ToolError: Öğeye basılamaz"),
+        ("arkadaki", "ToolError: Önünde bir iletişim kutusu açık"),
         ("evet", "«Cevap: Yes»"),
         ("kaydır", "«Satır 9»"),
     ],

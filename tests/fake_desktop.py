@@ -48,6 +48,7 @@ class World:
         self.hung: set[int] = set()
         self.silent: set[int] = set()  # içeriği okunamayan pencereler
         self.covered: set[str] = set()  # üstünde başka bir öğe duranlar
+        self.fixed: set[str] = set()  # yazı yazılamayan açılır listeler
         self.files: dict = {}  # Dosya Gezgini'nde o adla görünenler: klasör mü
         self.log: list[tuple] = []  # sırayla yapılanlar
 
@@ -149,7 +150,7 @@ class World:
 
     def value(self, key) -> str | None:
         found = self.current(key)
-        return found.value if found and found.role in (Role.EDIT, Role.DOCUMENT) else None
+        return found.value if found and found.role in (Role.EDIT, Role.DOCUMENT, Role.COMBO) else None
 
     def set_value(self, key, text: str) -> bool:
         if not self.patterns:
@@ -157,6 +158,12 @@ class World:
         self.log.append(("değer", key, text))
         self.change(key, value=text)
         return True
+
+    def takes_text(self, key) -> bool:
+        return key not in self.fixed
+
+    def choose(self, key, text: str) -> str | None:
+        return text if self.set_value(key, text) else None
 
     def focus(self, key) -> bool:
         self.focus_key = key

@@ -32,6 +32,7 @@ from neurox.core.links import (
 from neurox.core.links import spellings as web_spellings
 from neurox.core.paths import display_path, fold, resolve_path
 from neurox.core.readonly import only_reads
+from neurox.desktop.rules import is_web_program
 from neurox.tools.base import Action, ActionKind, ToolError
 
 
@@ -213,6 +214,14 @@ class PathPattern:
         folder = Path(self.folder)
         return os.path.normcase(name) == folder.name or (folder / name).exists()
 
+    def stems(self) -> set[str]:
+        """Kuralın klasörünün doğrudan içindeki, uzantısı olan dosyaların uzantısız adları."""
+        try:
+            names = map(os.path.splitext, os.listdir(self.folder) if self.folder else ())
+        except OSError:
+            return set()  # klasör yok ya da kuralın yolu bir dosya
+        return {os.path.normcase(stem) for stem, suffix in names if suffix}
+
     def may_match_under(self, folder: str) -> bool:
         """Klasörün içindeki bir öğe bu kurala uyabilir mi?"""
         return any(i < len(self._parts) for i in self._after(folder))
@@ -259,7 +268,7 @@ _VAULTS = re.compile(
 )
 
 
-_TITLE_BREAK = re.compile(r"\s+[-–—|]\s+")
+_TITLE_BREAK = re.compile(r"\s+[-–—|•@]\s+|:\s+")
 # belge.docx [Salt okunur], Raporlar ve 2 diğer sekme
 _TITLE_NOTE = re.compile(r"(?<=\S)\s*(?:[\[(][^\[\]()]*[\])]|\s(?:ve \d+ diğer sekme|and \d+ more tabs?))$")
 _CLICKED = re.compile(r": [^:«»]+ «.*»$", re.DOTALL)
@@ -404,6 +413,10 @@ class PermissionEngine:
     def may_see(self, window: str, *, cloud: bool = False) -> bool:
         """Bir işlemin açtığı pencere, ayrıca sorulmadan modele gösterilebilir mi?"""
         return self.decide([Action(ActionKind.SCREEN, window, "")], cloud=cloud).verdict is Verdict.ALLOW
+
+    def may_name(self, window: str, *, cloud: bool = False) -> bool:
+        """Pencerenin başlığı listede gösterilebilir mi? Yalnızca okunması yasaksa gizlenir."""
+        return self.decide([Action(ActionKind.SCREEN, window, "")], cloud=cloud).verdict is not Verdict.DENY
 
     def may_press(self, element: str) -> bool:
         """Klavyenin üzerinde durduğu öğe yasak değil mi? Tuşun kendisi zaten onaylandı."""
@@ -616,14 +629,17 @@ class PermissionEngine:
         rules = [r for r in self._deny if r.paths]
         if action.kind in _WINDOW_KINDS:
             files, names = _files_in_title(action), _names_in_title(action)
-            in_explorer = action.target.startswith("explorer.exe:")
+            program = action.target.partition(":")[0]
             found = set()
             for rule in rules:
                 reads = rule.rule.kind is ActionKind.READ
                 if rule.paths is None or not (reads or action.kind is ActionKind.INPUT):
                     continue
                 verdicts = {rule.paths.matches_title(name) for name in files}
-                if in_explorer and any(map(rule.paths.holds, names)):
+                # Office uzantıyı yazmaz ("maaslar - Word"); web sayfasının başlığı ise dosya adı değildir.
+                bare = set() if is_web_program(program) else set(map(os.path.normcase, names))
+                in_folder = program == "explorer.exe" and any(map(rule.paths.holds, names))
+                if in_folder or not bare.isdisjoint(rule.paths.stems()):
                     verdicts.add(Verdict.ASK)
                 if not reads and Verdict.DENY in verdicts:
                     verdicts = {Verdict.ASK}

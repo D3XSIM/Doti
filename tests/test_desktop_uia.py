@@ -368,6 +368,9 @@ for text in ("Işıl Çağrı ĞÜŞİÖ ığüşöç", "", "son"):
 color = find("Renk")
 same((ui.set_value(color.key, "Mavi"), ui.current(color.key).value), (True, "Mavi"))
 same((ui.set_value(color.key, "Mor"), ui.current(color.key).value), (False, "Mavi"))
+same(ui.takes_text(color.key), False)  # yalnızca seçim yapılan liste
+same([ui.choose(color.key, text) for text in ("yeşil", "KIR", "Mor")], ["Yeşil", "Kırmızı", None])
+same(ui.current(color.key).value, "Kırmızı")
 same(ui.set_value(find("Kaydet").key, "olmaz"), False)
 
 # Gizli masaüstünde hiçbir pencere önde değildir: odak istenmez, çağıran fareye döner.
@@ -481,6 +484,7 @@ $window = [Windows.Markup.XamlReader]::Parse(@'
         Title="Örten form" Width="500" Height="460">
   <Canvas>
     <Button Canvas.Left="10" Canvas.Top="10" Width="150" Height="30" Content="Sade"/>
+    <Button Canvas.Left="420" Canvas.Top="10" Width="60" Height="30" Content="Kı_sayollu"/>
     <Button Canvas.Left="10" Canvas.Top="50" Width="150" Height="30" Content="Resimli"/>
     <Image Canvas.Left="60" Canvas.Top="50" Width="50" Height="30" Stretch="Fill">
       <Image.Source><DrawingImage><DrawingImage.Drawing>
@@ -511,12 +515,20 @@ $window = [Windows.Markup.XamlReader]::Parse(@'
     </TreeView>
     <Button Canvas.Left="10" Canvas.Top="300" Width="150" Height="30" AutomationProperties.Name="Kapat"/>
     <TextBlock Canvas.Left="40" Canvas.Top="307" Text="Pencereyi kapat" IsHitTestVisible="False"/>
+    <DataGrid Name="prices" Canvas.Left="10" Canvas.Top="345" Width="200" Height="70" IsReadOnly="True"
+              AutomationProperties.Name="Fiyatlar"/>
+    <ComboBox Canvas.Left="230" Canvas.Top="380" Width="150" AutomationProperties.Name="Boyut"
+              IsEditable="True"/>
     <ComboBox Canvas.Left="230" Canvas.Top="320" Width="150" AutomationProperties.Name="Renk">
       <ComboBoxItem>Mavi</ComboBoxItem><ComboBoxItem>Yeşil</ComboBoxItem>
     </ComboBox>
   </Canvas>
 </Window>
 '@)
+$table = New-Object Data.DataTable
+foreach ($name in 'Ad', 'Fiyat') { [void]$table.Columns.Add($name) }
+[void]$table.Rows.Add('Elma', '12')
+$window.FindName('prices').ItemsSource = $table.DefaultView
 $window.FindName('plate').Add_TextChanged({ $this.Text = $this.Text.ToUpper() })
 [void]$window.ShowDialog()
 """
@@ -642,6 +654,12 @@ same(ui.current(document.key).value, document.value)
 same((ui.press(found["Ses"].key), ui.set_value(found["Ses"].key, "%30")), (False, False))
 same((ui.set_value(found["Ses"].key, "30%"), ui.current(found["Ses"].key).value), (True, "30"))
 same((ui.set_value(found["Plaka"].key, "ab"), ui.value(found["Plaka"].key)), (False, "AB"))  # biçimi değişti
+
+assert {"Elma", "12"} <= set(found), sorted(found)  # salt okunur tablonun hücreleri
+same((ui.takes_text(found["Renk"].key), ui.takes_text(found["Boyut"].key)), (False, True))
+same([ui.choose(found["Renk"].key, text) for text in ("yeşil", "Mor", "Mavi")], ["Yeşil", None, "Mavi"])
+same((ui.current(found["Renk"].key).value, ui.current(found["Renk"].key).expanded), ("Mavi", False))
+same((found["Sade"].shortcut, found["Kısayollu"].shortcut), ("", "s"))
 
 branch, close = found["Müşteriler"], found["Kapat"]
 same(at(branch.box.center).name, "Veli")  # açık dalın ortasında alt dalı var

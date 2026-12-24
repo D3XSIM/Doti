@@ -1486,6 +1486,23 @@ def test_rules_for_files_leave_other_windows_alone(tmp_path):
         assert eng.decide(window_actions(title, "Kaydet", program)).verdict is ALLOW
 
 
+@pytest.mark.parametrize(
+    "title",
+    [
+        "maaslar - Word",
+        "maaslar.docx @ 66,7% (Katman 1, RGB/8)",
+        "maaslar.docx: Not Defteri",
+        "maaslar.docx • gizli - VS Code",
+    ],
+)
+def test_other_ways_programs_write_a_file_name(tmp_path, title):
+    (tmp_path / "Gizli").mkdir()
+    (tmp_path / "Gizli" / "maaslar.docx").touch()
+    eng = engine(tmp_path, Mode.BYPASS, deny=[f"Oku({tmp_path.as_posix()}/Gizli/**)"])
+    assert [eng.decide([a]).verdict for a in window_actions(title, "Kaydet")] == [ASK, ASK]
+    assert eng.decide(window_actions("maaslar - Google'da Ara", "Ara", "chrome.exe")).verdict is ALLOW
+
+
 def test_what_may_be_seen_and_pressed_without_asking(tmp_path):
     eng = engine(tmp_path, Mode.BYPASS, deny=["Ekran(*Ziraat*)", "Kontrol(*Hesabı Kapat*)"])
     assert eng.may_see("calc.exe: Hesap") and not eng.may_see("chrome.exe: Ziraat Bankası")

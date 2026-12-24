@@ -196,6 +196,7 @@ class Agent:
         self.context = context
         context.may_read = lambda path: self.permissions.may_read(path, cloud=self.provider.is_cloud)
         context.may_see = lambda window: self.permissions.may_see(window, cloud=self.provider.is_cloud)
+        context.may_name = lambda window: self.permissions.may_name(window, cloud=self.provider.is_cloud)
         context.may_press = self.permissions.may_press
         context.may_visit = self.permissions.may_visit
         context.spelled = self.permissions.spelled
@@ -680,6 +681,7 @@ class Agent:
 
         Bulutta yalnızca metinde geçenlere bakılır: her komut için iki istek daha para harcar.
         """
+        actions = [action for action in actions if not action.waiting]
         if name := self._provenance.foreign_name(actions):
             return name, True
         return "" if self.provider.is_cloud else self._provenance.unsaid_name(actions), False

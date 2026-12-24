@@ -80,6 +80,7 @@ class Element:
     expanded: bool | None = None  # açılır liste, menü, ağaç dalı
     focused: bool = False  # klavye odağı bunda
     visible: bool = True  # yanlışsa listenin kaydırılmamış bölümünde; ``box`` boş olabilir
+    shortcut: str = ""  # Alt ile basınca öğeyi çalıştıran harf, bildirdiyse
 
 
 @dataclass(frozen=True, slots=True)

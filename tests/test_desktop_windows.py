@@ -197,6 +197,28 @@ def test_store_app_is_named_after_the_program_inside(monkeypatch: pytest.MonkeyP
     assert (found.pid, found.program) == (os.getpid(), psutil.Process().name().lower())
 
 
+@pytest.mark.parametrize(("contents", "known"), [([77], True), ([], False), ([77, 88], False)])
+def test_minimized_store_app_keeps_its_name(
+    monkeypatch: pytest.MonkeyPatch, contents: list[int], known: bool
+) -> None:
+    """Küçültülünce içerik çerçeveden ayrılır; başka programın penceresi sanılıp izni yeniden sorulurdu."""
+    frame, host = 5, os.getppid()
+
+    def find(parent: int | None, after: int | None, _class: str, title: str | None) -> int | None:
+        if parent is not None:
+            return None
+        assert title  # başlıksız aransaydı her mağaza uygulaması bulunurdu
+        left = contents[contents.index(after) + 1 :] if after else contents
+        return left[0] if left else None
+
+    monkeypatch.setattr(windows, "_pid", {frame: host, 77: os.getpid(), 88: host}.get)
+    monkeypatch.setattr(windows, "_text", lambda read, handle: "ApplicationFrameWindow")
+    monkeypatch.setattr(windows._user32, "FindWindowExW", find)
+    found = windows.window(frame)
+    assert found is not None
+    assert found.pid == (os.getpid() if known else host)
+
+
 def test_closed_window_and_empty_place() -> None:
     assert windows.window(0) is None
     assert windows.popups(0) == []

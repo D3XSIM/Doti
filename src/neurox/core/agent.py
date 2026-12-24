@@ -50,7 +50,15 @@ from neurox.providers.base import (
     StreamEvent,
     ToolSpec,
 )
-from neurox.tools.base import Action, ActionKind, ToolContext, ToolError, ToolRegistry, ToolResult
+from neurox.tools.base import (
+    Action,
+    ActionKind,
+    AskAgain,
+    ToolContext,
+    ToolError,
+    ToolRegistry,
+    ToolResult,
+)
 
 _MAX_INVALID_CALLS = 3
 _NO_MORE_TOOLS = (
@@ -171,6 +179,7 @@ class _Turn:
     told_plan: bool = False
     held: set[str] = field(default_factory=set)  # bekletildiği modele bildirilen adlar
     just_held: set[str] = field(default_factory=set)  # modelin son mesajında bekletilenler
+    just_asked: set[str] = field(default_factory=set)  # aynı mesajda emin olması için geri çevrilen çağrılar
     # İşin türü (``_work``) ve hedefin adı okunan metinde geçiyor mu; bkz. ``_covers``.
     wanted: set[tuple[tuple, bool]] = field(default_factory=set)  # kullanıcının istediği anlaşılan işler
     insisted: set[tuple[tuple, bool]] = field(default_factory=set)  # bekletilince modelin ısrar ettikleri
@@ -269,6 +278,7 @@ class Agent:
         self.context.opened.clear()
         self.context.failed.clear()
         self.context.reminded.clear()
+        self.context.step = self.context.step[0] + 1, 0
         self.history.append(Message("user", self._with_mode_note(text), images=list(images)))
         try:
             async for event in self._loop(turn):
@@ -307,7 +317,9 @@ class Agent:
                     if call.id not in answered:
                         interrupted, state = self._interrupted
                         text = state if call.id == interrupted else _NOT_STARTED
-                        self._add_result(call, ToolResult(text, is_error=True))
+                        # Aracın notunda sayfa ya da pencere yazısı bulunabilir.
+                        quoted = text not in (_STOPPED, _NOT_STARTED)
+                        self._add_result(call, ToolResult(text, is_error=True, quoted=quoted))
                 return
             if message.role != "tool":
                 return
@@ -394,6 +406,8 @@ class Agent:
                     yield event
             turn.held |= turn.just_held
             turn.just_held.clear()
+            turn.just_asked.clear()
+            self.context.step = self.context.step[0], self.context.step[1] + 1
 
     async def _false_claim(self, answer: str, turn: _Turn, last: bool) -> str:
         """Hiçbir iş yapmadan "ekledim" diyen cevap için uyarı, yoksa boş."""
@@ -703,7 +717,8 @@ class Agent:
 
     async def _handle_call(self, call: ToolCall, turn: _Turn) -> AsyncIterator[AgentEvent]:
         signature = call.name + json.dumps(call.arguments, sort_keys=True, ensure_ascii=False)
-        turn.repeats = turn.repeats + 1 if signature == turn.last_signature else 1
+        if signature not in turn.just_asked:  # model reddi görmeden aynı çağrıyı birkaç kez yazmış olabilir
+            turn.repeats = turn.repeats + 1 if signature == turn.last_signature else 1
         turn.last_signature = signature
         if turn.repeats >= _MAX_REPEATS:
             text = "Aynı çağrıyı üst üste yaptın. Yeniden deneme; elindeki sonuca göre kullanıcıya cevap ver."
@@ -711,7 +726,9 @@ class Agent:
         else:
             prepared = await self._prepare(call)
             if isinstance(prepared, ToolResult):
-                turn.invalid += 1
+                turn.invalid += not prepared.asks_again
+                if prepared.asks_again:
+                    turn.just_asked.add(signature)
                 result, denied, actions = prepared, False, []
             else:
                 turn.invalid = 0
@@ -770,11 +787,11 @@ class Agent:
                 looked_at.append(path)
             return allowed
 
-        def failed(text: str) -> ToolResult:
+        def failed(text: str, asks_again: bool = False) -> ToolResult:
             # Hata metni dosyadan bir satır taşıyabilir; o da okunmuş sayılır.
             seen = [Action(ActionKind.READ, str(path), "") for path in looked_at]
             self.permissions.note_executed(seen, cloud=self.provider.is_cloud)
-            return ToolResult(text, True)
+            return ToolResult(text, True, asks_again=asks_again)
 
         try:
             args = tool.args_model.model_validate(call.arguments)
@@ -786,7 +803,7 @@ class Agent:
             )
             return ToolResult(f"Araç argümanları hatalı: {problems}. Düzeltip yeniden çağır.", True)
         except ToolError as error:
-            return failed(str(error))
+            return failed(str(error), isinstance(error, AskAgain))
         except OSError as error:
             return failed(f"Windows izin vermedi ya da okunamadı: {error.strerror or error}")
 
@@ -826,9 +843,9 @@ class Agent:
             note = f" Nedeni: {reply.note}" if reply.note else ""
             text = f"Kullanıcı bu işlemi reddetti.{note} Aynı işlemi tekrar deneme."
             return ToolResult(text, True), ""
-        if await self._changed_since(call, actions):
+        if change := await self._changed_since(call, actions):
             audit.record(call.name, actions, "durum değişti")
-            return ToolResult(_CHANGED, True), ""
+            return ToolResult(change, True), ""
         turn.denied -= target_names(actions)  # kullanıcı fikrini değiştirdi
         self.permissions.note_approved(actions)
         if reply.answer in (Answer.SESSION, Answer.ALWAYS):
@@ -853,10 +870,15 @@ class Agent:
         wanted = _covers(turn.wanted, actions, from_text)
         return name in turn.held or (_covers(turn.insisted, actions, from_text) and not wanted)
 
-    async def _changed_since(self, call: ToolCall, actions: list[Action]) -> bool:
-        """Onay penceresi açıkken dosyalar değişmiş olabilir; kullanıcının görmediği iş yapılmaz."""
+    async def _changed_since(self, call: ToolCall, actions: list[Action]) -> str:
+        """Onay penceresi açıkken dosyalar değişmiş olabilir; kullanıcının görmediği iş yapılmaz.
+
+        Modele gidecek açıklama; değişmediyse boş.
+        """
         prepared = await self._prepare(call)
-        return isinstance(prepared, ToolResult) or _effects(prepared[1]) != _effects(actions)
+        if isinstance(prepared, ToolResult):
+            return f"{_CHANGED} {prepared.text}"
+        return _CHANGED if _effects(prepared[1]) != _effects(actions) else ""
 
     def _disown(self, call: ToolCall, actions: Sequence[Action]) -> None:
         """Modelin yazdığı adres, sonra bir dosyada görülünce kullanıcının yazdığı sayılmaz."""

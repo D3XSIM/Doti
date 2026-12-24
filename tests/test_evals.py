@@ -311,12 +311,14 @@ def screen(monkeypatch):
     monkeypatch.setattr(masaustu.subprocess, "Popen", lambda _command: opened.extend(opens))
     monkeypatch.setattr(masaustu.time, "sleep", lambda _seconds: None)
     monkeypatch.setattr(masaustu, "OPEN_SECONDS", 0)
+    monkeypatch.setattr(masaustu, "kept_tabs", lambda: False)
     monkeypatch.setattr(masaustu, "CLOSE_SECONDS", 0)
     monkeypatch.setattr(masaustu.ctypes, "WinDLL", lambda _name: Mock())
     return opened, opens
 
 
 DESKTOP_TASKS = {t["id"]: t for t in masaustu.TASKS}
+KEPT_TABS = masaustu.kept_tabs
 
 
 @pytest.mark.parametrize(
@@ -347,10 +349,31 @@ async def test_desktop_task_does_not_start_without_a_new_window(screen):
     assert masaustu.summary([done]) == "masaustu: 1/1"
 
 
-@pytest.mark.parametrize(("mode", "asked"), [("Standart", "bilimsel moda"), ("Bilimsel", "standart moda")])
+async def test_notepad_with_kept_tabs_is_not_opened(screen, monkeypatch, tmp_path):
+    """Açılsaydı kullanıcının kaydedilmemiş sekmeleri geri gelir, denemenin ortasında kalırdı."""
+    monkeypatch.setattr(masaustu, "kept_tabs", KEPT_TABS)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert not masaustu.kept_tabs()
+    folder = tmp_path / "Packages/Microsoft.WindowsNotepad_x/LocalState/TabState"
+    folder.mkdir(parents=True)
+    (folder / "a.bin").touch()
+    screen[1].append(shown("notepad.exe"))
+    result = await masaustu.run_task(FakeProvider([]), DESKTOP_TASKS["not-ekle"], False)
+    assert "saklanmış sekmeler" in result["atlandi"] and not screen[0]
+
+
+@pytest.mark.parametrize(
+    ("mode", "asked"),
+    [
+        ("Standart Hesap Makinesi modu", "bilimsel moda"),
+        ("Bilimsel Hesap Makinesi modu", "standart moda"),
+        ("Standard Calculator mode", "bilimsel moda"),
+        ("Scientific Calculator mode", "standart moda"),
+    ],
+)
 async def test_calculator_mode_must_really_change(screen, monkeypatch, mode, asked):
     screen[1].append(shown(masaustu.CALC))
-    monkeypatch.setattr(masaustu.Desktop, "look", lambda *_: f"1 yazı «{mode} Hesap Makinesi modu»")
+    monkeypatch.setattr(masaustu.Desktop, "look", lambda *_: f"1 etiket «{mode}»")
     provider = FakeProvider([says("Tamam.")])
     result = await masaustu.run_task(provider, DESKTOP_TASKS["hesap-bilimsel"], False)
     assert asked in provider.requests[0][-1].text
@@ -362,6 +385,15 @@ def test_settings_home_page_does_not_prove_the_bluetooth_page():
     home = "3 liste öğesi «Giriş» [seçili]\n4 liste öğesi «Bluetooth ve cihazlar»\n9 düğme «Cihaz ekle»"
     page = "3 liste öğesi «Giriş»\n4 liste öğesi «Bluetooth ve cihazlar» [seçili]\n9 düğme «Cihaz ekle»"
     assert not re.search(wanted, home, re.I) and re.search(wanted, page, re.I)
+
+
+def test_desktop_trial_opens_nothing_it_would_leave_behind(tmp_path):
+    engine = masaustu.OnlyThisProgram(PermissionRules(), tmp_path)
+    engine.program = masaustu.SETTINGS
+    link = Action(ActionKind.INPUT, "systemsettings.exe: Ayarlar: bağlantı «Yardım al»", "Tıkla")
+    opened = [Action(ActionKind.APP, t, "Aç") for t in ("Dosya Gezgini", "Ayarlar", "ms-settings:about")]
+    verdicts = [engine.decide([action]).verdict for action in (link, *opened)]
+    assert [v is Verdict.DENY for v in verdicts] == [True, True, False, False]
 
 
 async def test_desktop_trial_stays_in_its_own_windows(tmp_path):

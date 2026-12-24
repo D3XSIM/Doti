@@ -373,6 +373,12 @@ name = find("Ad")
 for text in ("Işıl Çağrı ĞÜŞİÖ ığüşöç", "", "son"):
     same(ui.set_value(name.key, text), True)
     same((ui.value(name.key), ui.current(name.key).value), (text, text))
+same(ui.is_at_start(name.key), True)
+handle = ui._with(name.key, lambda client, live, element: live.CurrentNativeWindowHandle)
+ctypes.WinDLL("user32").SendMessageW(ctypes.c_void_p(handle), 0x00B1, 0, 3)  # EM_SETSEL: hepsi seçili
+same(ui.is_at_start(name.key), False)
+ctypes.WinDLL("user32").SendMessageW(ctypes.c_void_p(handle), 0x00B1, 3, 3)
+same((ui.is_at_start(name.key), ui.is_at_start(find("Kaydet").key)), (False, False))
 color = find("Renk")
 same((ui.set_value(color.key, "Mavi"), ui.current(color.key).value), (True, "Mavi"))
 same((ui.set_value(color.key, "Mor"), ui.current(color.key).value), (False, "Mavi"))

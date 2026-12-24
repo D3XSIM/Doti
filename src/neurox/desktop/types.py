@@ -59,7 +59,7 @@ class Role(StrEnum):
     LINK = "bağlantı"
     SLIDER = "kaydırıcı"
     DOCUMENT = "belge"
-    TEXT = "yazı"
+    TEXT = "etiket"  # "yazı" olsaydı model yaz aracını buna yöneltirdi
     IMAGE = "resim"
     OTHER = "öğe"
 

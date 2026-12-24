@@ -60,6 +60,8 @@ basar. Orada görünmeyen yazıyı ekrandan tanır, en son çare olarak ekran g�
   bir oyun oynuyorsan NeuroX'e masaüstü işi verme.
 - **Parola ve ödeme:** bu alanları NeuroX doldurmaz, sana bırakır. Komut pencerelerine, yönetici olarak çalışan
   programlara ve kendi penceresine dokunmaz.
+- **Açık belgelerin:** model, içi dolu bir belgene ilk dokunuşunda geri çevrilir; yeni bir metin istediysen boş belge
+  açması söylenir. Aynı belgeyi gerçekten kastettiğini yineleyerek gösterirse ve sen izin verirsen değiştirir.
 - **İzin:** tıklama ve yazma, program başına sorulur. Para harcatabilecek düğmeler ve geri dönüşümsüz silme her modda,
   dosya silme ve program çalıştırma gibi işler izin verdiğin programda da yeniden sorulur.
 - **Gizlilik:** bulut modeli kullanıyorsan okunan pencerenin içeriği o şirkete gider. `local_only_dirs` listen doluysa

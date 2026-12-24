@@ -16,7 +16,7 @@ from neurox.core.permissions import Mode, PermissionEngine
 from neurox.core.undo import UndoStore
 from neurox.desktop import session
 from neurox.desktop.types import Role
-from neurox.tools.base import ActionKind, ToolContext, ToolError, ToolRegistry
+from neurox.tools.base import ActionKind, AskAgain, ToolContext, ToolError, ToolRegistry
 from neurox.tools.core_set import core_tools
 from neurox.tools.desktop import OpenSetTool, desktop_set
 
@@ -158,6 +158,158 @@ async def test_saving_over_a_forbidden_path_is_denied_in_every_mode(tmp_path, wo
     agent, _ = make(tmp_path, world, script, Mode.BYPASS, rules=rules)
     done = await results(agent, "a.txt olarak kaydet")
     assert done[0].is_error and not world.log
+
+
+def test_wrong_number_for_typing_is_answered_with_the_right_ones(world, ctx):
+    world.elements[1] += [element("not", "Metin", Role.DOCUMENT), element("durum", "Hazır", Role.TEXT)]
+    tools = tools_of(world)
+    desktop = tools["yaz"].desktop
+    desktop.look(world.windows[1])
+    with pytest.raises(ToolError) as refused:
+        act(tools, ctx, "yaz", no=desktop._numbers["durum"], metin="a")
+    assert str(desktop._numbers["not"]) in str(refused.value)
+    # Sayfa değişti: eski alanlar artık yok, ad alanı ise yazılabilir bir açılır liste.
+    world.elements[1] = [element("durum", "Hazır", Role.TEXT), element("ad", "Dosya adı:", Role.COMBO)]
+    desktop.look(world.windows[1])
+    with pytest.raises(ToolError) as refused:
+        act(tools, ctx, "yaz", no=desktop._numbers["durum"], metin="a")
+    assert f"Yazı alanları: {desktop._numbers['ad']}." in str(refused.value)
+    world.elements[1] = [element("durum", "Hazır", Role.TEXT)]
+    with pytest.raises(ToolError, match="no vermezsen yazı doğrudan pencereye gider"):
+        act(tools, ctx, "yaz", no=desktop._numbers["durum"], metin="a")
+
+
+def test_question_says_that_the_button_is_off_screen(world, ctx):
+    """Aynı adlı iki "Sil"den görünmeyenine basılacaksa kullanıcı bunu bilmeli."""
+    world.elements[1].append(element("asagida", "Sil", visible=False))
+    tools = tools_of(world)
+    desktop = tools["tikla"].desktop
+    desktop.look(world.windows[1])
+    tool = tools["tikla"]
+    action = tool.describe(tool.args_model(no=desktop._numbers["asagida"]), ctx)[0]
+    assert "«Sil» (düğme, ekranda görünmüyor" in action.summary
+
+
+def test_question_knows_what_was_scrolled_away_after_it_was_listed(world, ctx):
+    world.windows[1] = replace(world.windows[1], program="chrome.exe")
+    world.elements[1] += [element("s1", "Sil"), element("not", "Not", Role.EDIT)]
+    tools = tools_of(world)
+    desktop = tools["tikla"].desktop
+    desktop.look(world.windows[1])
+    world.change("s1", visible=False)
+    world.change("not", visible=False)
+    for name, key, args in (("tikla", "s1", {}), ("yaz", "not", {"metin": "a"})):
+        tool = tools[name]
+        action = tool.describe(tool.args_model(no=desktop._numbers[key], **args), ctx)[0]
+        assert ", ekranda görünmüyor, " in action.summary
+
+
+def test_field_that_did_not_fit_the_list_is_still_mentioned(world, ctx):
+    """Yoksa "yazı alanı görünmüyor" denir, model de imlecin durduğu yere yazardı."""
+    world.elements[1].append(element("not", "Not", Role.EDIT))
+    tools = tools_of(world)
+    desktop = tools["yaz"].desktop
+    desktop.look(world.windows[1], "Beş")
+    with pytest.raises(ToolError, match=r"Yazı alanları: \d+"):
+        act(tools, ctx, "yaz", no=desktop._numbers["Beş"], metin="a")
+
+
+def test_place_of_the_text_is_settled_before_the_user_is_asked(world, ctx):
+    world.elements[1] += [element("belge", "Metin", Role.DOCUMENT, value="ekmek")]
+    world.focus_key = "belge"
+    world.at_start.add("belge")
+    tools = tools_of(world)
+    world.elements[1].append(element("yapıştır", "Yapıştır", Role.MENU))
+    tools["tikla"].desktop.look(world.windows[1])
+    number = tools["tikla"].desktop._numbers["yapıştır"]
+    for name, args in (("tus", {"tuslar": "delete"}), ("tikla", {"no": number}), ("yaz", {"metin": "süt"})):
+        with pytest.raises(AskAgain, match="Bu belge dolu"):
+            act(tools, ctx, name, **args)
+    ctx.step = 0, 1
+    with pytest.raises(AskAgain, match="hiçbir şey yazılmadı"):
+        act(tools, ctx, "yaz", metin="süt")
+
+
+async def test_calls_written_before_the_refusal_was_seen_do_not_touch_the_document(tmp_path, world):
+    """Tek mesajda belgeyi silip yazmak istedi; ilk ret ötekiler için "onu kastettim" demek değildir."""
+    world.change("yazı", value="ekmek")
+    world.focus_key = "yazı"
+    world.front = 2
+    write = ToolCall("yaz", {"metin": "süt"})
+    script = [
+        calls(
+            ToolCall("arac_seti_ac", {"set": "masaustu"}),
+            ToolCall("ekrani_oku", {"pencere": "Adsız"}),
+        ),
+        calls(ToolCall("tus", {"tuslar": "delete"}), write, ToolCall("tus", {"tuslar": "backspace"})),
+        calls(ToolCall("yaz", {"metin": "süt"})),
+        says("tamam"),
+    ]
+    agent, _ = make(tmp_path, world, script)
+    done = await results(agent, "nota süt ekle")
+    assert [r.is_error for r in done] == [False, False, True, True, True, False]
+    assert world.current("yazı").value == "ekmeksüt"  # üç ret hatalı çağrı sayılıp turu bitirmedi
+
+
+async def test_repeating_a_refused_key_is_not_taken_for_a_loop(tmp_path, world):
+    """Sondan üç harf silmek için aynı mesajda üç kez basıldı; araç "yinele" derken tur bitiyordu."""
+    world.change("yazı", value="ekmek")
+    world.focus_key = "yazı"
+    world.front = 2
+
+    def erase():
+        world.change("yazı", value=world.current("yazı").value[:-1])
+
+    world.on_press["backspace"] = erase
+    back = ToolCall("tus", {"tuslar": "backspace"})
+    script = [
+        calls(ToolCall("arac_seti_ac", {"set": "masaustu"}), ToolCall("ekrani_oku", {"pencere": "Adsız"})),
+        calls(back, back, back),
+        calls(back, back),
+        says("tamam"),
+    ]
+    agent, _ = make(tmp_path, world, script)
+    done = await results(agent, "son iki harfi sil")
+    assert [r.is_error for r in done] == [False, False, True, True, True, False, False]
+    assert world.current("yazı").value == "ekm"
+
+
+def test_opening_the_program_again_means_a_new_document_was_wanted(world, ctx):
+    """Yeni pencere açılmadıysa sıradaki aynı yazı "bu belgeyi kastettim" demek değildir."""
+    world.change("yazı", value="ekmek")
+    world.focus_key = "yazı"
+    world.front = 2
+    tools = tools_of(world)
+    tools["pencereler"].desktop.pick("Adsız")
+    number = tools["yaz"].desktop._number(world.windows[2], world.current("yazı"), 2)
+    tools["yaz"].desktop.show(number)
+    for step, args in enumerate(({"metin": "süt"}, {"metin": "süt"}, {"metin": "süt", "no": number.number})):
+        ctx.step = 0, step
+        with pytest.raises(AskAgain, match="Bu belge dolu"):
+            act(tools, ctx, "yaz", **args)
+        ctx.new_windows[:] = [0]  # uygulama_ac bir pencere göremedi
+
+
+async def test_document_filled_while_the_question_was_open_is_explained(tmp_path, world):
+    """Yalnızca "durum değişti" denseydi model neden yazılmadığını bilmezdi."""
+    world.focus_key = "yazı"
+    world.front = 2
+
+    class Slow(FakeApprover):
+        async def approve(self, request):
+            world.change("yazı", value="ekmek")
+            return await super().approve(request)
+
+    script = [
+        calls(ToolCall("arac_seti_ac", {"set": "masaustu"})),
+        calls(ToolCall("yaz", {"metin": "süt"})),
+        says("tamam"),
+    ]
+    agent, _ = make(tmp_path, world, script, Mode.NORMAL, Slow(*[Answer.ONCE] * 3))
+    agent.context.new_windows.append(2)
+    done = await results(agent, "süt yaz")
+    assert "durum değişti" in done[-1].text and "Bu belge dolu" in done[-1].text
+    assert world.current("yazı").value == "ekmek"
 
 
 def test_slider_is_not_clicked(world, ctx):

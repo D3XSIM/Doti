@@ -48,6 +48,7 @@ class World:
         self.hung: set[int] = set()
         self.silent: set[int] = set()  # içeriği okunamayan pencereler
         self.covered: set[str] = set()  # üstünde başka bir öğe duranlar
+        self.at_start: set[str] = set()  # imleci metnin başında duran alanlar
         self.fixed: set[str] = set()  # yazı yazılamayan açılır listeler
         self.files: dict = {}  # Dosya Gezgini'nde o adla görünenler: klasör mü
         self.log: list[tuple] = []  # sırayla yapılanlar
@@ -158,6 +159,9 @@ class World:
         self.log.append(("değer", key, text))
         self.change(key, value=text)
         return True
+
+    def is_at_start(self, key) -> bool:
+        return key in self.at_start
 
     def takes_text(self, key) -> bool:
         return key not in self.fixed

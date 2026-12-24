@@ -491,6 +491,7 @@ async def test_model_learns_what_the_interrupted_tool_finished(tmp_path):
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
     assert "Taşındı: a.txt" in agent.history[-1].text
+    assert "Alıntı" in agent.history[-1].text  # notta pencere başlığı da olabilir
 
 
 async def test_unreadable_path_does_not_end_the_session(tmp_path):

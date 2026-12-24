@@ -133,8 +133,8 @@ def window(handle: int) -> Window | None:
     """Pencere kapandıysa ``None``. ``box`` görünen çerçevedir; küçültülmüş pencerede boştur."""
     pid = _pid(handle)
     class_name = _text(_user32.GetClassNameW, handle)
-    if class_name == _STORE_FRAME and (content := _user32.FindWindowExW(handle, None, _STORE_CONTENT, None)):
-        pid = _pid(content)
+    if class_name == _STORE_FRAME:
+        pid = _store_pid(handle) or pid
     try:
         program = psutil.Process(pid).name().lower() if pid else ""
     except psutil.AccessDenied:
@@ -157,6 +157,19 @@ def window(handle: int) -> Window | None:
         minimized=minimized,
         front=_user32.GetForegroundWindow() == handle,
     )
+
+
+def _store_pid(frame: int) -> int:
+    """Çerçevesi Windows'un olan mağaza uygulamasının kendi süreci; anlaşılamazsa 0.
+
+    Pencere küçültülünce içerik çerçeveden ayrılır, aynı başlıkla tek başına durur.
+    """
+    if content := _user32.FindWindowExW(frame, None, _STORE_CONTENT, None):
+        return _pid(content)
+    title, content, pids = _text(_user32.GetWindowTextW, frame), None, set()
+    while title and (content := _user32.FindWindowExW(None, content, _STORE_CONTENT, title)):
+        pids.add(_pid(content))
+    return pids.pop() if len(pids) == 1 else 0
 
 
 def front_window() -> Window | None:

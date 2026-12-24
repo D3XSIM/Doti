@@ -85,8 +85,10 @@ class ToolContext:
     may_see: Callable[[str], bool] = lambda _window: True
     may_name: Callable[[str], bool] = lambda _window: True
     may_press: Callable[[str], bool] = lambda _element: True
-    # uygulama_ac'ın açtığı, henüz kullanılmamış pencere. Liste, çünkü bağlamın kopyaları da görmeli.
+    # uygulama_ac'ın açtığı, henüz kullanılmamış pencere; görülemediyse 0. Liste, çünkü bağlamın kopyaları da
+    # görmeli.
     new_windows: list[int] = field(default_factory=list)
+    step: tuple[int, int] = (0, 0)  # kaçıncı istek, modelin o istekteki kaçıncı mesajı
 
 
 @dataclass(slots=True)
@@ -97,11 +99,16 @@ class ToolResult:
     untrusted: bool = False  # web gibi dış kaynaktan gelen içerik
     links: list[str] = field(default_factory=list)  # arama sonuçları
     shown_links: list[str] = field(default_factory=list)  # açılan sayfa ve web içeriğinde yazan adresler
+    asks_again: bool = False  # hata değil, modelin yinelemesi beklenen ret
     quoted: bool = False  # metin, dosya ya da komut çıktısı gibi başkasının yazdığı içerik taşıyor
 
 
 class ToolError(Exception):
     """Beklenen hata. Mesaj modele gider: neyin yanlış olduğunu ve ne yapacağını söylemeli."""
+
+
+class AskAgain(ToolError):
+    """Çağrı yanlış değil; model emin olsun diye bir kez geri çevrildi. Hatalı çağrı sayılmaz."""
 
 
 class Tool[A: BaseModel](ABC):

@@ -18,8 +18,17 @@ from typing import Any, Literal
 
 from neurox.core.messages import Image
 from neurox.core.paths import DOCUMENT_SUFFIXES, fold, resolve_path
+from neurox.desktop.documents import (
+    CARET_KEYS,
+    OpenDocuments,
+    changes_text,
+    edits,
+    place_of,
+    replaces_text,
+)
 from neurox.desktop.rules import (
     LAUNCHERS,
+    PROGRAM_NAMES,
     TYPABLE,
     UNTOUCHABLE,
     confirms_loss,
@@ -27,6 +36,7 @@ from neurox.desktop.rules import (
     is_file_view,
     is_foreign,
     is_path_field,
+    is_window_of,
     may_commit,
     may_send_form,
     path_fields,
@@ -37,10 +47,12 @@ from neurox.desktop.rules import (
     steady,
 )
 from neurox.desktop.types import Box, Element, Halted, Picture, Role, Window
-from neurox.tools.base import ToolError
+from neurox.tools.base import AskAgain, ToolError
 
 MAX_LINES = 150
 MAX_CHARS = 7000
+MAX_HIDDEN = 40  # ekranın dışında kalıp yine de listelenen öğe
+_SKIPPED_UNSEEN = (Role.MENU, Role.OTHER, Role.IMAGE)  # kapalı menüye basılamaz; ötekiler bir şey anlatmaz
 FIRST_NUMBER = 101  # 1'den başlasaydı model "25. satır" için 25 numaralı öğeye basardı
 FEW_ELEMENTS = 10  # bundan az öğesi olan pencere yazı tanımayla da okunur
 MANY_CHANGES = 25  # daha çok şey değiştiyse fark yerine yeni liste verilir
@@ -56,7 +68,9 @@ _HEAD_HEIGHT = 22  # açık ağaç dalının kendi satırı
 _ONE_LINE = 64  # tek satırlık yazı alanının en çok piksel yüksekliği; büyütülmüş ekranda da
 _MASK = re.compile(r"(?=.*_)[\W_]+")  # boş telefon alanı: (___) ___ __ __
 _QUIET_KEYS = {"ctrl+c", "ctrl+a", "ctrl+insert"}
-_MOVES = {"up", "down", "left", "right", "home", "end", "pageup", "pagedown", "tab", "esc"}
+_MOVES = CARET_KEYS | {"tab", "esc"}
+_NOWHERE = 0, ""
+_SAME_CALL = "aynı çağrıyı yinele: içindeki yazı değişir ya da silinir."
 _UNKNOWN_FOCUS = (
     "Klavyenin neyin üzerinde olduğu bilinmiyor. Tuş yerine öğenin numarasıyla tikla ya da yaz kullan."
 )
@@ -75,6 +89,7 @@ _SILENT = "Program şu anda yanıt vermiyor; biraz sonra ekrani_oku ile bak."
 
 Button = Literal["sol", "cift", "sag"]
 Direction = Literal["asagi", "yukari"]
+Place = tuple[Window, Element]  # belge ve durduğu pencere
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,13 +156,19 @@ class Desktop:
         self._numbers: dict[Hashable, int] = {}
         self._shown: dict[int, Shown] = {}
         self._openers: dict[Hashable, tuple[Shown, Button]] = {}  # menü öğesi -> menüyü açan basış
+        self.documents = OpenDocuments()
+        self._keyboard: tuple[int, Hashable] = _NOWHERE  # son işlemden sonra klavyenin kaldığı pencere ve öğe
+        self._placed = _NOWHERE  # son işlemi imleci oynatan bir tuş olan pencere ve o andaki belgesi
 
     def forget(self) -> None:
         """Yeni sohbet: eski numaralar geçmez. Sayaç sürer, eski bir numara başka öğeyi göstermez."""
         self._current = self._owner = self._expected = 0
         self._known.clear()
+        self.documents.forget()
+        self._keyboard = _NOWHERE
         self._shown.clear()
         self._openers.clear()
+        self._placed = _NOWHERE
         self.approved_path, self.typed_path = "", NO_PATH
 
     # --- parçalar: ağır modüller ilk kullanımda yüklenir ------------------------------------
@@ -306,6 +327,21 @@ class Desktop:
         fields = path_fields(self.automation.read(window.handle).elements)
         return next((e.value.strip() for e in fields if re.search(r"[\\/]", e.value)), "")
 
+    def field_numbers(self, window: Window) -> list[int]:
+        """Ekranda görünen yazı alanları. Listede yer kalmadığı için modele gösterilmemiş olabilirler."""
+        fields = [s for s in self.read(window).shown if s.element.visible and s.element.role in TYPABLE]
+        for item in fields:
+            self._shown.setdefault(item.number, item)
+        return [item.number for item in fields]
+
+    def is_unseen(self, item: Shown) -> bool:
+        """Öğe şu anda ekranın dışında mı? Listelendikten sonra sayfa kaydırılmış olabilir."""
+        key = item.element.key
+        # Görüntüde bulunanın kendi öğesi yoktur; kapanmış menü ise işlemden önce yeniden açılır.
+        is_known = item.picture is None and key not in self._openers
+        live = self.automation.current(key) if is_known else None
+        return not (live or item.element).visible
+
     def is_approved(self, path: str, window: Window) -> bool:
         """Bu yolun izni bu pencere için soruldu mu? Harf büyüklüğü ve bağlantılar fark etmez."""
         path = os.path.expandvars(path.strip().strip('"'))
@@ -324,6 +360,134 @@ class Desktop:
         front = self.windows.front_window()
         is_front = front is not None and front.handle == window.handle
         return is_front and focused is not None and is_address_bar(focused.name, window)
+
+    def typing_window(self, window: Window) -> Window:
+        """Tuşların gittiği pencere: ``window`` ya da onun önde duran, kendi başlığı olan aracı."""
+        front = self.windows.front_window()
+        owned = {p.handle for p in self.windows.popups(window.handle)}
+        is_own = (
+            front is not None and front.handle in owned and front.class_name not in self.windows.POPUP_CLASSES
+        )
+        return front if is_own and front.title else window
+
+    def _is_front(self, window: Window) -> bool:
+        front = self.windows.front_window()
+        owned = (p.handle for p in self.windows.popups(window.handle))
+        return front is not None and front.handle in (window.handle, *owned)
+
+    def _keyboard_in(self, window: Window, *, behind_menu: bool = False) -> Element | None:
+        """Klavyenin durduğu öğe; pencere arkadaysa son bırakıldığı yer. ``behind_menu``: menüden önceki."""
+        focused = self.automation.focused() if self._is_front(window) else None
+        if focused is not None and (focused.role in TYPABLE or not behind_menu):
+            return focused
+        handle, key = self._keyboard
+        return self.automation.current(key) if handle == window.handle else None
+
+    def _visible(self, window: Window, view: View | None = None) -> list[Element]:
+        if view is not None and view.window.handle == window.handle:
+            return [s.element for s in view.shown if s.element.visible]
+        return [e for e in self.automation.read(window.handle).elements if e.visible]
+
+    def documents_at(self, window: Window, at: Element | None, view: View | None = None) -> list[Place]:
+        """Yazının değiştireceği belge: ``at`` belgeyse o, klavyenin yeri okunamadıysa görünenlerin hepsi.
+
+        Web sayfası belge sayılmaz.
+        """
+        if is_foreign(window) or (at is None and window.program == "explorer.exe"):
+            return []
+        found = [at] if at is not None else self._visible(window, view)
+        documents = [e for e in found if e.role is Role.DOCUMENT]
+        if (
+            at is None
+            and not self._is_front(window)
+            and any(e.role in TYPABLE and e.role is not Role.DOCUMENT for e in found)
+        ):
+            return []  # yazının hangi alana gideceği pencere öne gelince anlaşılır, o zaman bakılır
+        # Yanıt vermeyen belge dolu sayılır.
+        return [
+            (window, self.automation.current(e.key) or replace(e, value=e.value or "?")) for e in documents
+        ]
+
+    def documents_under(self, element: Element, window: Window, view: View | None = None) -> list[Place]:
+        """Menü öğesine ya da düğmeye basmanın değiştireceği belgeler."""
+        if window.program == "explorer.exe":
+            return []
+        if replaces_text(element):
+            owner = self.windows.window(self.windows.owner_of(window.handle))  # ayrı bir Değiştir kutusu
+            shown = [(w, e) for w in (window, owner) if w for e in self._visible(w, view)]
+            return [each for w, e in shown if e.role is Role.DOCUMENT for each in self.documents_at(w, e)]
+        if not changes_text(element):
+            return []
+        at = self._keyboard_in(window, behind_menu=True)
+        if at is not None:
+            return self.documents_at(window, at)
+        return [each for e in self._visible(window, view) for each in self.documents_at(window, e)]
+
+    def documents_of_keys(
+        self, window: Window, focused: Element | None, last: str, held: set[str], view: View | None = None
+    ) -> list[Place]:
+        if focused and last in ("enter", "space") and focused.role in (Role.MENU, Role.BUTTON):
+            return self.documents_under(focused, window, view)
+        if last == "enter" and held & {"ctrl", "alt"}:  # Bul kutusunda "tümünü değiştir"
+            return [each for e in self._visible(window, view) for each in self.documents_at(window, e)]
+        return self.documents_at(window, focused, view) if edits(last, held) else []
+
+    def check_documents(self, found: Sequence[Place], again: str) -> None:
+        """``again``: model gerçekten bu belgeyi kastediyorsa ne yapmalı."""
+        for window, document in found:
+            if self.documents.may_change(window, document):
+                continue
+            shown = self._number(window, document, window.handle)
+            self._shown.setdefault(shown.number, shown)
+            new = "Yeni bir metin istediyse önce tus(ctrl+n) ile boş belge aç."
+            if self.documents.wanted_new:
+                new = "Yeni boş belge açılmamış; kullanıcı yeni bir metin istediyse ona bunu söyle."
+            raise AskAgain(
+                "Bu belge dolu, ona dokunulmadı. Kullanıcı bu belgeyi söylediyse "
+                f"{again.format(no=shown.number, end=_end_of(document))} {new}"
+            )
+
+    def check_typing(self, window: Window, item: Shown | None, clear: bool) -> None:
+        """İzin sorulmadan önce: yazı kullanıcının dolu belgesine mi gidecek?"""
+        again = _typing_again(item, clear)
+        if item is None:
+            window = self.typing_window(window)
+            focused = self._keyboard_in(window)
+            self.check_documents(self.documents_at(window, focused), again)
+            if focused is not None and not clear:
+                self.check_caret(window, focused)
+        elif item.picture is None:
+            self.check_documents(self.documents_at(window, item.element), again)
+        else:  # görüntüdeki yer belgenin içinde olabilir
+            over = [e for e in self._visible(window) if e.box.contains(item.element.box.center)]
+            self.check_documents([each for e in over for each in self.documents_at(window, e)], again)
+
+    def check_keys(self, window: Window, last: str, held: set[str]) -> None:
+        window = self.typing_window(window)
+        focused = self._keyboard_in(window)
+        self.check_documents(self.documents_of_keys(window, focused, last, held), _SAME_CALL)
+        if focused is not None and _puts_text(last, held):
+            self.check_caret(window, focused)
+
+    def check_press(self, item: Shown) -> None:
+        self.check_documents(self.documents_under(item.element, item.window), _SAME_CALL)
+
+    def check_caret(self, window: Window, focused: Element) -> None:
+        """Yeni açılan dolu belgede imleç baştadır; oraya kendiliğinden yazılsaydı metin başa eklenirdi.
+
+        Sona da kendiliğinden gidilmez: imleci oraya kullanıcı koymuş olabilir. Yerini model söyler.
+        """
+        if self._placed == place_of(window):
+            return
+        for _, document in self.documents_at(window, focused):
+            if document.value.strip() and self.automation.is_at_start(document.key):
+                shown = self._number(window, document, window.handle)
+                self._shown.setdefault(shown.number, shown)
+                raise AskAgain(
+                    "İmleç dolu bir belgenin en başında, hiçbir şey yazılmadı. Metnin sonuna eklemek için "
+                    f"yaz ile no={shown.number} ver, yazı {_end_of(document)}. Başına yazmak için önce "
+                    "tus(ctrl+home) bas."
+                )
 
     def current(self) -> Window:
         """``pick``in son seçtiği pencere: iş, kullanıcının onayladığı pencerede yapılır."""
@@ -371,7 +535,10 @@ class Desktop:
     def _find(self, name: str, listed: list[Window]) -> Window:
         words = fold(name).removesuffix(".exe").split()
         titled = [w for w in listed if all(word in fold(w.title) for word in words)]
-        named = [w for w in listed if fold(w.program).removesuffix(".exe") == " ".join(words)]
+        if program := PROGRAM_NAMES.get(" ".join(words)):
+            named = [w for w in listed if is_window_of(w, program)]
+        else:
+            named = [w for w in listed if fold(w.program).removesuffix(".exe") == " ".join(words)]
         if found := titled or named:
             return next((w for w in found if w.handle == self._current), found[0])
         # Başlıkları web sayfaları da yazar; hata metni alıntı sayılmadığı için burada verilmez.
@@ -476,9 +643,12 @@ class Desktop:
         if rest := len(shown) - len(lines):
             notes.append(f"{rest} öğe daha var; aradığını ekrani_oku(ara=...) ile bul.")
         if hidden and not find.strip():
-            notes.append(
-                f"Ekranda görünmeyen {hidden} öğe daha var; kaydir ya da ekrani_oku(ara=...) ile bul."
-            )
+            if below := self._unseen(view, MAX_CHARS - sum(map(len, lines))):
+                lines += ["Ekranın dışında kalanlar (kaydırmadan da kullanılır):", *below]
+            if rest := hidden - len(below):
+                notes.append(
+                    f"Ekranda görünmeyen {rest} öğe daha var; kaydir ya da ekrani_oku(ara=...) ile bul."
+                )
         if not view.complete:
             notes.append("Pencere tam okunamadı; liste eksik olabilir.")
         if view.withheld:
@@ -487,10 +657,33 @@ class Desktop:
             notes.append("Okunabilen öğe yok. ekran_goruntusu ile bak.")
         return "\n".join([head, *lines, *(f"[{note}]" for note in notes)])
 
+    def _unseen(self, view: View, room: int) -> list[str]:
+        """Yalnızca sayıları yazılınca model aradığının aşağıda olduğunu anlamıyor, başka sayfaya gidiyordu.
+
+        Web sayfasında uzundur, gizli metin de taşıyabilir; orada yalnızca aranınca gösterilir.
+        """
+        lines: list[str] = []
+        for item in [] if is_foreign(view.window) else view.shown:
+            element = item.element
+            if element.visible or not element.name or element.role in _SKIPPED_UNSEEN:
+                continue
+            if len(lines) >= MAX_HIDDEN or room <= 0:
+                break
+            self._shown[item.number] = item
+            lines.append(f"{item.number} {describe(replace(element, visible=True))}")
+            room -= len(lines[-1])
+        return lines
+
     def changes(self, before: View, after: View) -> list[str] | None:
         """Değişen öğelerin satırları; farkı anlatmaya değmeyecek kadar çoksa ``None``."""
         old = {s.number: s.element for s in before.shown if s.element.visible}
         new = {s.number: s for s in after.shown if s.element.visible}
+        unseen = {s.number: s for s in after.shown if not s.element.visible}
+        for was in before.shown:  # modele gösterilmişse ekranın dışındakine de basılmış olabilir
+            number, item = was.number, unseen.get(was.number)
+            known = number in self._shown and not was.element.visible
+            if known and item and _facts(item.element) != _facts(was.element):
+                old[number], new[number] = was.element, item
         notes = {}
         for number, item in new.items():
             unread = item.element.role is Role.DOCUMENT and not item.element.value and not after.complete
@@ -583,11 +776,27 @@ class Desktop:
     def press(self, number: int, button: Button, stop: threading.Event) -> Outcome:
         item = self.item(number)
         work = _Work(self, item.window, stop)
+        try:
+            return self._press_and_tell(work, item, button)
+        finally:
+            work.leave()
+
+    def _press_and_tell(self, work: _Work, item: Shown, button: Button) -> Outcome:
+        number = item.number
         work.look_first()
+        work.touch(self.documents_under(item.element, item.window, work.now))
+        if re.match(r"(yeni|new)\b", plain(item.element.name)):
+            self.documents.expect_new()
         live = self._press(work, item, button)
+        self._placed = _NOWHERE
         verb = {"sol": "Basıldı", "cift": "Çift tıklandı", "sag": "Sağ tıklandı"}[button]
         outcome = work.report(f"{verb}: {number} {label(live.element)}.")
         self._remember_menu(work, item, live.element, button)
+        stayed = outcome.window is not None and outcome.window.title == item.window.title
+        if button == "sol" and live.element.role is Role.ITEM and is_file_view(item.window) and stayed:
+            # Klasöre tek tıklayan model onu açtığını sanıp içindekileri aynı listede arıyordu.
+            hint = f"[Öğe yalnızca seçildi; açmak için tikla(no={number}, tur='cift').]"
+            return replace(outcome, text=f"{outcome.text}\n{hint}")
         return outcome
 
     def _press(self, work: _Work, item: Shown, button: Button, depth: int = 0) -> Shown:
@@ -651,8 +860,14 @@ class Desktop:
         """``text`` boşsa ve ``clear`` ise alan yalnızca boşaltılır."""
         from neurox.desktop.input import check_text
 
-        text = check_text(text) if text else ""
         work = _Work(self, window, stop)
+        try:
+            return self._write(work, check_text(text) if text else "", item, clear, enter)
+        finally:
+            work.leave()
+
+    def _write(self, work: _Work, text: str, item: Shown | None, clear: bool, enter: bool) -> Outcome:
+        work.again = _typing_again(item, clear)
         work.look_first()
         live = self._live(item) if item else None
         ending = ""
@@ -666,8 +881,14 @@ class Desktop:
         clear = clear or bool(self.approved_path)  # önerilen adın sonuna eklenen yol geçersiz olurdu
         chosen = ""
         work.check()
+        if live and live.picture is None:
+            work.touch(self.documents_at(work.window, live.element))
+        if live or clear:
+            self._placed = _NOWHERE
         if live is None:
-            work.type_over(text) if clear else work.type(text)
+            chosen = "" if clear else self._type_here(work, text)
+            if clear:
+                work.type_over(text)
         elif live.element.role is Role.SLIDER:
             self._slide(live, text)
         elif self._chooses(live):
@@ -678,6 +899,13 @@ class Desktop:
         if enter:
             note += self._enter(work, live) if arrived else " Enter'a basılmadı."
         return work.report(note + ending)
+
+    def _type_here(self, work: _Work, text: str) -> str:
+        """Klavye neredeyse oraya yazar."""
+        work.look_at_document()
+        self._placed = _NOWHERE
+        work.type(text)
+        return "Yazıldı: imlecin olduğu yere, seçili yazı varsa onun yerine."
 
     def _enter(self, work: _Work, live: Shown | None) -> str:
         """Yazı artık alanda; Enter'a basılamaması onu yazılmamış gibi göstermemeli."""
@@ -762,9 +990,24 @@ class Desktop:
         return "Yazı gönderildi ama alanda tam görünmüyor; içeriğini kontrol et.", False
 
     def keys(self, keys: str, window: Window, stop: threading.Event) -> Outcome:
+        from neurox.desktop.input import parse_keys
+
+        *held, last = (key.name for key in parse_keys(keys))
         work = _Work(self, window, stop)
+        try:
+            return self._keys(work, keys, last, set(held))
+        finally:
+            work.leave()
+
+    def _keys(self, work: _Work, keys: str, last: str, held: set[str]) -> Outcome:
+        window = work.window
         work.look_first()
         work.keys(keys)
+        if "ctrl" in held and last in ("n", "t"):
+            self.documents.expect_new()
+        # Sekme ya da pencere değiştiren kısayollar
+        switches = {"alt", "win"} & held or ("ctrl" in held and last.startswith("page"))
+        self._placed = place_of(window) if last in CARET_KEYS and not switches else _NOWHERE
         outcome = work.report(f"Basıldı: {keys}.", keys=keys)
         focused = self.automation.focused() if work.is_front() else None
         return (
@@ -839,6 +1082,7 @@ class _Work:
     before: View  # işlemden önceki okuma
     now: View  # en son okuma; Enter'ın hangi düğmeye basabileceğine buna göre bakılır
     after: View | None = None  # işlemden sonraki
+    again = _SAME_CALL
 
     def __init__(self, desktop: Desktop, window: Window, stop: threading.Event) -> None:
         self.window = desktop._refreshed(window.handle)
@@ -849,6 +1093,8 @@ class _Work:
         self._hands = desktop.hands(self.check, moved=desktop.watch.moved_to)
         self._touched = False  # fare ya da klavye kullanıldı mı
         self._focus: Hashable = None  # son tuştan önce klavyenin bulunduğu öğe
+        # Bu işlemin dokunduğu belgeler: anahtar -> (penceresi, tümüyle modelin mi)
+        self._documents: dict[Hashable, tuple[Window, bool]] = {}
         windows = desktop.windows
         listed = [w.handle for w in windows.list_windows()]
         self._open = {*listed, window.handle}
@@ -894,12 +1140,7 @@ class _Work:
         )
 
     def _target(self) -> Window:
-        """Tuşların gittiği pencere: asıl pencere ya da onun önde duran, kendi başlığı olan aracı."""
-        windows = self._desktop.windows
-        front = windows.front_window()
-        owned = {p.handle for p in windows.popups(self.window.handle)}
-        is_own = front is not None and front.handle in owned and front.class_name not in windows.POPUP_CLASSES
-        return front if is_own and front.title else self.window
+        return self._desktop.typing_window(self.window)
 
     # --- fare ve klavye ---
 
@@ -985,6 +1226,35 @@ class _Work:
             raise ToolError(f"{what} başka bir pencerenin altında kalıyor ya da pencerenin dışında.")
         return point
 
+    def touch(self, found: Sequence[Place]) -> None:
+        """Yazılacak ya da silinecek yer kullanıcının dolu belgesiyse durur."""
+        new = [(window, document) for window, document in found if document.key not in self._documents]
+        self._desktop.check_documents(new, self.again)
+        for window, document in new:
+            self._documents[document.key] = window, self._desktop.documents.is_own(window, document)
+
+    def _touch_at(self, focused: Element | None, window: Window) -> None:
+        if focused is None or focused.key not in self._documents:
+            self.touch(self._desktop.documents_at(window, focused, self.now))
+
+    def look_at_document(self) -> None:
+        """Numarasız yazmadan önce: klavye nerede, imleç belgenin başında mı?"""
+        focused, window = self._before_keyboard(), self._target()
+        self._touch_at(focused, window)
+        if focused is not None:
+            self._desktop.check_caret(window, focused)
+
+    def leave(self) -> None:
+        """Yarıda kesilen işlemden sonra da çağrılır; yoksa model kendi yazdığını sürdüremezdi."""
+        desktop = self._desktop
+        for key, (window, is_own) in self._documents.items():
+            now, document = desktop.windows.window(window.handle), desktop.automation.current(key)
+            if now is not None and document is not None:
+                desktop.documents.leave(now, document, is_own)
+        focused = desktop.automation.focused() if self.is_front() else None
+        if focused is not None and focused.role is not Role.MENU:
+            desktop._keyboard = self._target().handle, focused.key
+
     def type(self, text: str) -> None:
         """Satır sonu ve sekme odağı değiştirebilir; nereye yazıldığına her parçadan önce yeniden bakılır."""
         done = ""
@@ -1013,6 +1283,7 @@ class _Work:
         self._check_rules(focused)
         self._check_letters(piece, focused, window)
         refuse_secret(piece, _field_name(focused, window), window, known=focused is not None)
+        self._touch_at(focused, window)
         self._hands.type_text(piece)
 
     def _check_letters(self, piece: str, focused: Element | None, window: Window) -> None:
@@ -1041,6 +1312,7 @@ class _Work:
             )
         self._check_rules(focused)
         refuse_secret(text, focused.name, self._target())  # yazılamayacaksa eskisi de silinmesin
+        self._touch_at(focused, self._target())
         self.keys("ctrl+a")
         self.keys("delete")
         self.type(text)
@@ -1079,6 +1351,10 @@ class _Work:
         self._check_shortcut(last, held, role, window)
         if (types or pastes or last == "space") and desktop.takes_path(focused, window):
             raise ToolError(_NEEDS_PATH)
+        if focused is None or focused.key not in self._documents:
+            self.touch(desktop.documents_of_keys(window, focused, last, held, self.now))
+            if focused is not None and _puts_text(last, held):
+                desktop.check_caret(window, focused)
         if last == "enter":
             self._check_enter(focused, window)
         if focused and presses and role is Role.BUTTON and last != "enter":
@@ -1131,6 +1407,7 @@ class _Work:
                     "Bu tuş, sorulması gereken bir düğmenin kısayolu olabilir. Gerçekten o düğme gerekiyorsa "
                     "numarasıyla tikla."
                 )
+            self.touch(self._desktop.documents_under(element, item.window, self.now))
 
     def _check_enter(self, focused: Element | None, window: Window) -> None:
         """Enter, klavye başka bir yerdeyken de formu gönderir ya da kutunun varsayılan düğmesine basar."""
@@ -1281,6 +1558,27 @@ def describe(element: Element, limit: int = _LINE) -> str:
     ]
     marks = [mark for mark in marks if mark]
     return f"{text} [{', '.join(marks)}]" if marks else text
+
+
+def _typing_again(item: Shown | None, clear: bool) -> str:
+    if clear:
+        return (
+            "aynı çağrıyı yinele: içindeki bütün yazı silinir. Yalnızca ekleyeceksen temizle olmadan çağır."
+        )
+    return f"{'aynı çağrıyı yinele' if item else 'no={no} ile yeniden çağır'}; yazı {{end}}."
+
+
+def _end_of(document: Element) -> str:
+    """Sona eklenen yazı nereye gelir? Küçük model yeni satıra eklendiğini sanıyordu."""
+    if document.value.endswith(("\n", "\r")):
+        return "sondaki boş satıra eklenir"
+    return "son satırın devamına eklenir; yeni satır istiyorsan metin satır sonuyla (\\n) başlasın"
+
+
+def _puts_text(last: str, held: set[str]) -> bool:
+    """İmlecin olduğu yere yeni bir şey ekleyen tuş: harf, boşluk, Enter, yapıştırma."""
+    pastes = (last == "v" and held == {"ctrl"}) or (last == "insert" and held == {"shift"})
+    return pastes or (not held & {"ctrl", "alt", "win"} and (len(last) == 1 or last in ("enter", "space")))
 
 
 def _field_name(focused: Element | None, window: Window) -> str:

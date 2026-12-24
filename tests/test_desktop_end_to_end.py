@@ -70,7 +70,7 @@ def results():
     [
         ("oku", "«Kapalı düğme» [soluk, basılamaz]"),
         ("oku", "«Parola» (parola; kullanıcı doldurur)"),
-        ("kaydet", "«Kaydedildi: 1» (önce: yazı «Hazır»)"),
+        ("kaydet", "«Kaydedildi: 1» (önce: etiket «Hazır»)"),
         ("onay", "«Otomatik güncelle» [açık] (önce"),
         ("ad", "«Ad» = «Çağrı Işık»"),
         ("ekle", "«Ad» = «Çağrı Işık 7»"),

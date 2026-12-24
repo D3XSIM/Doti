@@ -99,10 +99,63 @@ def test_numbers_do_not_look_like_row_numbers(world, monkeypatch):
 def test_search_finds_items_that_are_off_screen(world):
     world.elements[1].append(element("uzak", "Yazdır", box=Box(0, 0, 0, 0), visible=False))
     desktop = world.desktop()
-    listing = desktop.look(desktop.pick("not"))
-    assert "Yazdır" not in listing and "görünmeyen 1 öğe" in listing
     assert "Yazdır" in desktop.look(desktop.pick("not"), "YAZDIR")
     assert "geçen öğe yok" in desktop.look(desktop.pick("not"), "faks")
+
+
+def test_what_scrolling_would_show_is_named_and_can_be_pressed(world):
+    """Ayarlar'daki "Sistem bilgisi" satırı aşağıda kalıyor, model onu başka sayfalarda arıyordu."""
+    away = {"box": Box(0, 0, 0, 0), "visible": False}
+    world.elements[1] += [
+        element("bilgi", "Sistem bilgisi", Role.ITEM, **away),
+        element("surum", "Sürüm: 26H2", Role.TEXT, **away),
+        element("anahtar", "Bluetooth", checked=True, **away),
+        element("kapali", "Kapalı menüdeki", Role.MENU, **away),
+        *(element(f"satir{n}", f"Satır {n}", Role.ITEM, **away) for n in range(session.MAX_HIDDEN)),
+    ]
+    desktop = world.desktop()
+    listing = desktop.look(world.windows[1])
+    number = desktop._numbers["bilgi"]
+    assert f"\n{number} liste öğesi «Sistem bilgisi»\n" in listing
+    assert "etiket «Sürüm: 26H2»" in listing and "düğme «Bluetooth» [açık]" in listing
+    assert "Kapalı menüdeki" not in listing and f"Satır {session.MAX_HIDDEN - 1}" not in listing
+    assert "görünmeyen 4 öğe daha var" in listing
+    desktop.press(number, "sol", STOP())
+    assert ("bas", "bilgi") in world.log
+    with pytest.raises(ToolError, match="numaralı öğe yok"):
+        desktop.item(desktop._numbers["kapali"])
+
+
+def test_switch_that_is_off_screen_reports_its_new_state(world):
+    """Yoksa anahtar değiştiği hâlde "görünür bir değişiklik yok" deniyordu."""
+    away = {"box": Box(0, 0, 0, 0), "visible": False}
+    world.elements[1].append(element("anahtar", "Bluetooth", Role.CHECK, checked=True, **away))
+    world.on_press["anahtar"] = lambda: world.change("anahtar", checked=False)
+    desktop = world.desktop()
+    desktop.look(world.windows[1])
+    done = desktop.press(desktop._numbers["anahtar"], "sol", STOP())
+    assert "«Bluetooth» [kapalı, ekranda görünmüyor] (önce: " in done.text
+
+
+def test_folder_that_was_only_selected_is_not_taken_for_opened(world):
+    world.add(
+        window(7, "deneme", "explorer.exe", class_name="CabinetWClass"), element("k", "raporlar", Role.ITEM)
+    )
+    desktop = world.desktop()
+    desktop.look(world.windows[7])
+    number = desktop._numbers["k"]
+    assert f"açmak için tikla(no={number}, tur='cift')" in desktop.press(number, "sol", STOP()).text
+    assert "açmak için" not in desktop.press(number, "cift", STOP()).text
+    world.on_press["k"] = lambda: world.windows.update({7: replace(world.windows[7], title="raporlar")})
+    assert "açmak için" not in desktop.press(number, "sol", STOP()).text  # tek tıkla açılan ayar
+
+
+def test_hidden_parts_of_a_web_page_are_only_counted(world):
+    """Sayfa oraya, kullanıcının göremediği bir yazı ya da görünenle aynı adlı bir düğme koyabilir."""
+    world.windows[1] = replace(world.windows[1], program="chrome.exe")
+    world.elements[1].append(element("tuzak", "Gizli", box=Box(0, 0, 0, 0), visible=False))
+    listing = world.desktop().look(world.windows[1])
+    assert "Gizli" not in listing and "görünmeyen 1 öğe" in listing
 
 
 def test_long_list_is_cut_and_the_rest_cannot_be_pressed(world):
@@ -120,7 +173,7 @@ def test_poor_window_is_also_read_from_its_picture(world):
     world.lines = [TextLine("Bağlantı kesildi", Box(20, 40, 90, 50)), TextLine("TAMAM", Box(10, 10, 30, 20))]
     desktop = world.desktop()
     listing = desktop.look(desktop.pick("not"))
-    assert "yazı «Bağlantı kesildi»" in listing
+    assert "etiket «Bağlantı kesildi»" in listing
     assert listing.count("amam") == 1  # öğe olarak zaten var
 
 
@@ -152,7 +205,7 @@ def test_press_reports_what_changed(world):
     desktop.look(desktop.pick("not"))
     outcome = desktop.press(1, "sol", STOP())
     assert ("bas", "kaydet") in world.log and not any(step[0] in ("tık", "öne") for step in world.log)
-    assert "Kaydedildi" in outcome.text and "önce: yazı «Hazır»" in outcome.text
+    assert "Kaydedildi" in outcome.text and "önce: etiket «Hazır»" in outcome.text
 
 
 def test_item_that_became_something_else_is_not_pressed(world):
@@ -1398,6 +1451,477 @@ def tool_window(world, *more):
     world.add(window(6, "Parola Kasası", "notepad.exe"), element("pin", "PIN 4471", Role.TEXT), *more)
     world.owned[1] = [6]
     return world.desktop()
+
+
+def test_program_is_found_by_its_name_in_the_other_language(world):
+    world.add(window(6, "Settings", "systemsettings.exe"))
+    world.add(window(7, "Giriş", "explorer.exe", class_name="CabinetWClass"), front=False)
+    world.add(window(8, "%40 tamamlandı", "explorer.exe", class_name="OperationStatusWindow"))
+    desktop = world.desktop()
+    assert [desktop.pick(name).handle for name in ("Dosya Gezgini", "Ayarlar")] == [7, 6]
+
+
+def just_opened(world, *, accepted=True, **changes):
+    """İmleci en başta duran dolu belge; ``accepted``: model onu kastettiğini doğruladı."""
+    world.change("alan", **({"role": Role.DOCUMENT, "value": "ekmek\n"} | changes))
+    world.focus_key = "alan"
+    world.at_start.add("alan")
+    desktop = world.desktop()
+    if accepted:
+        desktop.documents.leave(world.windows[1], world.current("alan"), False)
+    return desktop
+
+
+def next_message(desktop):
+    """Model sonucu gördü, yeni bir mesaj yazıyor."""
+    request, message = desktop.documents._step
+    desktop.documents.begin((request, message + 1))
+
+
+@pytest.mark.parametrize("numbered", [True, False])
+@pytest.mark.parametrize("clear", [True, False])
+def test_open_document_is_not_changed_until_the_model_means_it(world, numbered, clear):
+    """ "Liste yaz" denince model, kullanıcının açık duran belgesine yazıyor, onu siliyordu."""
+    desktop, notes = just_opened(world, accepted=False), world.windows[1]
+    world.at_start.clear()
+    desktop.look(notes)
+    item = desktop.item(desktop._numbers["alan"]) if numbered else None
+    for _ in range(2):  # aynı mesajdaki ikinci çağrı reddi görmeden yazılmıştır
+        with pytest.raises(ToolError, match=r"ctrl\+n") as refused:
+            desktop.write("yoğurt", notes, item, clear, False, STOP())
+    why = str(refused.value)
+    assert not world.log and world.current("alan").value == "ekmek\n" and "ekmek" not in why
+    assert ("bütün yazı silinir" in why) is clear and ("boş satıra eklenir" in why) is not clear
+    assert ("no=2 " in why) is not (numbered or clear)
+    next_message(desktop)
+    desktop.write("yoğurt", notes, item, clear, False, STOP())
+    assert ("yaz", "yoğurt") in world.log or ("değer", "alan", "yoğurt") in world.log
+    # Aynı pencerede açılan başka belge için yeniden sorulur.
+    world.windows[1] = replace(notes, title="b.txt - Not Defteri")
+    world.change("alan", value="başka metin")
+    with pytest.raises(ToolError, match="Bu belge dolu"):
+        desktop.write("yoğurt", world.windows[1], item, clear, False, STOP())
+
+
+@pytest.mark.parametrize(
+    "keys",
+    [
+        "delete",
+        "backspace",
+        "enter",
+        "a",
+        "tab",
+        "f5",
+        "ctrl+x",
+        "ctrl+v",
+        "ctrl+z",
+        "ctrl+y",
+        "alt+backspace",
+    ],
+)
+def test_open_document_is_not_changed_with_keys_either(world, keys):
+    desktop, notes = just_opened(world, accepted=False), world.windows[1]
+    for harmless in ("ctrl+a", "ctrl+c", "ctrl+end", "ctrl+s", "ctrl+f", "f3", "esc"):
+        desktop.keys(harmless, notes, STOP())
+    world.log.clear()
+    with pytest.raises(ToolError, match=r"Bu belge dolu.*değişir ya da silinir"):
+        desktop.keys(keys, notes, STOP())
+    next_message(desktop)
+    world.focus_key = None  # klavyenin yeri okunamadı; pencerede dolu bir belge var
+    with pytest.raises(ToolError, match="Bu belge dolu"):
+        desktop.documents.expect_new()
+        desktop.keys(keys, notes, STOP())
+    assert not world.log
+
+
+@pytest.mark.parametrize(
+    ("name", "role", "asks"),
+    [
+        ("Yapıştır", Role.MENU, True),
+        ("Cut", Role.MENU, True),
+        ("Geri al", Role.BUTTON, True),
+        ("Sil", Role.MENU, True),
+        ("Özel Yapıştır", Role.MENU, True),
+        ("Saat/Tarih", Role.MENU, True),
+        ("Tümünü değiştir", Role.BUTTON, True),
+        ("Değiştir...", Role.MENU, False),  # yalnızca kutuyu açar
+        ("Kopyala", Role.MENU, False),
+        ("Kesinti raporu", Role.MENU, False),
+        ("Sil", Role.BUTTON, False),
+    ],
+)
+def test_open_document_is_not_changed_from_a_menu_either(world, name, role, asks):
+    desktop, notes = just_opened(world, accepted=False), world.windows[1]
+    world.elements[1].append(element("iş", name, role))
+    desktop.look(notes)
+    acts = [lambda: desktop.press(desktop._numbers["iş"], "sol", STOP())]
+    if role is Role.MENU:
+        acts.append(lambda: (setattr(world, "focus_key", "iş"), desktop.keys("enter", notes, STOP())))
+    for act in acts:
+        if asks:
+            with pytest.raises(ToolError, match="Bu belge dolu"):
+                act()
+        else:
+            act()
+    assert bool(world.log) is not asks
+
+
+def test_place_found_in_the_picture_may_be_inside_the_open_document(world):
+    """Model belgenin yerini görüntüde gösterdi; ne olduğu ancak basınca anlaşılır."""
+    desktop, notes = just_opened(world, accepted=False), world.windows[1]
+    world.at_start.clear()
+    world.change("alan", box=notes.box)
+    found = desktop.add_found(notes, desktop.photograph(notes)[0], "metin alanı", (100, 100, 900, 900))
+    for act in (
+        lambda: desktop.check_typing(notes, found, True),
+        lambda: desktop.write("yoğurt", notes, found, True, False, STOP()),
+        lambda: desktop.write("yoğurt", notes, found, False, False, STOP()),
+    ):
+        with pytest.raises(ToolError, match="Bu belge dolu"):
+            act()
+    assert world.current("alan").value == "ekmek\n"
+
+
+def test_document_is_looked_for_where_the_text_really_goes(world):
+    """Yazı, önde duran araç penceresine ya da Sekme'nin götürdüğü belgeye gidebilir."""
+    world.focus_key = "alan"
+    world.elements[1].append(element("belge", "Metin", Role.DOCUMENT, value="ekmek"))
+    world.on_press["tab"] = lambda: setattr(world, "focus_key", "belge")
+    desktop, notes = world.desktop(), world.windows[1]
+    with pytest.raises(ToolError, match=r"ilk 7 karakter.*Bu belge dolu"):
+        desktop.write("başlık\tyoğurt", notes, None, False, False, STOP())
+    assert world.current("belge").value == "ekmek"
+
+    world.elements[1].pop()
+    desktop = tool_window(world, element("belge", "Metin", Role.DOCUMENT, value="ekmek"))
+    world.focus_key = "belge"
+    with pytest.raises(ToolError, match="Bu belge dolu"):
+        desktop.write("yoğurt", notes, None, False, False, STOP())
+    assert world.current("belge").value == "ekmek"
+
+
+def test_asking_again_starts_over_after_a_new_document_was_wanted(world):
+    """ctrl+n bir şey açmadıysa sıradaki yazı yine kullanıcının belgesine giderdi."""
+    desktop, notes = just_opened(world, accepted=False), world.windows[1]
+    world.at_start.clear()
+    world.elements[1].append(element("yeni", "Yeni sekme"))
+    desktop.look(notes)
+    for new in (
+        lambda: desktop.keys("ctrl+n", notes, STOP()),
+        lambda: desktop.press(desktop._numbers["yeni"], "sol", STOP()),
+        lambda: None,
+    ):
+        with pytest.raises(ToolError, match="Bu belge dolu"):
+            desktop.write("süt", notes, None, False, False, STOP())
+        next_message(desktop)
+        new()
+    desktop.write("süt", notes, None, False, False, STOP())
+    assert world.current("alan").value == "ekmek\nsüt"
+
+
+def test_model_is_told_when_no_new_document_was_opened(world):
+    """Yoksa ctrl+n önerisine her seferinde uyup adım sınırına kadar dönüyordu."""
+    desktop, notes = just_opened(world, accepted=False), world.windows[1]
+    world.at_start.clear()
+    for advice in (r"önce tus\(ctrl\+n\)", "Yeni boş belge açılmamış"):
+        with pytest.raises(ToolError, match=advice):
+            desktop.write("süt", notes, None, False, False, STOP())
+        next_message(desktop)
+        desktop.keys("ctrl+n", notes, STOP())
+    desktop.documents.begin((1, 0))
+    with pytest.raises(ToolError, match=r"önce tus\(ctrl\+n\)"):
+        desktop.write("süt", notes, None, False, False, STOP())
+
+
+def in_the_find_box(world):
+    """Klavye belgenin değil, aynı penceredeki Bul alanının üzerinde."""
+    desktop, notes = just_opened(world, accepted=False), world.windows[1]
+    world.at_start.clear()
+    world.elements[1].append(element("bul", "Bul", Role.EDIT))
+    world.on_press["ctrl+f"] = lambda: setattr(world, "focus_key", "bul")
+    desktop.keys("ctrl+f", notes, STOP())
+    return desktop, notes
+
+
+@pytest.mark.parametrize("front", [1, 9])
+def test_text_meant_for_another_field_is_not_sent_to_the_document(world, front):
+    """Kullanıcı izin verirken öne terminal gelir; model "belge dolu" deyip belgenin numarasını almamalı."""
+    world.add(window(9, "Terminal", "cmd.exe"), front=False)
+    desktop, notes = in_the_find_box(world)
+    world.elements[1].append(element("yapıştır", "Yapıştır", Role.MENU))
+    desktop.look(notes)
+    world.front = front
+    desktop.check_typing(notes, None, False)
+    desktop.check_keys(notes, "enter", set())
+    desktop.check_press(desktop.item(desktop._numbers["yapıştır"]))
+    desktop.write("süt", notes, None, False, False, STOP())
+    assert world.current("bul").value == "süt" and world.current("alan").value == "ekmek\n"
+    world.focus_key, world.front = "alan", 1
+    with pytest.raises(ToolError, match="Bu belge dolu"):
+        desktop.keys("delete", notes, STOP())
+
+
+def test_window_in_the_back_is_judged_only_if_the_place_is_certain(world):
+    world.add(window(9, "Terminal", "cmd.exe"))
+    world.change("alan", role=Role.DOCUMENT, value="ekmek")
+    desktop, notes = world.desktop(), world.windows[1]
+    with pytest.raises(ToolError, match="Bu belge dolu"):  # pencerenin tek yazı alanı
+        desktop.check_typing(notes, None, False)
+    world.elements[1].append(element("ad", "Ad", Role.EDIT))
+    desktop.check_typing(notes, None, False)
+    desktop.check_keys(notes, "tab", set())
+    world.focus_key = "alan"
+    with pytest.raises(ToolError, match="Bu belge dolu"):  # öne gelince nereye yazıldığı görülür
+        desktop.write("süt", notes, None, False, False, STOP())
+    assert world.current("alan").value == "ekmek"
+
+
+@pytest.mark.parametrize(("handle", "kind"), [(1, "Notepad"), (6, "#32770"), (6, "bosa_sdm_msword")])
+def test_replacing_everywhere_is_a_change_of_the_document(world, handle, kind):
+    """Klavye Bul kutusunda dururken de belge değişir; kutu ayrı bir pencere olabilir."""
+    desktop, notes = just_opened(world, accepted=False), world.windows[1]
+    button = element("hepsi", "&Tümünü değiştir")
+    if handle == 1:
+        world.elements[1] += [button, element("bul", "Bul", Role.EDIT)]
+    else:
+        new = window(handle, "Değiştir", "notepad.exe", class_name=kind)
+        world.add(new, button, element("bul", "Bul", Role.EDIT))
+        world.owned[1] = [handle]
+    box = world.windows[handle]
+    desktop.look(box)
+    number = desktop._numbers["hepsi"]
+    world.focus_key = "hepsi"
+    for act in (
+        lambda: desktop.check_press(desktop.item(number)),
+        lambda: desktop.press(number, "sol", STOP()),
+        lambda: desktop.keys("space", box, STOP()),
+        lambda: desktop.keys("alt+t", box, STOP()),
+    ):
+        with pytest.raises(ToolError, match="Bu belge dolu"):
+            act()
+    if handle == 1:
+        world.focus_key = "bul"
+        with pytest.raises(ToolError, match="Bu belge dolu"):
+            desktop.keys("ctrl+alt+enter", notes, STOP())
+    assert not [step for step in world.log if step[0] in ("tuş", "bas")]
+    next_message(desktop)
+    desktop.press(number, "sol", STOP())
+    assert ("bas", "hepsi") in world.log
+
+
+@pytest.mark.parametrize("focus", ["ikinci", None])
+def test_every_document_of_the_window_counts_when_there_are_two(world, focus):
+    desktop, notes = just_opened(world, accepted=False, value=""), world.windows[1]
+    world.elements[1] += [
+        element("ikinci", "Metin", Role.DOCUMENT, value="kullanıcının"),
+        element("kes", "Kes"),
+    ]
+    world.focus_key = focus
+    desktop.look(notes)
+    for act in (
+        lambda: desktop.press(desktop._numbers["kes"], "sol", STOP()),
+        lambda: desktop.keys("delete", notes, STOP()),
+    ):
+        with pytest.raises(ToolError, match="Bu belge dolu"):
+            act()
+    world.focus_key = "alan"
+    desktop.press(desktop._numbers["kes"], "sol", STOP())  # klavye boş belgede
+
+
+def test_another_note_shown_in_the_same_place_is_not_the_models(world):
+    """Not programının başlığı hiç değişmez, seçilen not aynı alanda görünür."""
+    desktop, notes = just_opened(world, accepted=False, value=""), world.windows[1]
+    world.at_start.clear()
+    desktop.write("süt", notes, None, False, False, STOP())
+    world.change("alan", value="kullanıcının vergi notu")
+    with pytest.raises(ToolError, match="Bu belge dolu"):
+        desktop.keys("delete", notes, STOP())
+
+
+def test_document_that_does_not_answer_counts_as_full(world):
+    desktop, notes = just_opened(world, accepted=False, value=""), world.windows[1]
+    focused = world.focused()
+    world.focused, world.current = lambda: focused, lambda _key: None
+    with pytest.raises(ToolError, match="Bu belge dolu"):
+        desktop.keys("delete", notes, STOP())
+
+
+def test_document_in_the_tool_window_is_asked_only_once(world):
+    """Sorudan önceki denetim de yazının gideceği pencereye bakar; yoksa ret iki kez gelirdi."""
+    desktop = tool_window(world, element("belge", "Metin", Role.DOCUMENT, value="ekmek"))
+    world.focus_key = "belge"
+    with pytest.raises(ToolError, match="Bu belge dolu"):
+        desktop.check_keys(world.windows[1], "delete", set())
+    next_message(desktop)
+    desktop.check_keys(world.windows[1], "delete", set())
+    desktop.keys("delete", world.windows[1], STOP())
+    assert world.log == [("tuş", "delete")]
+
+
+@pytest.mark.parametrize("keys", ["enter", "a", "space", "ctrl+v"])
+def test_key_does_not_put_text_before_the_users_text(world, keys):
+    """Sona eklemesi istenen model Enter'a basıyor, boş satır belgenin başına giriyordu."""
+    desktop, notes = just_opened(world, value="ekmek"), world.windows[1]
+    for act in (
+        lambda: desktop.check_keys(notes, keys.split("+")[-1], set(keys.split("+")[:-1])),
+        lambda: desktop.keys(keys, notes, STOP()),
+    ):
+        with pytest.raises(ToolError, match=r"en başında.*yaz ile no=\d+ ver, yazı son satırın devamına"):
+            act()
+    assert world.log == []
+    desktop.keys("ctrl+home", notes, STOP())
+    desktop.keys(keys, notes, STOP())
+    assert ("tuş", keys) in world.log
+
+
+def test_document_is_asked_again_in_the_next_request(world):
+    """Kullanıcı yeni bir şey istedi; önceki istekte söylediği belge artık söylenmiş sayılmaz."""
+    desktop, notes = just_opened(world), world.windows[1]
+    world.at_start.clear()
+    desktop.write("süt", notes, None, False, False, STOP())
+    desktop.documents.begin((1, 0))
+    with pytest.raises(ToolError, match="Bu belge dolu"):
+        desktop.keys("delete", notes, STOP())
+
+    world.change("alan", value="")  # bunu bütünüyle model yazıyor
+    desktop.write("liste", notes, None, False, False, STOP())
+    desktop.documents.begin((2, 0))
+    desktop.write(" 2", notes, None, False, False, STOP())
+    world.change("alan", value="liste 2 kullanıcının eki")
+    desktop.documents.begin((3, 0))
+    with pytest.raises(ToolError, match="Bu belge dolu"):
+        desktop.keys("delete", notes, STOP())
+
+
+def test_copy_of_a_file_is_another_document(world):
+    desktop, notes = just_opened(world, accepted=False), world.windows[1]
+    first, second = (replace(notes, title=f"rapor ({n}).txt - Not Defteri") for n in (1, 2))
+    for title, asks in ((first, True), (first, False), (replace(first, title=f"*{first.title}"), False)):
+        world.windows[1] = title
+        world.change("alan", value=f"{title.title} metni")
+        next_message(desktop)
+        if asks:
+            with pytest.raises(ToolError, match="Bu belge dolu"):
+                desktop.keys("delete", title, STOP())
+        else:
+            desktop.keys("delete", title, STOP())
+    world.windows[1] = second
+    world.change("alan", value="ikinci")
+    next_message(desktop)
+    with pytest.raises(ToolError, match="Bu belge dolu"):
+        desktop.keys("delete", second, STOP())
+
+
+def test_document_opened_by_the_enter_of_the_text_is_not_taken_for_written(world):
+    """Aç kutusuna yol yazılıp Enter'a basılınca kullanıcının dolu belgesi öne gelir."""
+    desktop, notes = world.desktop(), world.windows[1]
+    world.elements[1].append(element("belge", "Metin", Role.DOCUMENT, value="ekmek"))
+    world.focus_key = "alan"
+    world.on_press["enter"] = lambda: setattr(world, "focus_key", "belge")
+    desktop.write("vergi", notes, None, False, True, STOP())
+    next_message(desktop)
+    with pytest.raises(ToolError, match="Bu belge dolu"):
+        desktop.keys("delete", notes, STOP())
+
+
+def test_text_that_was_pasted_saved_or_cut_short_is_still_the_models(world, monkeypatch):
+    desktop, notes = just_opened(world, accepted=False, value=""), world.windows[1]
+    world.at_start.clear()
+    world.on_press["ctrl+v"] = lambda: world.change("alan", value="süt")
+    desktop.keys("ctrl+v", notes, STOP())
+    saved = world.windows[1] = replace(notes, title="liste.txt - Not Defteri")
+    desktop.write(" ekmek", saved, None, False, False, STOP())
+    assert world.current("alan").value == "süt ekmek"
+
+    def moved_mouse():
+        if world.current("alan").value.endswith("yağ"):
+            raise Halted("Fare oynatıldı.")
+
+    monkeypatch.setattr(desktop.watch, "check", moved_mouse)
+    with pytest.raises(Halted):
+        desktop.write(" yağ\nbal", saved, None, False, False, STOP())
+    monkeypatch.undo()
+    world.windows[1] = replace(saved, title="başka ad - Not Defteri")
+    desktop.write("\nbal", world.windows[1], None, False, False, STOP())
+    assert world.current("alan").value == "süt ekmek yağbal"
+
+
+def test_text_the_model_wrote_itself_can_be_continued(world):
+    """Not Defteri yeni belgenin başlığını ilk satırından alır."""
+    desktop, notes = just_opened(world, accepted=False, value=""), world.windows[1]
+    typed = replace(notes, title="süt - Not Defteri")
+    hands = world.hands
+
+    def renaming(check, moved):
+        made = hands(check, moved)
+        type_text = made.type_text
+        made.type_text = lambda text: (type_text(text), world.windows.update({1: typed}))
+        return made
+
+    world.hands = renaming
+    desktop = world.desktop()
+    desktop.write("süt", notes, None, False, False, STOP())
+    world.at_start.clear()
+    desktop.write("ekmek", typed, None, False, False, STOP())
+    desktop.keys("enter", typed, STOP())
+    assert world.current("alan").value == "sütekmek"
+
+
+def test_place_of_the_text_is_asked_in_a_document_that_was_just_opened(world):
+    """Kendiliğinden başa yazılırsa liste bozulur, sona yazılırsa kullanıcının koyduğu imleç yok sayılır."""
+    desktop, notes = just_opened(world), world.windows[1]
+    with pytest.raises(ToolError, match="hiçbir şey yazılmadı") as refused:
+        desktop.write("yoğurt", notes, None, False, False, STOP())
+    assert not world.log and "ekmek" not in str(refused.value)
+    number = desktop._numbers["alan"]
+    assert f"no={number} " in str(refused.value)
+    desktop.write("yoğurt", notes, desktop.item(number), False, False, STOP())
+    assert world.log[-2:] == [("tuş", "ctrl+end"), ("yaz", "yoğurt")]
+
+
+def test_document_whose_text_is_not_a_value_counts_as_full(world, monkeypatch):
+    """Word belgesinin metni odaktaki öğede gelmez, ayrıca okunur."""
+    desktop = just_opened(world, accepted=False)
+    focused = replace(world.focused(), value="")
+    monkeypatch.setattr(world, "focused", lambda: focused)
+    with pytest.raises(ToolError, match="Bu belge dolu"):
+        desktop.write("x", world.windows[1], None, False, False, STOP())
+
+
+def open_another(world, desktop, notes):
+    """İmleç a.txt'de oynatıldıktan sonra aynı pencerede b.txt açılır."""
+    desktop.keys("ctrl+home", notes, STOP())
+    world.windows[1] = replace(world.windows[1], title="b.txt - Not Defteri")
+    desktop.documents.leave(world.windows[1], world.current("alan"), False)
+
+
+def test_caret_moved_on_purpose_is_used_once(world):
+    desktop, notes = just_opened(world), world.windows[1]
+    world.elements[1].append(element("not", "Not", Role.EDIT))
+    desktop.look(notes)
+    desktop.keys("ctrl+home", notes, STOP())
+    done = desktop.write("başlık", notes, None, False, False, STOP())
+    assert world.log == [("tuş", "ctrl+home"), ("yaz", "başlık")] and "imlecin olduğu yere" in done.text
+    for act in (  # hiçbiri imleci oynatmaz; aynı pencerede başka belge de açılmış olabilir
+        lambda: None,
+        lambda: desktop.keys("ctrl+s", notes, STOP()),
+        lambda: desktop.press(desktop._numbers["alan"], "sol", STOP()),
+        lambda: desktop.keys("win+up", notes, STOP()),
+        lambda: desktop.keys("alt+left", notes, STOP()),
+        lambda: desktop.keys("ctrl+pagedown", notes, STOP()),  # öbür sekme
+        lambda: desktop.write("x", notes, desktop.item(desktop._numbers["not"]), True, False, STOP()),
+        lambda: open_another(world, desktop, notes),
+    ):
+        act()
+        with pytest.raises(ToolError, match="hiçbir şey yazılmadı"):
+            desktop.write("x", notes, None, False, False, STOP())
+
+
+@pytest.mark.parametrize("changes", [{"role": Role.EDIT}, {"value": ""}, {"value": "\n"}])
+def test_place_is_not_asked_in_a_short_field_or_an_empty_document(world, changes):
+    """İmzası hazır gelen yanıt kutusunda ve kalıplı alanda imleç bilerek baştadır."""
+    just_opened(world, **changes).write("x", world.windows[1], None, False, False, STOP())
+    assert world.log == [("yaz", "x")]
 
 
 def test_window_with_its_own_title_needs_its_own_permission(world):

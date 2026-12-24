@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from neurox.core.paths import fold, resolve_path
 from neurox.desktop.rules import (
+    TYPABLE,
     is_address_bar,
     is_foreign,
     is_path_field,
@@ -98,10 +99,13 @@ class _DesktopTool[A: BaseModel](Tool[A]):
     def _pick(self, ctx: ToolContext, name: str = "") -> Window:
         if ctx.new_windows:
             self.desktop.expect(ctx.new_windows.pop())
+            self.desktop.documents.expect_new()
         return self.desktop.pick(name)
 
     def _item(self, number: int, ctx: ToolContext) -> Shown:
-        ctx.new_windows.clear()  # model açtığı programla değil, bu pencereyle sürdürüyor
+        if ctx.new_windows:  # model açtığı programla değil, bu pencereyle sürdürüyor
+            ctx.new_windows.clear()
+            self.desktop.documents.expect_new()
         return self.desktop.item(number)
 
     def _touch(self, window: Window, ctx: ToolContext) -> None:
@@ -112,6 +116,11 @@ class _DesktopTool[A: BaseModel](Tool[A]):
                 "kısayolu başka bir program kullanıyor olabilir. Kullanıcıya bunu söyle."
             )
         self.desktop.check_touchable(window)
+        self.desktop.documents.begin(ctx.step)
+
+    def _unseen(self, item: Shown) -> str:
+        """Sorudaki not: kullanıcı ekranda aynı adlı başka birini görüyor olabilir."""
+        return ", ekranda görünmüyor" if self.desktop.is_unseen(item) else ""
 
     def _screen(self, window: Window, what: str) -> Action:
         self.desktop.approved = place(window)
@@ -296,13 +305,14 @@ class ClickTool(_DesktopTool[ClickArgs]):
         pastes = element.role is Role.MENU and re.match(r"yapistir|paste", name)
         if pastes and self.desktop.is_file_box(window):
             raise ToolError("Dosya kutusuna yapıştırılmaz; ad alanına yaz ile tam yolu yaz.")
+        self.desktop.check_press(item)
         opens = args.tur == "cift"
         risk = (self.desktop.opening_risk if opens else self.desktop.risk)(window, element)
         if item.guessed:
             reason = risk[0] or "Yeri yalnızca görüntüde bulundu, ne olduğu doğrulanamadı."
             risk = reason, risk[1] or is_foreign(window)
         verb = {"sol": "Tıkla", "cift": "Çift tıkla", "sag": "Sağ tıkla"}[args.tur]
-        summary = f"{verb}: «{element.name}» ({element.role}, {steady(window.title)})"
+        summary = f"{verb}: «{element.name}» ({element.role}{self._unseen(item)}, {steady(window.title)})"
         actions = self._input(window, item.target, summary, risk=risk)
         self._commits = (
             element.role is Role.BUTTON and may_commit(element.name) and window.class_name == "#32770"
@@ -344,13 +354,25 @@ class TypeTool(_DesktopTool[TypeArgs]):
         window = item.window if item else self._pick(ctx)
         self._touch(window, ctx)
         if item:
+            if item.picture is None and item.element.role not in (*TYPABLE, Role.SLIDER):
+                numbers = ", ".join(map(str, self.desktop.field_numbers(window)[:5]))
+                hint = (
+                    f"Yazı alanları: {numbers}."
+                    if numbers
+                    else (
+                        "Pencerede yazı alanı görünmüyor; no vermezsen yazı doğrudan pencereye gider "
+                        "(hesap makinesinde olduğu gibi)."
+                    )
+                )
+                raise ToolError(f"Bu öğe ({item.element.role}) yazı alanı değil. {hint}")
             refuse_field(text, item.element, window, seen=item.picture is not None)
         else:
             refuse_secret(text, "", window, known=False)
             if self.desktop.in_address_bar(window):  # sorulduktan sonra değil, sorulmadan geri çevrilir
                 raise ToolError("Adres çubuğuna yazmak için o alanın numarasını (no) ve tam yolu ver.")
+        self.desktop.check_typing(window, item, args.temizle)
         title = steady(window.title)
-        where = f"«{item.element.name}» alanı, {title}" if item else title
+        where = f"«{item.element.name}» alanı{self._unseen(item)}, {title}" if item else title
         extra = (" (eskisi silinir)" if args.temizle else "") + (" ve Enter'a bas" if args.enter else "")
         if lines := text.count("\n"):
             extra += f" (satır sonlarında {lines} kez Enter'a basılabilir)"
@@ -408,11 +430,13 @@ class KeysTool(_DesktopTool[KeysArgs]):
         from neurox.desktop.input import parse_keys
 
         try:
-            names = "+".join(key.name for key in parse_keys(args.tuslar))
+            *held, last = (key.name for key in parse_keys(args.tuslar))
         except ValueError as error:
             raise ToolError(str(error)) from None
+        names = "+".join([*held, last])
         window = self._pick(ctx)
         self._touch(window, ctx)
+        self.desktop.check_keys(window, last, set(held))
         keys = " ".join(args.tuslar.lower().split())
         summary = f"Tuşa bas: {keys} ({steady(window.title)})"
         actions = self._input(window, place(window), summary, risk=risk_of(window, keys=names))

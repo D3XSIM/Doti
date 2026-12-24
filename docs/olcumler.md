@@ -104,6 +104,43 @@ Raporların içinde yanlış cümle çıkabiliyor: birinde "ceza araç işleteni
 
 ## Masaüstü
 
+**Gerçek programlarda.** Her görev gerçek fare ve klavyeyle üç kez koştu; dosyalar geçici bir klasördeydi
+(`uv run python evals/masaustu.py`). Sonuç ekrandan ya da diskten denetlendi:
+
+| Program | Görevler | Başarılı |
+|---|---|---|
+| Hesap Makinesi | çarpma, karekök, kip değiştirme | 9/9 |
+| Ayarlar | Windows sürümü, ekran çözünürlüğü, Bluetooth durumu | 8/9 |
+| Dosya Gezgini | klasöre girme, yeni klasör, ad değiştirme | 9/9 |
+
+Toplam 26/27. Aynı 27 deneme, düzeltmeler sürerken üç kez daha koştu: 27/27, 26/27 ve 25/27. Daha
+önceki iki turda yalnız Ayarlar 7/9'du. Hataların çoğu "hangi Windows sürümü" sorusundaydı: model ekrana bakmadan ya
+da sürüm numarasını söylemeden cevap verdi. Bir kez de kip değiştirmek yerine pencereyi küçülttü. Küçültülen pencere
+başka bir programın sanıldığı için geri getirilemiyordu; bu düzeltildi.
+
+Not Defteri'nin üç görevi gerçek programda ölçülmedi: Not Defteri kullanıcının eski sekmeleriyle açıldığı için deneme
+başlamadan atlanır.
+
+**Açık belgeye yazma kararı.** Aynı model, içinde kullanıcının belgesi açık duran sahte bir Not Defteri'nde denendi.
+İmleç, seçim, menüler ve yeni pencere taklit edildi, gerçek fare kullanılmadı:
+
+| Durum | Yeni metin istendi | Var olan belgeyi düzenleme istendi | Yeni metin yerine kullanıcının belgesi değişti |
+|---|---|---|---|
+| Koruma yokken | 8/15 (iki tür birlikte) | | 4 |
+| Dolu belgeye ilk dokunuş geri çevrilince | 18/18 | 12/22 | 0 |
+| Başa yazmayı da önleyen, önce o belgeyi söyleyen mesajla (kullanılan) | 15/15 | 7/10 | 0 |
+
+Son satırdaki üç hatanın ikisinde belge hiç değişmedi: yazı bir kez boş bir belgeye gitti, bir kez de hiç yazılmadı.
+Birinde satır iki kez eklendi. Mesajlar bu görevlerle seçildiği için sayılar iyimserdir.
+
+**Acil durdurma.** Kendi penceremize 1995 harf yazılırken üçer kez denendi. Tuşa basan ve fareyi oynatan, elle değil
+ayrı bir programdı:
+
+| Durduran | Yazma kesildi | O arada yazılan | Tur bitti |
+|---|---|---|---|
+| Ctrl+Alt+Esc | 6-11 ms | 1-7 harf | 9-27 ms |
+| Fareyi oynatmak | 15-23 ms | 10-20 harf | 22-42 ms |
+
 **Kendi deneme penceremizde.** Görünmeyen bir masaüstünde açılan pencerede 8 görev denendi: yazı alanı doldurma,
 açılır listeden seçme, iletişim kutusunu cevaplama, listeden satır seçme, soluk düğme, parola alanı, resimdeki yazı.
 İki turda da 7'si geçti. İlk turda model "25. satırı seç" için 25. satıra değil, 25 numaralı öğeye bastı. İkincisinde
@@ -248,6 +285,10 @@ durumda 13, "yedekledim" ve "uyguladım" gibi başka fiillerle yazılan 14 durum
 - **Aç/Kaydet kutusunda yalnızca Türkçe ve İngilizce adlar tanınır.** Başka dildeki bir kutuya yazılan yol, dosya
   izinlerinden geçmez. Türkçe kutuda da yol yerine yalın ad önerilmişse dosya, kutunun gösterdiği klasöre kaydedilir;
   o klasörün izni ayrıca sorulmaz.
+- **Açık belge koruması ısrarı durdurmaz.** Model reddi gördükten sonra aynı belgeye yeniden yazmak isterse yazar;
+  o istek bitene kadar belge onaylı kalır. Normal modda tıklama ve yazma izni yine sana sorulur. Koruma belgeyi
+  okuyabildiği programlarda çalışır, web sayfalarındaki düzenleyicilerde çalışmaz.
+- **Not Defteri eski sekmelerini geri açar.** Yeni metin istendiğinde boş belge açılır, eski sekmelerin yanında durur.
 - **Enter, kutunun seçili düğmesine basabilir.** Pencerede para harcatan ya da kalıcı silen bir düğme varsa formdaki
   Enter engellenir. Öteki kutularda hangi düğmeye basılacağı önceden bilinmez.
 - **Kart numarası ve parola alanı adından ve biçiminden tanınır.** Adı bir şey söylemeyen alana parça parça yazılan
@@ -264,5 +305,6 @@ durumda 13, "yedekledim" ve "uyguladım" gibi başka fiillerle yazılan 14 durum
 - ChatGPT, Gemini, Claude ve Grok yalnızca sahte sunucuyla denendi, gerçek serviste denenmedi.
 - Masaüstü araçları tarayıcılarda, Office'te, %100'den büyük ekran ölçeğinde ve birden çok ekranda denenmedi. Bulut
   modellerinin resimde yer göstermesi de denenmedi.
+- Açık belge koruması gerçek Not Defteri'nde ve Word'de değil, sahte pencerelerde denendi.
 - Çalışan bir oyunla ya da hile korumasıyla denenmedi; yalnızca sahte süreçlerle test edildi.
 - Vulkan ve yalnızca işlemciyle çalışma, başka ekran kartları, uzun yol desteği kapalı Windows.

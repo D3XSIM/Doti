@@ -18,20 +18,25 @@ from collections.abc import Iterable
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-import psutil
 from pydantic import BaseModel, Field
 
 from neurox.core.paths import DOCUMENT_SUFFIXES, alias_folder, fold, known_folder, resolve_existing
+from neurox.desktop.session import place
 from neurox.tools._job import finish_in_thread
 from neurox.tools.base import Action, ActionKind, Tool, ToolContext, ToolError, ToolResult
 from neurox.tools.shell import child_environment
+
+if TYPE_CHECKING:
+    from neurox.desktop.types import Window
 
 CACHE_SECONDS = 300
 WINDOW_WAIT_SECONDS = 5.0
 LAUNCH_WAIT_SECONDS = 30.0
 MAX_CANDIDATES = 8
+MAX_TITLES = 5  # modele adı söylenen açık pencere
 TYPO_RATIO = 0.8
 
 # Ayrı süreç: os.startfile, açılan programa çağıranın ortamını (API anahtarları dahil) verir.
@@ -57,13 +62,24 @@ _BUILTIN = {
         (
             "Dosya Gezgini",
             "explorer.exe",
-            ("dosya gezgini", "gezgin", "explorer", "file explorer", "bilgisayarim", "bu bilgisayar"),
+            ("dosya gezgini", "gezgin", "explorer", "file explorer"),
         ),
+        ("Bu Bilgisayar", "explorer.exe", ("bilgisayarim", "bu bilgisayar")),
         ("Görev Yöneticisi", r"System32\taskmgr.exe", ("gorev yoneticisi", "task manager", "taskmgr")),
         ("Denetim Masası", r"System32\control.exe", ("denetim masasi", "control panel")),
+        ("Windows Hakkında", r"System32\winver.exe", ("winver", "windows hakkinda", "about windows")),
+        ("Sistem Bilgisi", r"System32\msinfo32.exe", ("msinfo32", "sistem bilgisi", "system information")),
     )
     for name in names
 }
+# Her açışta yeni penceresi çıkanlar. "Açık klasörde..." denince ikinci pencere açılsa iş orada yapılırdı.
+_CALCULATOR, _NOTEPAD = "Hesap Makinesi", "Not Defteri"
+_OPEN_NOTES = {
+    _CALCULATOR: " (zaten açıksa penceresini öne getir)",
+    "Dosya Gezgini": " (zaten açıksa penceresini öne getir)",
+    _NOTEPAD: " (açık pencerelerinin adına da bakılır)",
+}
+_EMPTY_NOTE = re.compile(r"\*?(adsiz|untitled)\b")
 _BROWSER_NAMES = {"tarayici", "internet tarayicisi", "web tarayicisi", "browser", "internet"}
 _SYNONYMS = {"mspaint": "paint", "resim cizme": "paint", "chrome": "google chrome", "edge": "microsoft edge"}
 
@@ -86,6 +102,7 @@ class OpenArgs(BaseModel):
     hedef: str = Field(
         description=r"Ne açılacak. Örnek: hesap makinesi, Masaüstü\rapor.pdf, https://www.google.com"
     )
+    yeni: bool = Field(False, description="Program zaten açıksa da yeni bir pencere aç")
 
 
 class OpenTool(Tool[OpenArgs]):
@@ -100,35 +117,80 @@ class OpenTool(Tool[OpenArgs]):
         if target.kind is ActionKind.COMMAND and target.path:
             summary, cwd = f"Aç (açılınca kod çalıştırabilir): {target.label}", target.path.parent
         else:
-            summary, cwd = f"Aç: {target.label}", None
-        return [Action(target.kind, target.label, summary, target.launch, cwd=cwd)]
+            note = "" if args.yeni else _OPEN_NOTES.get(target.label, "")
+            summary, cwd = f"Aç{note}: {target.label}", None
+        # Açık pencerelerin adları modele gider: ekranı okumakla aynı izne bağlıdır.
+        opened = _to_reuse(target, args, ctx)[:MAX_TITLES]
+        # Soru açıkken pencerelerin sırası değişebilir; izin yine aynı izindir.
+        seen = [Action(ActionKind.SCREEN, name, summary) for name in sorted(map(place, opened))]
+        return [Action(target.kind, target.label, summary, target.launch, cwd=cwd), *seen]
 
     async def run(self, args: OpenArgs, ctx: ToolContext) -> ToolResult:
         text = await finish_in_thread(
-            lambda stop: self._open(args.hedef, ctx, stop), lambda text: f"İptal geldiğinde açılmıştı. {text}"
+            lambda stop: self._open(args, ctx, stop), lambda text: f"İptal geldiğinde iş bitmişti. {text}"
         )
         return ToolResult(text, quoted=True)  # pencerenin başlığını açılan sayfa ya da belge yazar
 
-    def _open(self, text: str, ctx: ToolContext, stop: threading.Event) -> str:
-        target = _find_target(text, ctx)
+    def _open(self, args: OpenArgs, ctx: ToolContext, stop: threading.Event) -> str:
+        target = _find_target(args.hedef, ctx)
         if target.path:
             _require_exists(target.path)
         if stop.is_set():
             raise ToolError("durduruldu, hiçbir şey açılmadı")
+        # Not Defteri her zaman yeni açılır: model, açık duran belge gösterilince ona yazıyor, onu siliyordu.
+        opened = _to_reuse(target, args, ctx)
+        if opened and target.label != _NOTEPAD:
+            return _use_open(target.label, opened, ctx)
         before = visible_windows()
         front = foreground_window()
         try:
             launch(target.launch)
         except OSError as exc:
             raise ToolError(f"Açılamadı: {target.label} ({exc.strerror or exc})") from exc
-        window, name = _wait_for_window(before, front, stop)
-        ctx.new_windows[:] = [window] if window else []
+        window = _wait_for_window(before, front, stop)
+        ctx.new_windows[:] = [window.handle if window else 0]
+        older = (
+            f" Önceden açık pencereleri: {_titles(opened)}. Kullanıcı bunlardan birini söylediyse "
+            "ekrani_oku(pencere=...) ile onu seç."
+            if opened
+            else ""
+        )
         if not window:
             return (
                 f"Açma isteği Windows'a iletildi: {target.label}. Yeni bir pencere görülmedi; "
-                "açıldığı doğrulanamadı. Kullanıcıya ekranda görüp görmediğini sor."
+                f"açıldığı doğrulanamadı. Kullanıcıya ekranda görüp görmediğini sor.{older}"
             )
-        return f"Açma isteği iletildi: {target.label}. Öne gelen pencere: {name}"
+        note, name = "", f"'{window.title}'" if ctx.may_name(place(window)) else "(başlığının okunması yasak)"
+        if target.label == _NOTEPAD and not _EMPTY_NOTE.match(fold(window.title)):
+            note = (
+                " İçinde kullanıcının eski bir belgesi olabilir; yeni metin yazacaksan önce tus(ctrl+n) bas."
+            )
+        opening = f"Açma isteği iletildi: {target.label}. Öne gelen pencere: {name} ({window.program})."
+        return f"{opening}{note}{older}"
+
+
+def _to_reuse(target: _Target, args: OpenArgs, ctx: ToolContext) -> list[Window]:
+    many = target.label in _OPEN_NOTES and not args.yeni
+    return program_windows(target.label, ctx) if many else []
+
+
+def _titles(opened: list[Window]) -> str:
+    titles = ", ".join(
+        f"«{w.title}»{' (simge durumunda)' if w.minimized else ''}" for w in opened[:MAX_TITLES]
+    )
+    more = len(opened) - MAX_TITLES
+    return f"{titles} ve {more} pencere daha" if more > 0 else titles
+
+
+def _use_open(label: str, opened: list[Window], ctx: ToolContext) -> str:
+    ctx.new_windows[:] = [opened[0].handle]
+    where = "öne getirildi" if bring_front(opened[0].handle) else "arkada ya da görev çubuğunda duruyor"
+    unfinished = " Ekranında yarım bir işlem olabilir; hesaba başlamadan tus(esc) bas."
+    return (
+        f"{label} zaten açık, «{opened[0].title}» penceresi {where}. Açık pencereleri: {_titles(opened)}. "
+        "Yeni pencere açılmadı; ayrı bir pencere gerekiyorsa yeni=true ile çağır."
+        f"{unfinished if label == _CALCULATOR else ''}"
+    )
 
 
 # --- hedefi bulma ---------------------------------------------------------------------------
@@ -316,7 +378,6 @@ _EnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 _user32.EnumWindows.argtypes = [_EnumProc, wintypes.LPARAM]
 _user32.IsWindowVisible.argtypes = [wintypes.HWND]
 _user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-_user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
 _user32.GetForegroundWindow.restype = wintypes.HWND
 
 
@@ -356,12 +417,32 @@ def visible_windows() -> dict[int, str]:
     return windows
 
 
+def program_windows(label: str, ctx: ToolContext) -> list[Window]:
+    """Programın açık ve kuralların izin verdiği pencereleri, öndekinden arkadakine."""
+    from neurox.desktop.guard import game_running
+    from neurox.desktop.rules import PROGRAM_NAMES, is_window_of
+    from neurox.desktop.windows import list_windows
+
+    if game_running():  # pencere öne getirmek, öndeki oyunun girdisine bağlanabiliyor
+        return []
+    opened = [w for w in list_windows() if is_window_of(w, PROGRAM_NAMES[fold(label)])]
+    return [w for w in opened if ctx.may_press(place(w)) and ctx.may_name(place(w))]
+
+
+def bring_front(window: int) -> bool:
+    from neurox.desktop.windows import activate
+
+    return activate(window)
+
+
 def foreground_window() -> int:
     return _user32.GetForegroundWindow() or 0
 
 
-def _wait_for_window(before: dict[int, str], front: int, stop: threading.Event) -> tuple[int, str]:
+def _wait_for_window(before: dict[int, str], front: int, stop: threading.Event) -> Window | None:
     """Yeni açılan ya da öne gelen pencere; açık bir tarayıcı yeni pencere açmayıp öne gelebilir."""
+    from neurox.desktop.windows import window
+
     deadline = time.monotonic() + WINDOW_WAIT_SECONDS
     while time.monotonic() < deadline and not stop.is_set():
         windows = visible_windows()
@@ -369,16 +450,7 @@ def _wait_for_window(before: dict[int, str], front: int, stop: threading.Event) 
         opened = [handle for handle in windows if handle not in before]
         if current != front and current in windows:
             opened.insert(0, current)
-        if opened:
-            return opened[0], f"'{windows[opened[0]]}' ({_process_name(opened[0])})"
+        if opened and (found := window(opened[0])):
+            return found
         time.sleep(0.2)
-    return 0, ""
-
-
-def _process_name(window: int) -> str:
-    pid = wintypes.DWORD()
-    _user32.GetWindowThreadProcessId(window, ctypes.byref(pid))
-    try:
-        return psutil.Process(pid.value).name()
-    except psutil.Error:
-        return "program adı okunamadı"
+    return None

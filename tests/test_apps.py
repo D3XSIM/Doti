@@ -4,8 +4,12 @@ import json
 from pathlib import Path
 
 import pytest
+from fake_desktop import window
 
+from neurox.core.config import PermissionRules
+from neurox.core.permissions import Mode, PermissionEngine, Verdict
 from neurox.core.undo import UndoStore
+from neurox.desktop import guard, windows
 from neurox.tools import apps
 from neurox.tools.apps import App, OpenArgs, OpenTool
 from neurox.tools.base import ActionKind, ToolContext, ToolError
@@ -36,6 +40,9 @@ def launched(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(apps, "visible_windows", lambda: {1: "Eski"})
     monkeypatch.setattr(apps, "foreground_window", lambda: 1)
     monkeypatch.setattr(apps, "WINDOW_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(windows, "list_windows", lambda: [])
+    monkeypatch.setattr(guard, "game_running", lambda: "")
+    monkeypatch.setattr(apps, "bring_front", lambda _: True)
     return calls
 
 
@@ -57,6 +64,8 @@ def describe(ctx: ToolContext, text: str) -> tuple[ActionKind, str, Path | None]
         ("gorev yoneticisi", "Görev Yöneticisi"),
         ("ayarlar", "Ayarlar"),
         ("Dosya Gezgini", "Dosya Gezgini"),
+        ("winver", "Windows Hakkında"),
+        ("Sistem Bilgisi", "Sistem Bilgisi"),
         ("paint", "Paint"),
         ("chrome", "Google Chrome"),
         ("visual studio", "Visual Studio Code"),
@@ -168,9 +177,118 @@ async def test_reports_only_what_was_seen(
 
     snapshots = iter([{1: "Eski"}, {1: "Eski", 2: "Adsız - Paint"}])
     monkeypatch.setattr(apps, "visible_windows", lambda: next(snapshots))
-    monkeypatch.setattr(apps, "_process_name", lambda _: "mspaint.exe")
+    monkeypatch.setattr(windows, "window", lambda handle: window(handle, "Adsız - Paint", "mspaint.exe"))
     result = await TOOL.run(OpenArgs(hedef="paint"), ctx)
     assert "'Adsız - Paint' (mspaint.exe)" in result.text
+
+
+FOLDERS = {"program": "explorer.exe", "class_name": "CabinetWClass"}
+OPEN = [
+    window(7, "deneme", **FOLDERS),
+    window(8, "resimler", **FOLDERS),
+    window(9, "%40 tamamlandı", program="explorer.exe", class_name="OperationStatusWindow"),
+    window(5, "Calculator", program="calculatorapp.exe"),
+    window(6, "vergi.txt - Notepad", program="notepad.exe"),
+]
+
+
+@pytest.fixture
+def brought(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Açık pencereler; dönen liste öne getirilenlerdir."""
+    front: list[int] = []
+    monkeypatch.setattr(windows, "list_windows", lambda: OPEN)
+    monkeypatch.setattr(apps, "bring_front", lambda handle: not front.append(handle))
+    return front
+
+
+async def test_program_that_is_open_is_used_instead_of_a_second_window(
+    ctx: ToolContext, launched: list[str], brought: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Yoksa "açık klasörde..." isteği, sonradan açılan boş pencerede yapılmaya çalışılıyordu."""
+    opens, *reads = TOOL.describe(OpenArgs(hedef="dosya gezgini"), ctx)
+    assert "öne getir" in opens.summary
+    assert [(a.kind, a.target) for a in reads] == [
+        (ActionKind.SCREEN, "explorer.exe: deneme"),
+        (ActionKind.SCREEN, "explorer.exe: resimler"),
+    ]
+    assert len(TOOL.describe(OpenArgs(hedef="dosya gezgini", yeni=True), ctx)) == 1
+    result = await TOOL.run(OpenArgs(hedef="dosya gezgini"), ctx)
+    assert "zaten açık" in result.text and "«deneme», «resimler»." in result.text and result.quoted
+    assert (launched, brought, ctx.new_windows) == ([], [7], [7])
+    monkeypatch.setattr(apps, "bring_front", lambda _: False)
+    assert "arkada" in (await TOOL.run(OpenArgs(hedef="hesap makinesi"), ctx)).text
+    for args in (
+        OpenArgs(hedef="dosya gezgini", yeni=True),
+        OpenArgs(hedef="ayarlar"),  # tek penceresi vardır, Windows onu öne getirir
+        OpenArgs(hedef="bu bilgisayar"),  # açık duran başka bir klasör onun yerine geçmez
+        OpenArgs(hedef=str(ctx.cwd)),
+    ):
+        await TOOL.run(args, ctx)
+    assert len(launched) == 4
+
+
+async def test_what_is_said_about_the_open_windows_is_complete(
+    ctx: ToolContext, brought: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folders = [window(n, f"klasör {n}", minimized=n == 2, **FOLDERS) for n in range(1, 8)]
+    panel = window(9, "Denetim Masası\\Programlar", **FOLDERS)
+    monkeypatch.setattr(windows, "list_windows", lambda: [panel, *folders, *OPEN[3:]])
+    text = (await TOOL.run(OpenArgs(hedef="dosya gezgini"), ctx)).text
+    assert "«klasör 2» (simge durumunda)" in text and "ve 2 pencere daha" in text
+    assert "Denetim" not in text and "klasör 6" not in text
+    # Yarım kalmış "5" silinmezse 12*5 yerine 512*5 hesaplanırdı.
+    assert "tus(esc)" in (await TOOL.run(OpenArgs(hedef="hesap makinesi"), ctx)).text
+
+
+@pytest.mark.parametrize("mode", [Mode.NORMAL, Mode.BYPASS])
+def test_names_of_open_windows_are_asked_before_they_go_to_the_cloud(
+    ctx: ToolContext, brought: list[int], mode: Mode
+) -> None:
+    rules = PermissionRules(allow=["Uygulama(Dosya Gezgini)"])
+    engine = PermissionEngine(rules, ctx.cwd, mode, [str(ctx.cwd / "gizli")])
+    actions = TOOL.describe(OpenArgs(hedef="dosya gezgini"), ctx)
+    assert engine.decide(actions, cloud=False).verdict is Verdict.ALLOW
+    assert engine.decide(actions, cloud=True).verdict is Verdict.ASK
+
+
+async def test_notepad_always_opens_a_new_window(
+    ctx: ToolContext, launched: list[str], brought: list[int]
+) -> None:
+    """Açık belge gösterilince model "liste yaz" isteğinde bile onun içine yazıyordu."""
+    ctx.new_windows.append(6)
+    reads = TOOL.describe(OpenArgs(hedef="not defteri"), ctx)[1:]
+    assert [a.target for a in reads] == ["notepad.exe: vergi.txt - Notepad"]
+    result = await TOOL.run(OpenArgs(hedef="not defteri"), ctx)
+    assert "Önceden açık pencereleri: «vergi.txt - Notepad»" in result.text
+    assert (len(launched), brought, ctx.new_windows) == (1, [], [0])
+
+
+@pytest.mark.parametrize(("title", "warns"), [("Adsız - Not Defteri", False), ("vergi.txt - Notepad", True)])
+async def test_old_document_that_comes_back_is_mentioned(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch, title: str, warns: bool
+) -> None:
+    """Not Defteri açılırken önceki sekmelerini geri getirebilir."""
+    snapshots = iter([{1: "Eski"}, {1: "Eski", 2: title}])
+    monkeypatch.setattr(apps, "visible_windows", lambda: next(snapshots))
+    monkeypatch.setattr(windows, "window", lambda handle: window(handle, title, "notepad.exe"))
+    ctx.may_name = lambda target: target != "notepad.exe: vergi.txt - Notepad"
+    text = (await TOOL.run(OpenArgs(hedef="not defteri"), ctx)).text
+    assert ("ctrl+n" in text) is warns and "vergi" not in text
+    assert ("okunması yasak" in text) is warns
+
+
+async def test_windows_are_left_alone_while_a_game_runs_or_a_rule_forbids_them(
+    ctx: ToolContext, launched: list[str], brought: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx.may_press = lambda target: not target.startswith("calculatorapp.exe")
+    ctx.may_name = lambda target: "resimler" not in target
+    assert "resimler" not in (await TOOL.run(OpenArgs(hedef="dosya gezgini"), ctx)).text
+    await TOOL.run(OpenArgs(hedef="hesap makinesi"), ctx)
+    assert (len(launched), brought) == (1, [7])
+    ctx.may_press = ctx.may_name = lambda _: True
+    monkeypatch.setattr(guard, "game_running", lambda: "FACEIT açık")
+    await TOOL.run(OpenArgs(hedef="hesap makinesi"), ctx)
+    assert (len(launched), brought) == (2, [7])
 
 
 async def test_launch_failure_is_an_error(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch) -> None:

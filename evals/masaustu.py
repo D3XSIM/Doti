@@ -6,7 +6,8 @@ FARE VE KLAVYE KENDİLİĞİNDEN HAREKET EDER. ``--evet`` verilmeden çalışmaz
 fareyi oynatmak o andaki işlemi durdurur. FACEIT ya da oyun açıkken başlamaz. Model yalnızca görevin
 programına dokunabilir; dosya ve komut araçları verilmez, dosyalar geçici klasördedir, Ayarlar'da hiçbir
 şey değiştirilmez. Programının penceresi zaten açık olan görev atlanır: Not Defteri dosyayı o pencerede
-sekme olarak açar, model de kullanıcının notlarının yanına yazardı. Denemede açılanlar sonunda kapatılır.
+sekme olarak açar, model de kullanıcının notlarının yanına yazardı. Not Defteri kapalıyken de eski sekmeleri
+saklar ve açılınca geri getirir; saklanmış sekme varsa hiç açılmaz. Denemede açılanlar sonunda kapatılır.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import argparse
 import asyncio
 import ctypes
 import json
+import os
 import re
 import subprocess
 import sys
@@ -40,6 +42,12 @@ from neurox.tools.desktop import OpenSetTool, desktop_set
 
 OPEN_SECONDS, CLOSE_SECONDS = 10, 5
 CALC, NOTEPAD, SETTINGS, EXPLORER = "calculatorapp.exe", "notepad.exe", "systemsettings.exe", "explorer.exe"
+OPENED_AS = {
+    CALC: "Hesap Makinesi",
+    NOTEPAD: "Not Defteri",
+    SETTINGS: ("Ayarlar", "ms-settings:"),
+    EXPLORER: ("Dosya Gezgini", "Bu Bilgisayar"),
+}
 
 
 def windows_version() -> str:
@@ -61,11 +69,13 @@ TASKS: list[dict] = [
      "cevap": r"4\.?183"},
     {"id": "hesap-karekok", "program": CALC, "istek": "hesap makinesini açıp 1764'ün karekökünü hesapla",
      "cevap": r"\b42\b"},
-    # Hesap Makinesi son modunda açılır; hep aynı mod istenseydi ikinci denemede açmak yeterdi.
+    # Hesap Makinesi'nin dili Windows'unkinden ayrı olabilir (bu bilgisayarda İngilizce).
+    # Son modunda açılır; hep aynı mod istenseydi ikinci denemede açmak yeterdi.
     {"id": "hesap-bilimsel", "program": CALC, "komut": "calc.exe", "hedefler": [
         {"istek": "açık hesap makinesini bilimsel moda geçir",
-         "ekran": r"bilimsel hesap makinesi modu|«sinüs|«pi»"},
-        {"istek": "açık hesap makinesini standart moda geçir", "ekran": r"standart hesap makinesi modu"}]},
+         "ekran": r"bilimsel hesap makinesi modu|scientific calculator mode"},
+        {"istek": "açık hesap makinesini standart moda geçir",
+         "ekran": r"standart hesap makinesi modu|standard calculator mode"}]},
     {"id": "not-ekle", "program": NOTEPAD, "dosyalar": {"liste.txt": "ekmek\n"}, "ac": "liste.txt",
      "istek": "Not Defteri'nde açık olan listenin sonuna yeni satıra yoğurt ekle ve kaydet",
      "sonra": {"liste.txt": r"^ekmek\s+yoğurt\s*$"}},
@@ -120,6 +130,11 @@ class OnlyThisProgram(PermissionEngine):
             own = action.target.startswith((f"{self.program}:", "pencere listesi"))
             if on_screen and (not own or action.target.startswith(self.older)):
                 return Decision(Verdict.DENY, f"Yalnızca {self.program} penceresine dokunabilirsin.")
+            if action.kind is ActionKind.APP and not action.target.startswith(OPENED_AS[self.program]):
+                return Decision(Verdict.DENY, "Bu denemede başka program açılmaz.")  # açık kalırdı
+            if on_screen and ": bağlantı «" in action.target:
+                # Ayarlar'daki yardım bağlantısı tarayıcıyı, o da kullanıcının eski sekmelerini açmıştı.
+                return Decision(Verdict.DENY, "Bağlantıya basılmaz, tarayıcı açardı.")
         return super().decide(actions, cloud=cloud)
 
 
@@ -133,8 +148,16 @@ class Approver:
         return False
 
 
+def kept_tabs() -> bool:
+    """Not Defteri açılınca kullanıcının, belki kaydedilmemiş, sekmelerini geri getirir mi?"""
+    packages = Path(os.environ["LOCALAPPDATA"]) / "Packages"
+    return any(packages.glob("Microsoft.WindowsNotepad_*/LocalState/TabState/*.bin"))
+
+
 def start(task: dict, folder: Path) -> None:
     """Dosyaları hazırlar, gerekiyorsa programı açar. Yeni pencere açılmadıysa ``NotRun``."""
+    if task["program"] == NOTEPAD and kept_tabs():
+        raise NotRun("Not Defteri'nde saklanmış sekmeler var; onları kaydedip kapattıktan sonra dene")
     for name, text in task.get("dosyalar", {}).items():
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
         (folder / name).write_text(text, encoding="utf-8")

@@ -259,7 +259,7 @@ _user32.SendMessageTimeoutW.argtypes = [
 
 _PER_MONITOR_V2 = -4
 _GWL_STYLE, _ES_MULTILINE, _WS_CAPTION = -16, 0x4, 0xC00000
-_GA_ROOT = 2
+_GA_ROOT, _EM_GETSEL = 2, 0xB0
 _WM_NULL, _WM_COMMAND, _WM_LBUTTONDOWN, _WM_LBUTTONUP, _MK_LBUTTON = 0x0, 0x111, 0x201, 0x202, 0x1
 _BM_CLICK, _CB_SHOWDROPDOWN, _CB_GETDROPPEDSTATE, _LB_SETTOPINDEX = 0xF5, 0x14F, 0x157, 0x197
 _CBN_SELCHANGE, _EN_CHANGE, _CBS_DROPDOWNLIST = 1, 0x300, 0x3
@@ -629,6 +629,26 @@ class Automation:
             return next((text for text in texts if text is not None), None)
 
         return self._with(key, read)
+
+    def is_at_start(self, key: Hashable) -> bool:
+        """İmleç, içi dolu alanın en başında mı duruyor? Bilinemiyorsa ``False``."""
+
+        def check(client: _Client, live: Any, element: Element) -> bool:
+            if element.password:
+                return False
+            if not (pattern := _pattern(client, live, "Text")):
+                handle = live.CurrentNativeWindowHandle  # klasik alan imlecin yerini yalnızca iletiyle söyler
+                return (
+                    bool(handle) and "edit" in _class_name(handle).lower() and not _send(handle, _EM_GETSEL)
+                )
+            chosen, start = pattern.GetSelection(), client.api.TextPatternRangeEndpoint_Start
+            if not chosen or chosen.Length != 1:
+                return False
+            caret, whole = chosen.GetElement(0), pattern.DocumentRange
+            ends = (start, client.api.TextPatternRangeEndpoint_End)
+            return not any(caret.CompareEndpoints(end, whole, start) for end in ends)
+
+        return self._with(key, check) or False
 
     # --- işlem ---
 

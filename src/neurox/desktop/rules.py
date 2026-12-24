@@ -30,6 +30,13 @@ UNTOUCHABLE = {
 }
 # Buraya yazılıp Enter'a basılınca program ya da komut çalışır.
 LAUNCHERS = {"searchhost.exe", "searchapp.exe", "startmenuexperiencehost.exe"}
+# Söylenen ad -> pencerenin programı. Başlığı başka bir dilde olabilir: "Not Defteri" ile "Notepad".
+PROGRAM_NAMES = {
+    **dict.fromkeys(("hesap makinesi", "hesap makinasi", "calculator"), "calculatorapp.exe"),
+    **dict.fromkeys(("not defteri", "notepad"), "notepad.exe"),
+    **dict.fromkeys(("dosya gezgini", "file explorer"), "explorer.exe"),
+    **dict.fromkeys(("ayarlar", "settings"), "systemsettings.exe"),
+}
 _SECURITY = {"sechealthui.exe": "Windows güvenlik ayarları", "regedit.exe": "Kayıt Defteri"}
 _RUN_DIALOGS = ("calistir", "run", "yeni gorev olustur", "create new task")
 
@@ -97,6 +104,13 @@ _PICKS_FOLDER = re.compile(r"klasor\w* sec|select folder")
 def is_foreign(window: Window) -> bool:
     """Pencerede yazanlar başkasının sözü olabilir: web sayfası, posta, mesaj."""
     return is_web_program(window.program) or window.class_name.startswith(_WEB_CLASSES)
+
+
+def is_window_of(window: Window, program: str) -> bool:
+    """explorer.exe'nin kopyalama ve özellikler kutuları ile Denetim Masası klasör penceresi değildir."""
+    is_panel = fold(window.title).startswith(("denetim masasi", "control panel"))
+    is_folder = window.class_name == "CabinetWClass" and not is_panel
+    return window.program == program and (is_folder or program != "explorer.exe")
 
 
 def is_web_program(program: str) -> bool:

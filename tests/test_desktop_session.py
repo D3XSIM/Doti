@@ -6,11 +6,11 @@ from dataclasses import replace
 import pytest
 from fake_desktop import World, element, window
 
-from neurox.desktop import session
-from neurox.desktop.rules import is_foreign, refuse_field, refuse_secret, risk_of, steady
-from neurox.desktop.session import crop, describe, difference
-from neurox.desktop.types import Box, Halted, Picture, Role, TextLine
-from neurox.tools.base import ToolError
+from doti.desktop import session
+from doti.desktop.rules import is_foreign, refuse_field, refuse_secret, risk_of, steady
+from doti.desktop.session import crop, describe, difference
+from doti.desktop.types import Box, Halted, Picture, Role, TextLine
+from doti.tools.base import ToolError
 
 STOP = threading.Event
 
@@ -67,14 +67,14 @@ def test_new_front_window_becomes_the_target(world):
     assert desktop.pick().handle == 3
 
 
-def test_neurox_and_terminals_are_never_picked(world):
-    world.add(window(8, "NeuroX", "windowsterminal.exe"))
+def test_doti_and_terminals_are_never_picked(world):
+    world.add(window(8, "Doti", "windowsterminal.exe"))
     world.add(window(9, "Komut İstemi", "cmd.exe"))
     world.own = {8}
     desktop = world.desktop()
     assert desktop.pick().handle in (1, 2)
     with pytest.raises(ToolError, match="adında açık pencere yok"):
-        desktop.pick("neurox")
+        desktop.pick("doti")
     with pytest.raises(ToolError, match="komut_calistir"):
         desktop.check_touchable(world.windows[9])
 

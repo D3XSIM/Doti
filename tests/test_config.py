@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from neurox.core.config import Settings, SettingsError
+from doti.core.config import Settings, SettingsError
 
 
 def on_disk():

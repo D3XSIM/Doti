@@ -1,6 +1,6 @@
 import pytest
 
-from neurox.core.readonly import only_reads
+from doti.core.readonly import only_reads
 
 
 @pytest.mark.parametrize(

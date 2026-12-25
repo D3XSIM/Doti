@@ -5,17 +5,17 @@ from datetime import datetime
 import pytest
 from fakes import FakeProvider, FakeTool, calls, says
 
-from neurox.app.backend import Backend, server_of
-from neurox.cli import main as cli
-from neurox.core import schedule
-from neurox.core.config import Settings, home_dir, logs_dir
-from neurox.core.instructions import read_instructions
-from neurox.core.messages import ToolCall
-from neurox.core.store import Job, Store
-from neurox.desktop import guard
-from neurox.providers import keys
-from neurox.tools import core_set
-from neurox.tools.base import ActionKind, ToolRegistry, ToolResult
+from doti.app.backend import Backend, server_of
+from doti.cli import main as cli
+from doti.core import schedule
+from doti.core.config import Settings, home_dir, logs_dir
+from doti.core.instructions import read_instructions
+from doti.core.messages import ToolCall
+from doti.core.store import Job, Store
+from doti.desktop import guard
+from doti.providers import keys
+from doti.tools import core_set
+from doti.tools.base import ActionKind, ToolRegistry, ToolResult
 
 
 @pytest.fixture
@@ -26,7 +26,7 @@ def store(monkeypatch):
 
 
 def run(monkeypatch, *argv):
-    monkeypatch.setattr(sys, "argv", ["neurox", *argv])
+    monkeypatch.setattr(sys, "argv", ["doti", *argv])
     with pytest.raises(SystemExit) as stop:
         cli.main()
     return stop.value.code
@@ -59,7 +59,7 @@ def test_model_can_be_installed_without_the_chat_file(monkeypatch, capsys):
 
     monkeypatch.setattr(Backend, "open", install)
     home_dir().mkdir(exist_ok=True)
-    (home_dir() / "neurox.db").mkdir()  # açılamaz
+    (home_dir() / "doti.db").mkdir()  # açılamaz
     assert run(monkeypatch, "kur") == 0
     assert "hazır" in capsys.readouterr().out
 
@@ -87,7 +87,7 @@ def test_chat_without_a_console_explains_itself(monkeypatch, capsys):
 
 @pytest.fixture
 def one_shot(monkeypatch, tmp_path):
-    """``neurox -p``: sahte model, sahte araç ve gerçek kısayolu kurmayan acil durdurma."""
+    """``doti -p``: sahte model, sahte araç ve gerçek kısayolu kurmayan acil durdurma."""
     tool = FakeTool(ActionKind.READ)
     provider = FakeProvider([calls(ToolCall("sahte_arac", {"yol": "a"})), says("bitti")])
 
@@ -140,7 +140,7 @@ def test_emergency_stop_ends_a_single_request(monkeypatch, one_shot, capsys):
     assert stop.made[0].closed and "Durduruldu" in capsys.readouterr().out
 
 
-# --- sohbeti sürdürme, NEUROX.md, MCP, görevler
+# --- sohbeti sürdürme, DOTI.md, MCP, görevler
 
 
 @pytest.fixture
@@ -174,7 +174,7 @@ def test_memory_reaches_the_model(monkeypatch, model):
 
 
 def test_project_instructions_need_an_approval(monkeypatch, model, tmp_path, capsys):
-    path = tmp_path / "NEUROX.md"
+    path = tmp_path / "DOTI.md"
     path.write_text("Hep kısa yaz.\u202e", encoding="utf-8")
     model.script = [says("a"), says("b"), says("c")]
     run(monkeypatch, "-p", "selam")
@@ -190,7 +190,7 @@ def test_project_instructions_need_an_approval(monkeypatch, model, tmp_path, cap
 
 
 def test_closing_the_input_means_no(monkeypatch, model, tmp_path):
-    (tmp_path / "NEUROX.md").write_text("Hep kısa yaz.", encoding="utf-8")
+    (tmp_path / "DOTI.md").write_text("Hep kısa yaz.", encoding="utf-8")
 
     class Closed:
         async def prompt_async(self, *_args, **_kw):
@@ -203,7 +203,7 @@ def test_closing_the_input_means_no(monkeypatch, model, tmp_path):
 
 
 def test_instructions_in_a_local_only_folder_stay_here(monkeypatch, model, tmp_path):
-    path = tmp_path / "NEUROX.md"
+    path = tmp_path / "DOTI.md"
     path.write_text("Müşteri: Ayşe", encoding="utf-8")
     Store().accept_instructions(path, read_instructions(tmp_path).digest, True)
     settings = Settings.load()
@@ -261,7 +261,7 @@ def test_job_runs_without_a_console(monkeypatch, model, job):
         monkeypatch.setattr(sys, name, None)
     model.script = [says("Çöpü çıkarma zamanı!")]
     assert run(monkeypatch, "gorev", "calistir", number) == 0
-    assert shown == [("NeuroX: çöpü hatırlat", "Çöpü çıkarma zamanı!")]
+    assert shown == [("Doti: çöpü hatırlat", "Çöpü çıkarma zamanı!")]
     [done] = Store().unseen_jobs()
     assert done.outcome == "Çöpü çıkarma zamanı!"
     assert "Çöpü çıkarma" in (logs_dir() / f"gorev-{number}.txt").read_text(encoding="utf-8")

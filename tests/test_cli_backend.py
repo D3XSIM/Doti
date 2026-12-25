@@ -3,11 +3,11 @@ import io
 import pytest
 from rich.console import Console
 
-from neurox.app import backend as backend_module
-from neurox.app.backend import Backend
-from neurox.cli.view import View
-from neurox.core.config import Settings
-from neurox.engine.catalog import LOCAL_MODELS, EngineError
+from doti.app import backend as backend_module
+from doti.app.backend import Backend
+from doti.cli.view import View
+from doti.core.config import Settings
+from doti.engine.catalog import LOCAL_MODELS, EngineError
 
 FIRST, SECOND = list(LOCAL_MODELS)[:2]
 

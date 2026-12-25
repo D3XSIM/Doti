@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
-from neurox.core.paths import fold
+from doti.core.paths import fold
 
 SITES = Path(__file__).parent / "siteler"
 

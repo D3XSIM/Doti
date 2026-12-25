@@ -7,9 +7,9 @@ from collections.abc import Callable, Sequence
 
 import pytest
 
-from neurox.desktop import input as desktop_input
-from neurox.desktop.input import Hands, Input, KeyInput, MouseInput, absolute, check_text, parse_keys
-from neurox.desktop.types import Box, Halted
+from doti.desktop import input as desktop_input
+from doti.desktop.input import Hands, Input, KeyInput, MouseInput, absolute, check_text, parse_keys
+from doti.desktop.types import Box, Halted
 
 HELD_BY_USER = desktop_input.held_by_user
 SCREEN = Box(-1920, -200, 1920, 1080)
@@ -290,7 +290,7 @@ def test_press_releases_in_reverse() -> None:
         ("ctrl+alt+sil", "kabul etmez"),
         ("alt+ctrl+esc", "acil durdurma"),
         ("altgr+esc", "acil durdurma"),
-        ("ctrl+alt+n", "NeuroX'in penceresi"),
+        ("ctrl+alt+n", "Doti'nin penceresi"),
         ("ctrl+shift+alt+delete", "kabul etmez"),
     ],
 )

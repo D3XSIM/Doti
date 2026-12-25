@@ -4,8 +4,8 @@ import json
 import httpx2
 import pytest
 
-from neurox.core.messages import Image, Message, ProviderState, ToolCall, Usage
-from neurox.providers.base import (
+from doti.core.messages import Image, Message, ProviderState, ToolCall, Usage
+from doti.providers.base import (
     ErrorKind,
     GenOptions,
     ModelInfo,
@@ -15,7 +15,7 @@ from neurox.providers.base import (
     ToolCallStarted,
     ToolSpec,
 )
-from neurox.providers.claude import ClaudeProvider
+from doti.providers.claude import ClaudeProvider
 
 KEY = "sk-ant-gizli-0123456789abcdef"
 TOOL = ToolSpec("dosya_oku", "Dosya okur", {"type": "object", "properties": {"yol": {"type": "string"}}})

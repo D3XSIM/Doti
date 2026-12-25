@@ -7,8 +7,8 @@ import time
 import pytest
 from aria import tree as parsed
 
-from neurox.browser import listing
-from neurox.browser.listing import (
+from doti.browser import listing
+from doti.browser.listing import (
     beside,
     changes,
     describe,
@@ -18,8 +18,8 @@ from neurox.browser.listing import (
     sections,
     with_secrets,
 )
-from neurox.browser.types import Item, Line
-from neurox.desktop.types import Role
+from doti.browser.types import Item, Line
+from doti.desktop.types import Role
 
 ADDRESS = "https://deneme.test/magaza/liste.html?s=1"
 

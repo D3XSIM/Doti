@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from neurox.core import undo
-from neurox.core.undo import MoveError, UndoError, UndoStore, atomic_write, move_item
+from doti.core import undo
+from doti.core.undo import MoveError, UndoError, UndoStore, atomic_write, move_item
 
 
 @pytest.fixture

@@ -9,12 +9,12 @@ from __future__ import annotations
 import html
 import re
 
-from neurox.core.links import SeenLinks
-from neurox.tools._download import Download
-from neurox.tools._extract import mentions, search_terms
-from neurox.tools._search import Hit
-from neurox.tools.base import ToolError
-from neurox.tools.web import ReadPageTool, WebSearchTool
+from doti.core.links import SeenLinks
+from doti.tools._download import Download
+from doti.tools._extract import mentions, search_terms
+from doti.tools._search import Hit
+from doti.tools.base import ToolError
+from doti.tools.web import ReadPageTool, WebSearchTool
 
 _FILLER = "Bu bölümde sitenin geçmişi, kullanım koşulları ve yazarların görüşleri yer alıyor. " * 4
 

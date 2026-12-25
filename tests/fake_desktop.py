@@ -6,9 +6,9 @@ from collections.abc import Callable
 from dataclasses import replace
 from types import SimpleNamespace
 
-from neurox.core.messages import Image
-from neurox.desktop.session import Desktop
-from neurox.desktop.types import Box, Element, Picture, Role, TextLine, Window
+from doti.core.messages import Image
+from doti.desktop.session import Desktop
+from doti.desktop.types import Box, Element, Picture, Role, TextLine, Window
 
 SCREEN = Box(0, 0, 200, 100)
 PLACE = Box(10, 10, 30, 20)

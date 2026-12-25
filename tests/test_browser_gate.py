@@ -16,8 +16,8 @@ import pytest
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
-from neurox.browser import gate as gate_module
-from neurox.browser.gate import Gate, connect_public, open_stream
+from doti.browser import gate as gate_module
+from doti.browser.gate import Gate, connect_public, open_stream
 
 type Handler = Callable[[StreamReader, StreamWriter], Awaitable[None]]
 

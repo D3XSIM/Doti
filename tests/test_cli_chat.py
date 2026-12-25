@@ -11,19 +11,19 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from rich.console import Console
 
-from neurox.app.log import ChatLog
-from neurox.app.session import Session
-from neurox.cli.chat import Chat
-from neurox.cli.view import View
-from neurox.core.agent import Agent
-from neurox.core.config import PermissionRules, Settings
-from neurox.core.messages import ToolCall
-from neurox.core.permissions import Mode, PermissionEngine
-from neurox.core.store import Job, Store
-from neurox.core.undo import UndoStore
-from neurox.engine.catalog import LOCAL_MODELS
-from neurox.providers.base import ErrorKind, ProviderError
-from neurox.tools.base import ActionKind, ToolContext, ToolRegistry
+from doti.app.log import ChatLog
+from doti.app.session import Session
+from doti.cli.chat import Chat
+from doti.cli.view import View
+from doti.core.agent import Agent
+from doti.core.config import PermissionRules, Settings
+from doti.core.messages import ToolCall
+from doti.core.permissions import Mode, PermissionEngine
+from doti.core.store import Job, Store
+from doti.core.undo import UndoStore
+from doti.engine.catalog import LOCAL_MODELS
+from doti.providers.base import ErrorKind, ProviderError
+from doti.tools.base import ActionKind, ToolContext, ToolRegistry
 
 SHIFT_TAB = "\x1b[Z"
 
@@ -48,7 +48,7 @@ def make(tmp_path, script, answers=(), tools=(), mode=Mode.NORMAL, cloud=False):
         ToolContext(tmp_path, UndoStore(tmp_path / "undo"), "t"),
         FakeApprover(),
     )
-    log = ChatLog(agent, Store(tmp_path / "neurox.db"), view)
+    log = ChatLog(agent, Store(tmp_path / "doti.db"), view)
     return Chat(Session(agent, None, view, Settings(), log), view), view.console.file
 
 

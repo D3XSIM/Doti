@@ -8,10 +8,10 @@ from typing import Any
 import httpx
 import pytest
 
-from neurox.core.messages import Image, Message, ToolCall
-from neurox.engine.catalog import EngineError
-from neurox.providers import local
-from neurox.providers.base import (
+from doti.core.messages import Image, Message, ToolCall
+from doti.engine.catalog import EngineError
+from doti.providers import local
+from doti.providers.base import (
     Completed,
     ErrorKind,
     GenOptions,
@@ -22,7 +22,7 @@ from neurox.providers.base import (
     ToolCallStarted,
     ToolSpec,
 )
-from neurox.providers.local import (
+from doti.providers.local import (
     ChatCompletionsProvider,
     is_private_url,
     normalize_base_url,

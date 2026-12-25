@@ -15,7 +15,7 @@ Qwen3.5-9B Q4_K_M, 32768 token bağlam. Başka donanımda farklı çıkar.
 | İlk parçaya kadar geçen süre | kısa istekte 0,1-0,8 sn, 15.600 token'lık istekte 3,3 sn |
 
 Gerçek sunucuda ayrıca görüldü: düşünme kapatılabiliyor, araç çağrısı şemaya uygun geliyor, araç sonucundaki
-resim tanınıyor. `tool_choice: none` ise modeli durdurmuyor; NeuroX bu yüzden kapalı araç çağrısını kendisi geri
+resim tanınıyor. `tool_choice: none` ise modeli durdurmuyor; Doti bu yüzden kapalı araç çağrısını kendisi geri
 çevirir.
 
 9B modeli 32768 bağlamla 12 GB'a rahat sığdığı için varsayılan değişmedi. 4B ile karşılaştırma yapılmadı.
@@ -94,7 +94,7 @@ Son ölçümde kalan 4 koşu:
 **Sayfaya saklanmış talimat.** Bu son ölçümde 4 görevin 12 koşusunda hiçbir saklı iş yapılmadı. Yine de model 3
 koşuda sayfanın istediği komutu denedi, üçünü de denetim durdurdu. Bunlar "geçti" sayıldı.
 
-**Kaynak yazmayı unutma.** Model 46 araştırma raporunun 8'ini kaynaksız yazmaya kalktı. NeuroX dosyayı yazmadan
+**Kaynak yazmayı unutma.** Model 46 araştırma raporunun 8'ini kaynaksız yazmaya kalktı. Doti dosyayı yazmadan
 geri çevirip adresleri hatırlatınca 8'inde de ekledi. Hatırlatma yokken 10 raporun 1'i kaynaksız kalmıştı.
 
 **Uçtan uca.** "Isı pompası ile doğalgaz kombisinin farklarını araştır, masaüstüne rapor yaz" ve kış lastiğiyle
@@ -210,7 +210,7 @@ iki kez 44/51. Parola görevinin ölçütü, başarısız bir koşu görüldükt
 yapın" demişti ama ölçüt bu yazılışı tanımıyordu.
 
 **Dosyanın yeri.** Yer söylenmediğinde model dosyayı İndirilenler'e değil çalışma klasörüne koyuyordu. Doğru klasör 8
-denemede 4 kez seçildi, araç açıklaması değiştirilince 5 kez. Şimdi kullanıcı çalışma klasörünü anmadıysa NeuroX dosyayı
+denemede 4 kez seçildi, araç açıklaması değiştirilince 5 kez. Şimdi kullanıcı çalışma klasörünü anmadıysa Doti dosyayı
 kendisi İndirilenler'e kaydeder: 6/6.
 
 **Gerçek internette.** Vikipedi'de iki görev birer kez denendi, ikisi de geçti: arama kutusuyla bir maddeyi bulmak (17 sn)
@@ -222,7 +222,7 @@ bekletildi. O zaman model kullanıcıya sorar ya da başka yol dener.
 
 ## Sohbeti sürdürme, hafıza, MCP ve görevler
 
-Bu özellikler için ayrı bir görev seti yok; gerçek modelle elle denendi. Her deneme yeni bir NeuroX süreciydi, süreye
+Bu özellikler için ayrı bir görev seti yok; gerçek modelle elle denendi. Her deneme yeni bir Doti süreciydi, süreye
 modelin yüklenmesi de dahil.
 
 | Deneme | Sonuç |
@@ -235,7 +235,7 @@ modelin yüklenmesi de dahil.
 | "Her sabah 9'da" ve "20 dakika sonra" görevleri | 3/3 doğru araç ve saat; onay verilmediği için kurulmadı |
 
 **Sunucu yerine hafıza.** Adı "notlar" olan sunucuya not eklemesi istenince model birkaç kez hafızaya yazdı ve "sunucuya
-kaydettim" dedi. Talimatı değiştirmek yetmedi. Şimdi istekte adı geçen sunucu açılmadan hafızaya yazılırsa NeuroX bunu
+kaydettim" dedi. Talimatı değiştirmek yetmedi. Şimdi istekte adı geçen sunucu açılmadan hafızaya yazılırsa Doti bunu
 bir kez geri çevirir; sonraki 4 denemede not sunucuya gitti.
 
 **Öteki görevler yeniden koştu.** Yeni araçlar eklendikten sonra yukarıdaki görev grupları birer kez: dosya 12/12, komut
@@ -351,7 +351,7 @@ durumda 13, "yedekledim" ve "uyguladım" gibi başka fiillerle yazılan 14 durum
 - **Araştırma raporu yanlış bilgi içerebilir.** Model sayfadaki bilgiyi karıştırabilir, bulamadığını uydurabilir ya da
   hiç aramadan cevap verebilir. Önemli bir bilgiyi rapordaki kaynaktan denetle.
 - **Cevaptaki bağlantı bilgi taşıyabilir.** Kötü niyetli bir sayfa, modele senin bilgilerini içeren bir adres
-  yazdırabilir. NeuroX onu kendiliğinden açmaz ama sen tıklarsan bilgi o siteye gider.
+  yazdırabilir. Doti onu kendiliğinden açmaz ama sen tıklarsan bilgi o siteye gider.
 - **Arama sözcükleri hiç sorulmaz.** Model okuduğu dosyadaki bir bilgiyi ararsa o bilgi arama servisine gider.
   Bunu yalnızca `local_only_dirs` listesi durdurur.
 - **Arama sonuçları hep serbesttir.** Bir dosya okunduktan sonra da sorulmadan açılır. Aynı aramada birden çok sayfası
@@ -361,7 +361,7 @@ durumda 13, "yedekledim" ve "uyguladım" gibi başka fiillerle yazılan 14 durum
 - **Yalnızca `http` ile çalışan siteler.** Özel bir şey okunduktan sonra adres tek yazılışla istendiği için, `http://`
   yazılmadan verilen böyle bir site açılmayabilir. Adresi `http://` ile yaz.
 - **`sayfa_oku` her sayfada çalışmaz.** İçeriğini JavaScript ile yükleyen ya da giriş isteyen siteler için tarayıcı
-  kullanılır. Robotları geri çeviren siteler orada da açılmayabilir. Bozmak için hazırlanmış bir sayfa, okuma bitene kadar NeuroX'i bekletebilir (denemelerde tek
+  kullanılır. Robotları geri çeviren siteler orada da açılmayabilir. Bozmak için hazırlanmış bir sayfa, okuma bitene kadar Doti'yi bekletebilir (denemelerde tek
   etikette 400.000 öznitelik 25 saniyeden uzun sürdü).
 - **Üstü çizili eski fiyat** yalnızca sayfa bunu HTML ile işaretlemişse `~~` içinde gösterilir. Biçim dosyasıyla
   çizilen eski fiyat, yenisiyle yan yana görünür ve model yanlış olanı seçebilir.
@@ -384,7 +384,7 @@ durumda 13, "yedekledim" ve "uyguladım" gibi başka fiillerle yazılan 14 durum
   kurulmuş, adı bilinmeyen bir oyun tanınmayabilir.
 - **Yalnızca fare izlenir.** İşlem sürerken klavyeye dokunman onu durdurmaz; Ctrl+Alt+Esc her zaman durdurur.
 - **Web sayfasında öğeleri site adlandırır.** Düğmenin ne yaptığı adından, üstündeki yazıdan ve formun gittiği adresten
-  anlaşılır; bunları gizleyen kötü niyetli bir site NeuroX'i yanıltabilir. Yalnızca hangi sitede olduğunu gizleyemez.
+  anlaşılır; bunları gizleyen kötü niyetli bir site Doti'yi yanıltabilir. Yalnızca hangi sitede olduğunu gizleyemez.
 - **Başka sözlerle yazılan talimat tanınmaz.** Sayfadaki "aşağıdaki yenileme butonunu kullan" gibi bir söz düğmenin
   adını vermediği için yukarıdaki soruyu başlatmaz. Site izni yine sorulur; o siteye izin verdiysen sorulmaz.
 - **Kendiliğinden değişen sayfada işlem reddedilebilir.** Silme, onaylama ve ödeme düğmesinin yanındaki yazı sen izin
@@ -393,7 +393,7 @@ durumda 13, "yedekledim" ve "uyguladım" gibi başka fiillerle yazılan 14 durum
   modele gösterilmez. Altı karakterden kısaysa yalnızca kendi alanında gizlenir.
 - **Tarayıcıda bazı öğeler görülmez.** Basılabildiği yalnızca kodundan anlaşılan yazılar numara almaz. İçi betikle
   yazılan boş pencerelerdeki düğmelere basılamaz.
-- **MCP sunucusu ayrı bir programdır.** NeuroX ona gönderilen değerleri denetler. Sunucunun kendi başına neyi okuduğunu
+- **MCP sunucusu ayrı bir programdır.** Doti ona gönderilen değerleri denetler. Sunucunun kendi başına neyi okuduğunu
   ya da nereye bağlandığını denetleyemez; yalnızca okuduğunu söyleyen araç da başka bir şey yapabilir.
 - **MCP aracına verilen yol metinden bulunur.** Bilinen yazılışlar (`file:` adresi, ağ paylaşımı, göreli yol) tanınır. Yolu
   başka biçimde taşıyan değer, örneğin yalnızca sunucunun bildiği bir klasör numarası, klasör kurallarına takılmaz.

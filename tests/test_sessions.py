@@ -7,23 +7,23 @@ import pytest
 from fakes import FakeApprover, FakeProvider, FakeTool, calls, says
 from rich.console import Console
 
-from neurox.app.log import ChatLog, ago
-from neurox.cli.view import View
-from neurox.core.agent import Agent, AgentConfig, LocalOnlyError
-from neurox.core.config import PermissionRules
-from neurox.core.events import Answer, ToolFinished, ToolStarted, TurnFinished
-from neurox.core.instructions import MAX_CHARS, read_instructions
-from neurox.core.messages import ToolCall, Usage
-from neurox.core.permissions import Mode, PermissionEngine, Rule
-from neurox.core.prompt import lasting_notes
-from neurox.core.side import run_side
-from neurox.core.store import Store
-from neurox.core.undo import UndoStore
-from neurox.providers.base import ErrorKind, ProviderError
-from neurox.tools.base import ActionKind, ToolContext, ToolRegistry
-from neurox.tools.core_set import core_tools
-from neurox.tools.memory import MemoryTool
-from neurox.tools.subtask import SubtaskTool
+from doti.app.log import ChatLog, ago
+from doti.cli.view import View
+from doti.core.agent import Agent, AgentConfig, LocalOnlyError
+from doti.core.config import PermissionRules
+from doti.core.events import Answer, ToolFinished, ToolStarted, TurnFinished
+from doti.core.instructions import MAX_CHARS, read_instructions
+from doti.core.messages import ToolCall, Usage
+from doti.core.permissions import Mode, PermissionEngine, Rule
+from doti.core.prompt import lasting_notes
+from doti.core.side import run_side
+from doti.core.store import Store
+from doti.core.undo import UndoStore
+from doti.providers.base import ErrorKind, ProviderError
+from doti.tools.base import ActionKind, ToolContext, ToolRegistry
+from doti.tools.core_set import core_tools
+from doti.tools.memory import MemoryTool
+from doti.tools.subtask import SubtaskTool
 
 
 def make(tmp_path, script, *answers, tools=(), mode=Mode.NORMAL, cloud=False, local_only=(), **kw):
@@ -35,7 +35,7 @@ def make(tmp_path, script, *answers, tools=(), mode=Mode.NORMAL, cloud=False, lo
 
 @pytest.fixture
 def store(tmp_path):
-    return Store(tmp_path / "neurox.db")
+    return Store(tmp_path / "doti.db")
 
 
 def view():
@@ -231,12 +231,12 @@ async def test_private_content_does_not_become_a_note(tmp_path, store):
     assert result.is_error and "yalnızca yerel" in result.text
 
 
-# --- NEUROX.md
+# --- DOTI.md
 
 
 def test_instructions_file(tmp_path):
     assert read_instructions(tmp_path) is None
-    path = tmp_path / "NEUROX.md"
+    path = tmp_path / "DOTI.md"
     path.write_bytes("\ufeffTürkçe yaz.\r\nKısa yaz.\r\n".encode())
     found = read_instructions(tmp_path)
     assert (found.text, found.cut) == ("Türkçe yaz.\nKısa yaz.", False)

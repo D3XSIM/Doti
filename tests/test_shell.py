@@ -7,9 +7,9 @@ from pathlib import Path
 import psutil
 import pytest
 
-from neurox.core.undo import UndoStore
-from neurox.tools.base import ActionKind, ToolContext, ToolError, ToolResult
-from neurox.tools.shell import CommandArgs, CommandTool, child_environment
+from doti.core.undo import UndoStore
+from doti.tools.base import ActionKind, ToolContext, ToolError, ToolResult
+from doti.tools.shell import CommandArgs, CommandTool, child_environment
 
 TOOL = CommandTool()
 

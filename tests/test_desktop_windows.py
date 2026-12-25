@@ -9,14 +9,14 @@ import psutil
 import pytest
 from hidden_desktop import run_hidden
 
-from neurox.desktop import windows
-from neurox.desktop.types import Box, Window
+from doti.desktop import windows
+from doti.desktop.types import Box, Window
 
 # Gizli masaüstünde kendi pencerelerini açıp ne okunduğunu yazar.
 _HIDDEN = r"""
 import json
 from ctypes import wintypes
-from neurox.desktop import windows
+from doti.desktop import windows
 
 user32 = ctypes.WinDLL("user32")
 user32.CreateWindowExW.restype = wintypes.HWND
@@ -140,12 +140,12 @@ def seen() -> dict:
 
 
 def test_lists_only_what_the_user_sees(seen: dict) -> None:
-    assert set(seen["list"]) == {"ana", "konsol", "NeuroX form denemesi"}
+    assert set(seen["list"]) == {"ana", "konsol", "Doti form denemesi"}
 
 
 def test_reads_one_window(seen: dict) -> None:
     title, program, minimized = seen["form"]
-    assert (title, program, minimized) == ("NeuroX form denemesi", "powershell.exe", False)
+    assert (title, program, minimized) == ("Doti form denemesi", "powershell.exe", False)
     assert min(seen["box"]) >= 420
     assert seen["at"]
     assert seen["gone"] is None

@@ -6,13 +6,13 @@ from pathlib import Path
 import pytest
 from fake_desktop import window
 
-from neurox.core.config import PermissionRules
-from neurox.core.permissions import Mode, PermissionEngine, Verdict
-from neurox.core.undo import UndoStore
-from neurox.desktop import guard, windows
-from neurox.tools import apps
-from neurox.tools.apps import App, OpenArgs, OpenTool
-from neurox.tools.base import ActionKind, ToolContext, ToolError
+from doti.core.config import PermissionRules
+from doti.core.permissions import Mode, PermissionEngine, Verdict
+from doti.core.undo import UndoStore
+from doti.desktop import guard, windows
+from doti.tools import apps
+from doti.tools.apps import App, OpenArgs, OpenTool
+from doti.tools.base import ActionKind, ToolContext, ToolError
 
 TOOL = OpenTool()
 REAL_LAUNCH = apps.launch

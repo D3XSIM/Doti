@@ -13,13 +13,13 @@ import pytest
 from fakes import make_pdf
 from pydantic import BaseModel
 
-from neurox.core import undo
-from neurox.core.paths import existing_name, is_link
-from neurox.core.undo import UndoError, UndoStore
-from neurox.tools import _extract, files
-from neurox.tools._job import finish_in_thread
-from neurox.tools.base import ActionKind, Tool, ToolContext, ToolError
-from neurox.tools.core_set import core_tools
+from doti.core import undo
+from doti.core.paths import existing_name, is_link
+from doti.core.undo import UndoError, UndoStore
+from doti.tools import _extract, files
+from doti.tools._job import finish_in_thread
+from doti.tools.base import ActionKind, Tool, ToolContext, ToolError
+from doti.tools.core_set import core_tools
 
 TOOLS = {tool.name: tool for tool in core_tools()}
 
@@ -879,7 +879,7 @@ def forget_bin_entry(path: Path) -> None:
 
 async def test_real_recycle_bin(ctx: ToolContext) -> None:
     """Kutuya giden tek gerçek dosya: bir baytlık."""
-    path = ctx.cwd / "neurox-test-ğ.txt"
+    path = ctx.cwd / "doti-test-ğ.txt"
     path.write_text("x")
     if files.recycle_bin_problem(path, 1, 1):
         pytest.skip("bu makinede Geri Dönüşüm Kutusu yok")

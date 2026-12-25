@@ -16,8 +16,8 @@ import zlib
 
 from yerel_model import open_local_provider
 
-from neurox.core.messages import Image, Message, ToolCall
-from neurox.providers.base import Completed, GenOptions, TextDelta, ThinkingDelta, ToolSpec
+from doti.core.messages import Image, Message, ToolCall
+from doti.providers.base import Completed, GenOptions, TextDelta, ThinkingDelta, ToolSpec
 
 WRITE = ToolSpec(
     "dosya_yaz",

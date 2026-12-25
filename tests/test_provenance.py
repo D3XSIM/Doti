@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from neurox.core.paths import known_folder
-from neurox.core.provenance import Provenance
-from neurox.tools.base import Action, ActionKind
+from doti.core.paths import known_folder
+from doti.core.provenance import Provenance
+from doti.tools.base import Action, ActionKind
 
 ROOT = r"C:\Users\ali\Documents"
 

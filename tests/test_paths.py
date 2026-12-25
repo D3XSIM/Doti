@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from neurox.core import paths
-from neurox.core.paths import display_path, fold, is_protected, known_folder, resolve_entry, resolve_path
-from neurox.tools.base import ToolError
+from doti.core import paths
+from doti.core.paths import display_path, fold, is_protected, known_folder, resolve_entry, resolve_path
+from doti.tools.base import ToolError
 
 
 @pytest.fixture

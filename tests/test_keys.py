@@ -3,7 +3,7 @@ import pytest
 from keyring.backend import KeyringBackend
 from keyring.errors import PasswordDeleteError, PasswordSetError
 
-from neurox.providers import keys
+from doti.providers import keys
 
 SECRET = "sk-test-0123456789abcdef"
 
@@ -42,7 +42,7 @@ def store(monkeypatch):
 
 def test_save_read_delete(store):
     keys.set_key("claude", f"  {SECRET}\n")
-    assert store.saved == {("NeuroX", "claude"): SECRET}
+    assert store.saved == {("Doti", "claude"): SECRET}
     assert keys.get_key("claude") == SECRET
     assert keys.has_key("claude")
     assert keys.delete_key("claude") is True

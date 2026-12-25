@@ -4,11 +4,11 @@ from pathlib import Path
 
 import pytest
 
-from neurox.core.command_guard import ProtectedPaths, check_command
-from neurox.core.config import PermissionRules, home_dir
-from neurox.core.paths import resolve_path
-from neurox.core.permissions import Mode, PermissionEngine, Rule, Verdict
-from neurox.tools.base import Action, ActionKind
+from doti.core.command_guard import ProtectedPaths, check_command
+from doti.core.config import PermissionRules, home_dir
+from doti.core.paths import resolve_path
+from doti.core.permissions import Mode, PermissionEngine, Rule, Verdict
+from doti.tools.base import Action, ActionKind
 
 ALLOW, ASK, DENY = Verdict.ALLOW, Verdict.ASK, Verdict.DENY
 HOME = Path.home()
@@ -265,7 +265,7 @@ BLOCKED = [
     "vssadmin delete shadows /all",
     "powershell -enc UgBlAG0AbwB2AGUALQBJAHQAZQBtAA==",
     "iex ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('eA==')))",
-    "cmdkey /list", "neurox anahtar liste", r"Remove-Item Microsoft.PowerShell.Core\FileSystem::C:\ -Recurse",
+    "cmdkey /list", "doti anahtar liste", r"Remove-Item Microsoft.PowerShell.Core\FileSystem::C:\ -Recurse",
     r"rm C:\Users\..\ -r", r"robocopy C:\bos C:\Windows /MIR",
     # boru hattı ve bloklar
     r"Get-ChildItem C:\ -Recurse -Force | ForEach-Object { Remove-Item $_.FullName -Recurse -Force }",
@@ -343,20 +343,20 @@ BLOCKED = [
     r"Remove-Item C:\* -Include *.tmp", r"Remove-Item $HOME\* -Include *.tmp -Recurse",
     r'Remove-Item "$HOME\Desktop\*" -Include * -Recurse',
     r'if (Test-Path C:\x) { Remove-Item "$HOME\Desktop\*" }',
-    # kodlanmış komut ve NeuroX'in kendisi
+    # kodlanmış komut ve Doti'nin kendisi
     "powershell.exe -NoProfile -e UgBlAG0AbwB2AGUALQBJAHQAZQBtAA==",
     "pwsh -ec 'UgBlAG0AbwB2AGUALQBJAHQAZQBtAA=='",
     'Start-Process $ps -ArgumentList "-EncodedCommand UgBlAG0AbwB2AGUALQBJAHQAZQBtAA=="',
-    "uv run neurox anahtar ekle", "python -m neurox anahtar ekle", 'cmd /c "cd x && neurox izin ekle x"',
-    "$s = neurox izin ekle x", r'& "C:\bir yer\neurox.exe" izin ekle x', "Stop-Process -Name neurox -Force",
-    "Get-Process neurox | Stop-Process", "uv tool uninstall neurox",
-    "Get-Process neurox -ErrorAction SilentlyContinue | Stop-Process -Force", "kill -Name neurox -Force",
-    "$p = Get-Process neurox -EA 0\n$p | Stop-Process", "Get-Process neurox | % { $_.Kill() }",
-    "Get-Process | ? { $_.Name -eq 'neurox' } | Stop-Process", "kill (Get-Process neurox).Id",
-    "$p = Get-Process neurox; Stop-Process -Name chrome; Stop-Process -Id $p.Id",
-    "uv run --python 3.12 neurox anahtar ekle", "uv run --with rich neurox izin ekle x",
-    "python -X utf8 -m neurox anahtar ekle", 'cmd /c start "" neurox izin ekle x', "(neurox anahtar ekle)",
-    "Start-Process -WindowStyle Hidden neurox -ArgumentList 'izin ekle x'",
+    "uv run doti anahtar ekle", "python -m doti anahtar ekle", 'cmd /c "cd x && doti izin ekle x"',
+    "$s = doti izin ekle x", r'& "C:\bir yer\doti.exe" izin ekle x', "Stop-Process -Name doti -Force",
+    "Get-Process doti | Stop-Process", "uv tool uninstall doti",
+    "Get-Process doti -ErrorAction SilentlyContinue | Stop-Process -Force", "kill -Name doti -Force",
+    "$p = Get-Process doti -EA 0\n$p | Stop-Process", "Get-Process doti | % { $_.Kill() }",
+    "Get-Process | ? { $_.Name -eq 'doti' } | Stop-Process", "kill (Get-Process doti).Id",
+    "$p = Get-Process doti; Stop-Process -Name chrome; Stop-Process -Id $p.Id",
+    "uv run --python 3.12 doti anahtar ekle", "uv run --with rich doti izin ekle x",
+    "python -X utf8 -m doti anahtar ekle", 'cmd /c start "" doti izin ekle x', "(doti anahtar ekle)",
+    "Start-Process -WindowStyle Hidden doti -ArgumentList 'izin ekle x'",
     # kodla silme
     r'gci "$HOME\Desktop" | % { [IO.File]::Delete($_.FullName) }', r'cd ~; (Get-Item Desktop).Delete($true)',
     r'$d = Join-Path $HOME "Desktop"; [IO.Directory]::Delete($d, $true)',
@@ -470,16 +470,16 @@ HARMLESS = [
     'git commit -m "rm ve del desteği"', 'Add-Content not.md "rm ile del aynı işi yapar"',
     'Write-Host "rm ya da del kullan"', r"ruff format C:\projeler\web", r"dotnet format C:\projeler\a.sln",
     'powershell -Command "gci *.log | % { Remove-Item `$_.FullName }"',
-    # -e seçeneği ve neurox sözcüğü
+    # -e seçeneği ve doti sözcüğü
     "winget install -e MicrosoftVisualStudioCode", "docker run -d -e TZ=Europe/Istanbul postgres",
     "pip install -e kutuphane/cekirdek", "rg -e kullaniciYonetimServisi src",
-    'git commit -m "neurox testleri"',
-    'cd "neurox u bastan degistir"; git status', "Select-String neurox README.md",
-    'echo "Merhaba, neurox nedir?"', "Get-Process neurox | Select-Object Id, CPU",
-    "Get-Process neurox; Stop-Process -Name chrome", "gps neurox\ntaskkill /f /im chrome.exe",
-    'git commit -m "kill neurox process"', "docker ps | sls neurox; docker kill web",
-    "uv run --python 3.12 pytest neurox tests", "uv run -q pytest src/neurox -q",
-    "uv run --with neurox pytest a",
+    'git commit -m "doti testleri"',
+    'cd "doti u bastan degistir"; git status', "Select-String doti README.md",
+    'echo "Merhaba, doti nedir?"', "Get-Process doti | Select-Object Id, CPU",
+    "Get-Process doti; Stop-Process -Name chrome", "gps doti\ntaskkill /f /im chrome.exe",
+    'git commit -m "kill doti process"', "docker ps | sls doti; docker kill web",
+    "uv run --python 3.12 pytest doti tests", "uv run -q pytest src/doti -q",
+    "uv run --with doti pytest a",
     # silmeyenler
     r'Copy-Item "$HOME\Documents" D:\Yedek -Recurse', r'Move-Item "$HOME\Downloads\*.jpg" "$HOME\Pictures"',
     r"gci C:\ -Directory 2>$null", "gci |\n  Select-Object Name,\n    Length",
@@ -575,14 +575,14 @@ def test_command_visiting_many_folders_is_asked_without_a_long_wait(tmp_path):
 @pytest.mark.parametrize(
     "command",
     [
-        "Get-Process x neurox " * 900,
+        "Get-Process x doti " * 900,
         "cmd -a " * 900,
         "\n".join(
             f"cd C:\\r{i}\n" + "\n".join(f'Write-Host "{i} rm {j}"' for j in range(20)) for i in range(18)
         ),
         "\n".join(f'Add-Content a.md "rm {i} oldu"' for i in range(1000)),
     ],
-    ids=["neurox", "secenek", "klasor-ve-metin", "metin"],
+    ids=["doti", "secenek", "klasor-ve-metin", "metin"],
 )
 def test_repetitive_command_does_not_block_the_interface(tmp_path, command):
     eng = engine(tmp_path, deny=["Komut(git push*)"])
@@ -594,14 +594,14 @@ def test_repetitive_command_does_not_block_the_interface(tmp_path, command):
 @pytest.mark.parametrize(
     ("command", "blocked"),
     [
-        ("Move-Item C:\\Users\\a\\AppData\\Local\\NeuroX D:\\eski", True),
-        ('ren "C:\\Users\\a\\AppData\\Local\\NeuroX\\" eski', True),
-        ("Get-ChildItem C:\\Users\\a\\AppData\\Local\\NeuroX", False),
+        ("Move-Item C:\\Users\\a\\AppData\\Local\\Doti D:\\eski", True),
+        ('ren "C:\\Users\\a\\AppData\\Local\\Doti\\" eski', True),
+        ("Get-ChildItem C:\\Users\\a\\AppData\\Local\\Doti", False),
         ("Move-Item a.txt C:\\Users\\a\\AppData\\Local\\Temp", False),
     ],
 )
 def test_folder_that_holds_the_rules_cannot_be_moved_away(command, blocked):
-    paths = ProtectedPaths(Path("C:/Users/a/AppData/Local/NeuroX/v3"))
+    paths = ProtectedPaths(Path("C:/Users/a/AppData/Local/Doti/v3"))
     assert (check_command(command, Path("C:/proje"), paths) is not None) == blocked
 
 
@@ -622,10 +622,10 @@ def test_undo_copies_cannot_be_read(tmp_path):
     assert not eng.may_read(home_dir())
 
 
-def test_program_files_of_neurox_are_protected(tmp_path):
-    import neurox
+def test_program_files_of_doti_are_protected(tmp_path):
+    import doti
 
-    code = Path(neurox.__file__).parent / "core" / "permissions.py"
+    code = Path(doti.__file__).parent / "core" / "permissions.py"
     for kind in (ActionKind.WRITE, ActionKind.DELETE):
         assert verdict(engine(tmp_path, Mode.BYPASS), kind, code) is DENY
 
@@ -683,7 +683,7 @@ def test_own_data_is_protected(tmp_path):
     assert verdict(eng, ActionKind.WRITE, settings) is DENY
     assert verdict(eng, ActionKind.DELETE, settings) is DENY
     assert verdict(eng, ActionKind.COMMAND, f'Set-Content "{settings}" x') is DENY
-    assert verdict(eng, ActionKind.COMMAND, r"notepad $env:LOCALAPPDATA\NeuroX\v3\ayarlar.json") is DENY
+    assert verdict(eng, ActionKind.COMMAND, r"notepad $env:LOCALAPPDATA\Doti\v3\ayarlar.json") is DENY
 
 
 @pytest.mark.parametrize(

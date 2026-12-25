@@ -5,19 +5,19 @@ from dataclasses import asdict
 import pytest
 from fakes import FakeApprover, FakeProvider, FakeTool, calls, says
 
-from neurox.core.agent import Agent, AgentConfig, LocalOnlyError
-from neurox.core.config import PermissionRules, SettingsError, logs_dir
-from neurox.core.context import compacted, shorten
-from neurox.core.events import Answer, Notice, ToolFinished, ToolStarted, TurnFinished
-from neurox.core.messages import Image, Message, ProviderState, ToolCall, Usage
-from neurox.core.permissions import Mode, PermissionEngine, Rule
-from neurox.core.undo import UndoStore
-from neurox.providers.base import Completed, ErrorKind, ProviderError, TextDelta
-from neurox.tools._download import Download
-from neurox.tools._search import Hit
-from neurox.tools.base import Action, ActionKind, ToolContext, ToolError, ToolRegistry, ToolResult
-from neurox.tools.core_set import core_tools
-from neurox.tools.web import ReadPageTool, WebSearchTool
+from doti.core.agent import Agent, AgentConfig, LocalOnlyError
+from doti.core.config import PermissionRules, SettingsError, logs_dir
+from doti.core.context import compacted, shorten
+from doti.core.events import Answer, Notice, ToolFinished, ToolStarted, TurnFinished
+from doti.core.messages import Image, Message, ProviderState, ToolCall, Usage
+from doti.core.permissions import Mode, PermissionEngine, Rule
+from doti.core.undo import UndoStore
+from doti.providers.base import Completed, ErrorKind, ProviderError, TextDelta
+from doti.tools._download import Download
+from doti.tools._search import Hit
+from doti.tools.base import Action, ActionKind, ToolContext, ToolError, ToolRegistry, ToolResult
+from doti.tools.core_set import core_tools
+from doti.tools.web import ReadPageTool, WebSearchTool
 
 
 def make(

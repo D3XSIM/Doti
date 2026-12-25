@@ -8,10 +8,10 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from neurox.core.events import Answer, ApprovalAnswer, ApprovalRequest
-from neurox.core.messages import Message, ToolCall, Usage
-from neurox.providers.base import Completed, GenOptions, ModelInfo, Provider, TextDelta, ToolSpec
-from neurox.tools.base import Action, ActionKind, Tool, ToolContext, ToolError, ToolResult
+from doti.core.events import Answer, ApprovalAnswer, ApprovalRequest
+from doti.core.messages import Message, ToolCall, Usage
+from doti.providers.base import Completed, GenOptions, ModelInfo, Provider, TextDelta, ToolSpec
+from doti.tools.base import Action, ActionKind, Tool, ToolContext, ToolError, ToolResult
 
 
 def make_pdf(*pages: str) -> bytes:

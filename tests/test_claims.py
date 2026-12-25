@@ -1,6 +1,6 @@
 import pytest
 
-from neurox.core.claims import claim_questions, claims_work
+from doti.core.claims import claim_questions, claims_work
 
 
 @pytest.mark.parametrize(

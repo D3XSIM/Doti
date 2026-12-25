@@ -10,19 +10,19 @@ from fakes import FakeApprover, FakeProvider, calls, says
 from mcp import Tool as RemoteTool
 from pydantic import ValidationError
 
-from neurox.core.agent import Agent
-from neurox.core.config import McpServer, PermissionRules, Settings
-from neurox.core.events import Answer, ToolFinished
-from neurox.core.messages import ToolCall
-from neurox.core.permissions import Mode, PermissionEngine, Rule, Verdict, server_source
-from neurox.core.store import Store
-from neurox.core.undo import UndoStore
-from neurox.providers import keys
-from neurox.tools import mcp
-from neurox.tools.base import Action, ActionKind, ToolContext, ToolError, ToolRegistry
-from neurox.tools.desktop import OpenSetTool
-from neurox.tools.mcp import McpServers, simple_schema
-from neurox.tools.memory import MemoryTool
+from doti.core.agent import Agent
+from doti.core.config import McpServer, PermissionRules, Settings
+from doti.core.events import Answer, ToolFinished
+from doti.core.messages import ToolCall
+from doti.core.permissions import Mode, PermissionEngine, Rule, Verdict, server_source
+from doti.core.store import Store
+from doti.core.undo import UndoStore
+from doti.providers import keys
+from doti.tools import mcp
+from doti.tools.base import Action, ActionKind, ToolContext, ToolError, ToolRegistry
+from doti.tools.desktop import OpenSetTool
+from doti.tools.mcp import McpServers, simple_schema
+from doti.tools.memory import MemoryTool
 
 SERVER = str(Path(__file__).with_name("mcp_sunucu.py"))
 
@@ -79,7 +79,7 @@ async def test_server_sees_only_the_configured_environment(servers, monkeypatch)
 
 async def test_missing_key_is_explained(servers, monkeypatch):
     monkeypatch.setattr(keys, "get_key", lambda _name: None)
-    with pytest.raises(ToolError, match="neurox anahtar ekle mcp:github"):
+    with pytest.raises(ToolError, match="doti anahtar ekle mcp:github"):
         await opened(servers, env={"TOKEN": "anahtar:github"})
 
 
@@ -391,7 +391,7 @@ def test_path_relative_to_the_home_folder(tmp_path, monkeypatch):
 
 async def test_memory_is_not_mistaken_for_the_server(tmp_path, servers):
     save = calls(ToolCall("hafiza", {"eylem": "kaydet", "metin": "Süt alınacak."}))
-    store = Store(tmp_path / "neurox.db")
+    store = Store(tmp_path / "doti.db")
     script = [save, OPEN, says("tamam"), save, save, says("tamam")]
     agent, _ = agent_with(tmp_path, servers, script, Answer.ONCE, Answer.ONCE)
     agent.tools.add(MemoryTool(store))

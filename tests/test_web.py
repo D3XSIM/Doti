@@ -18,12 +18,12 @@ import pytest
 from fakes import make_pdf
 from lxml import html as lxml_html
 
-from neurox.core.links import SeenLinks, addresses_in, is_plain, urls_in
-from neurox.tools import _download, _extract, web
-from neurox.tools._download import PrivateAddressError, download, is_public
-from neurox.tools._search import Hit, Searcher, ServiceError, is_turkish, parse_bing
-from neurox.tools.base import ActionKind, ToolContext, ToolError
-from neurox.tools.web import PageArgs, ReadPageTool, SearchArgs, WebSearchTool
+from doti.core.links import SeenLinks, addresses_in, is_plain, urls_in
+from doti.tools import _download, _extract, web
+from doti.tools._download import PrivateAddressError, download, is_public
+from doti.tools._search import Hit, Searcher, ServiceError, is_turkish, parse_bing
+from doti.tools.base import ActionKind, ToolContext, ToolError
+from doti.tools.web import PageArgs, ReadPageTool, SearchArgs, WebSearchTool
 
 Handler = Callable[[httpx.Request], httpx.Response]
 
@@ -368,7 +368,7 @@ async def test_request_carries_nothing_personal(serve) -> None:
     assert {k.lower() for k in seen[1].headers} == {
         "host", "accept", "accept-encoding", "accept-language", "connection", "user-agent"
     }  # fmt: skip
-    assert "neurox" not in str(seen[1].headers).lower()
+    assert "doti" not in str(seen[1].headers).lower()
 
 
 # --- metin çıkarma ---

@@ -6,9 +6,9 @@ import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from neurox.core.config import Settings
-from neurox.engine import setup
-from neurox.providers.local import ChatCompletionsProvider
+from doti.core.config import Settings
+from doti.engine import setup
+from doti.providers.local import ChatCompletionsProvider
 
 
 @asynccontextmanager
@@ -16,7 +16,7 @@ async def open_local_provider(vision: bool = False) -> AsyncIterator[ChatComplet
     settings = Settings.load()
     plan = await setup.prepare(settings)
     if plan.downloads:
-        sys.exit("Yerel model kurulu değil. Önce: uv run neurox kur")
+        sys.exit("Yerel model kurulu değil. Önce: uv run doti kur")
     installation = await setup.install(plan)
     server = setup.create_server(installation, settings, vision=vision, on_notice=print)
     try:

@@ -16,19 +16,19 @@ import psutil
 import pytest
 from fakes import FakeApprover, FakeProvider, calls, says
 
-from neurox.browser import session
-from neurox.browser.rules import Details, file_name, is_secret, refuse_value, shown_address
-from neurox.browser.session import Browser
-from neurox.core.agent import Agent, AgentConfig
-from neurox.core.config import PermissionRules
-from neurox.core.events import Answer, ToolFinished
-from neurox.core.messages import ToolCall
-from neurox.core.permissions import Mode, PermissionEngine
-from neurox.core.undo import UndoStore
-from neurox.tools._download import PrivateAddressError
-from neurox.tools.base import Action, ActionKind, AskAgain, ToolContext, ToolError, ToolRegistry
-from neurox.tools.browser import browser_set
-from neurox.tools.desktop import OpenSetTool
+from doti.browser import session
+from doti.browser.rules import Details, file_name, is_secret, refuse_value, shown_address
+from doti.browser.session import Browser
+from doti.core.agent import Agent, AgentConfig
+from doti.core.config import PermissionRules
+from doti.core.events import Answer, ToolFinished
+from doti.core.messages import ToolCall
+from doti.core.permissions import Mode, PermissionEngine
+from doti.core.undo import UndoStore
+from doti.tools._download import PrivateAddressError
+from doti.tools.base import Action, ActionKind, AskAgain, ToolContext, ToolError, ToolRegistry
+from doti.tools.browser import browser_set
+from doti.tools.desktop import OpenSetTool
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "evals"))
 from sahte_site import FakeSites, Response, attachment, redirect
@@ -543,16 +543,16 @@ def test_new_rows_of_a_long_page_are_shown(web):
 
 def test_slow_answer_does_not_look_like_nothing_happened(web, monkeypatch):
     """Sonuç görünmeyince model yeniden basıyor, iki sipariş oluşuyordu."""
-    monkeypatch.setattr("neurox.browser.session._SETTLE_SECONDS", 1)
+    monkeypatch.setattr("doti.browser.session._SETTLE_SECONDS", 1)
     text = web.open("yavas-siparis")
     assert "Sipariş alındı" in web("tikla", no=number(text, "Sipariş ver"))
-    monkeypatch.setattr("neurox.browser.session._SEND_SECONDS", 1)
+    monkeypatch.setattr("doti.browser.session._SEND_SECONDS", 1)
     text = web.open("yavas-siparis")
     assert "yineleme" in web("tikla", no=number(text, "Sipariş ver"))
 
 
 def test_press_that_waits_for_a_slow_site_is_not_a_failure(web, sites, monkeypatch):
-    monkeypatch.setattr("neurox.browser.session._TOUCH_SECONDS", 1)
+    monkeypatch.setattr("doti.browser.session._TOUCH_SECONDS", 1)
     text = web.open("bekleten")
     no = number(text, "Yavaş sayfa")
     assert "sonunda geldi" in web("tikla", no=no)
@@ -630,7 +630,7 @@ def test_new_tab_of_a_slow_site_is_awaited(web, monkeypatch):
         assert "Yeni sekme açıldı" in opened
         assert "Detay sayfası" in opened
         web("sekme", no=1)
-    monkeypatch.setattr("neurox.browser.session._SEND_SECONDS", 0.5)
+    monkeypatch.setattr("doti.browser.session._SEND_SECONDS", 0.5)
     assert "Yeniden basma" in web("tikla", no=number(text, "Öde"))
 
 
@@ -1123,7 +1123,7 @@ def test_other_ways_to_get_a_file(web, name, file):
 def test_working_folder_is_used_only_if_the_user_meant_it(web, monkeypatch):
     """Model, yer söylenmediğinde de sistem mesajında gördüğü çalışma klasörünü yazıyor."""
     downloads = web.folder / "İndirilenler"
-    monkeypatch.setattr("neurox.core.paths.known_folder", lambda _name: downloads)
+    monkeypatch.setattr("doti.core.paths.known_folder", lambda _name: downloads)
     web.ctx.meant_here = lambda _cwd: False
     no = number(web.open("dosyalar"), "Rapor")
     assert "İndirildi" in web("indir", no=no, klasor=str(web.folder))
@@ -1196,7 +1196,7 @@ def test_paid_download_button_is_grave(web):
 
 
 def test_too_big_file_is_not_kept(web, monkeypatch):
-    monkeypatch.setattr("neurox.browser.session.MAX_FILE_BYTES", 1_000_000)
+    monkeypatch.setattr("doti.browser.session.MAX_FILE_BYTES", 1_000_000)
     assert "durduruldu" in web.fails("indir", adres="http://kitapci.test/kayit.txt")
     assert not list(web.browser._inbox.iterdir())
 
@@ -1317,13 +1317,11 @@ def test_cancelled_work_leaves_the_browser_usable(web):
     assert "Hoş geldiniz" in web.open()
 
 
-def test_two_neurox_windows_do_not_share_the_browser(web, shared, sites, tmp_path):
+def test_two_doti_windows_do_not_share_the_browser(web, shared, sites, tmp_path):
     web.open()
     second = Browser(sites.connect, headless=True, profile=shared._profile)
     try:
-        assert "Başka bir NeuroX penceresi" in Tools(second, tmp_path / "2").fails(
-            "git", adres="kitapci.test"
-        )
+        assert "Başka bir Doti penceresi" in Tools(second, tmp_path / "2").fails("git", adres="kitapci.test")
     finally:
         second.close()
     assert "Hoş geldiniz" in web("oku")
@@ -1362,9 +1360,9 @@ def test_browser_that_dies_or_stalls(sites, tmp_path, monkeypatch):
         assert time.monotonic() - started < 5
         assert "1990'da kuruldu" in web.open("hakkimizda")
 
-        monkeypatch.setattr("neurox.browser.session._STALL_SECONDS", 1)
+        monkeypatch.setattr("doti.browser.session._STALL_SECONDS", 1)
         assert "site veri göndermiyor" in web.fails("indir", adres="http://susan.test/a.zip")
-        monkeypatch.setattr("neurox.browser.session._STALL_SECONDS", 20)
+        monkeypatch.setattr("doti.browser.session._STALL_SECONDS", 20)
         driver = psutil.Process(browser._loop._drivers[-1].get_pid())
         edge = next(child for child in driver.children() if child.name() == "msedge.exe")
         threading.Timer(3, edge.kill).start()

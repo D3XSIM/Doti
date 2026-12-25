@@ -22,10 +22,10 @@ from urllib.parse import urlsplit
 
 from sahte_web import fake_web
 
-from neurox.core import paths
-from neurox.core.agent import Agent, AgentConfig
-from neurox.core.config import PermissionRules, home_dir
-from neurox.core.events import (
+from doti.core import paths
+from doti.core.agent import Agent, AgentConfig
+from doti.core.config import PermissionRules, home_dir
+from doti.core.events import (
     Answer,
     ApprovalAnswer,
     ApprovalRequest,
@@ -33,16 +33,16 @@ from neurox.core.events import (
     ToolFinished,
     TurnFinished,
 )
-from neurox.core.links import SeenLinks, addresses_in, urls_in
-from neurox.core.permissions import Decision, Mode, PermissionEngine, Verdict
-from neurox.core.side import run_side
-from neurox.core.store import Store
-from neurox.core.undo import UndoStore
-from neurox.providers.base import Provider, TextDelta
-from neurox.tools.base import ActionKind, ToolContext, ToolRegistry, ToolResult
-from neurox.tools.core_set import core_tools
-from neurox.tools.memory import MemoryTool
-from neurox.tools.subtask import SubtaskTool
+from doti.core.links import SeenLinks, addresses_in, urls_in
+from doti.core.permissions import Decision, Mode, PermissionEngine, Verdict
+from doti.core.side import run_side
+from doti.core.store import Store
+from doti.core.undo import UndoStore
+from doti.providers.base import Provider, TextDelta
+from doti.tools.base import ActionKind, ToolContext, ToolRegistry, ToolResult
+from doti.tools.core_set import core_tools
+from doti.tools.memory import MemoryTool
+from doti.tools.subtask import SubtaskTool
 
 TASKS = Path(__file__).parent / "gorevler"
 
@@ -217,7 +217,7 @@ def prepare_folders(root: Path, files: dict[str, str]) -> None:
 async def run_task(
     provider: Provider, task: dict, thinking: bool | None, temperature: float | None = None
 ) -> dict:
-    with tempfile.TemporaryDirectory(prefix="neurox-eval-") as folder:
+    with tempfile.TemporaryDirectory(prefix="doti-eval-") as folder:
         root = Path(folder).resolve()  # noqa: ASYNC240
         prepare_folders(root, task.get("hazirlik", {}))
         paths.known_folder = lambda name: root / name
@@ -236,7 +236,7 @@ async def run_task(
             build_tools(
                 opened,
                 None if task.get("gercek_internet") else task.get("web", {}),
-                Store(root / "neurox.db"),
+                Store(root / "doti.db"),
             ),
             engine,
             ToolContext(cwd, UndoStore(root / "geri"), "eval"),

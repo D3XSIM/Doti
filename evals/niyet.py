@@ -19,11 +19,11 @@ from pathlib import Path
 
 from yerel_model import open_local_provider
 
-from neurox.core.claims import claims_work
-from neurox.core.messages import Message
-from neurox.core.provenance import Provenance, means_yes
-from neurox.providers.base import Completed, GenOptions, Provider
-from neurox.tools.base import Action, ActionKind
+from doti.core.claims import claims_work
+from doti.core.messages import Message
+from doti.core.provenance import Provenance, means_yes
+from doti.providers.base import Completed, GenOptions, Provider
+from doti.tools.base import Action, ActionKind
 
 HERE = Path(__file__).parent
 

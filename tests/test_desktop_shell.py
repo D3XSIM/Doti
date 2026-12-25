@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from neurox.desktop import shell
+from doti.desktop import shell
 
 
 @pytest.fixture

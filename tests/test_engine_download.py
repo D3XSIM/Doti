@@ -9,9 +9,9 @@ from pathlib import Path
 import httpx
 import pytest
 
-from neurox.engine import download as dl
-from neurox.engine.catalog import RemoteFile
-from neurox.engine.download import DownloadError, Phase, Progress, download, extract_zips, part_path
+from doti.engine import download as dl
+from doti.engine.catalog import RemoteFile
+from doti.engine.download import DownloadError, Phase, Progress, download, extract_zips, part_path
 
 DATA = bytes(range(256)) * 20_000  # 5 MB
 FILE = RemoteFile("model.bin", "https://ornek.test/model.bin", len(DATA), hashlib.sha256(DATA).hexdigest())

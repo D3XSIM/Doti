@@ -8,8 +8,8 @@ from hidden_desktop import run_hidden
 _CODE = """
 import json, threading
 from types import SimpleNamespace
-from neurox.desktop import windows
-from neurox.desktop.session import Desktop
+from doti.desktop import windows
+from doti.desktop.session import Desktop
 
 class Hands:
     def __init__(self, check, moved): ...
@@ -23,7 +23,7 @@ class Watch:
 windows.TERMINALS = frozenset()  # deneme penceresini powershell.exe açıyor
 desktop = Desktop(guard=SimpleNamespace(game_running=lambda: "", UserWatch=Watch), hands=Hands)
 stop = threading.Event()
-form_window = desktop.pick("NeuroX form")
+form_window = desktop.pick("Doti form")
 results = {}
 
 def step(name, work):

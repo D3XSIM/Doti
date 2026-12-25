@@ -10,11 +10,11 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from neurox.core.config import Settings, downloads_dir
-from neurox.engine import catalog, hardware, setup
-from neurox.engine.catalog import Backend, EngineBuild, EngineError, LocalModel, RemoteFile
-from neurox.engine.download import part_path
-from neurox.engine.hardware import GIB, Gpu, Hardware, recommend
+from doti.core.config import Settings, downloads_dir
+from doti.engine import catalog, hardware, setup
+from doti.engine.catalog import Backend, EngineBuild, EngineError, LocalModel, RemoteFile
+from doti.engine.download import part_path
+from doti.engine.hardware import GIB, Gpu, Hardware, recommend
 
 
 def _hardware(*gpus: Gpu, ram: int = 16, vulkan: bool = True) -> Hardware:
@@ -91,7 +91,7 @@ def _file(name: str) -> RemoteFile:
 
 @pytest.fixture
 def requests(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    monkeypatch.setenv("NEUROX_HOME", str(tmp_path))
+    monkeypatch.setenv("DOTI_HOME", str(tmp_path))
     build = EngineBuild(Backend.CPU, (_file("motor.zip"),), 5)
     model = LocalModel("kucuk", "Küçük", _file("model.gguf"), _file("mmproj.gguf"))
     monkeypatch.setitem(setup.ENGINE_BUILDS, Backend.CPU, build)

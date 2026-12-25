@@ -12,11 +12,11 @@ from fakes import FakeProvider, calls, says
 from playwright.async_api import TimeoutError as TooSlow
 from playwright.async_api import async_playwright
 
-from neurox.core import paths
-from neurox.core.events import Answer, ApprovalRequest
-from neurox.core.messages import ToolCall
-from neurox.tools import _download
-from neurox.tools.base import Action, ActionKind
+from doti.core import paths
+from doti.core.events import Answer, ApprovalRequest
+from doti.core.messages import ToolCall
+from doti.tools import _download
+from doti.tools.base import Action, ActionKind
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "evals"))
 

@@ -4,9 +4,9 @@ import json
 import httpx2
 import pytest
 
-from neurox.core.messages import Image, Message, ProviderState, ToolCall, Usage
-from neurox.providers import cloud
-from neurox.providers.base import (
+from doti.core.messages import Image, Message, ProviderState, ToolCall, Usage
+from doti.providers import cloud
+from doti.providers.base import (
     Completed,
     ErrorKind,
     GenOptions,
@@ -17,8 +17,8 @@ from neurox.providers.base import (
     ToolCallStarted,
     ToolSpec,
 )
-from neurox.providers.cloud import CLOUD_SERVICES, create_cloud_provider, default_model
-from neurox.providers.openai import ResponsesProvider
+from doti.providers.cloud import CLOUD_SERVICES, create_cloud_provider, default_model
+from doti.providers.openai import ResponsesProvider
 
 KEY = "sk-gizli-0123456789abcdef"
 TOOL = ToolSpec("dosya_oku", "Dosya okur", {"type": "object", "properties": {"yol": {"type": "string"}}})

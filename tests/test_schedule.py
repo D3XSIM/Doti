@@ -4,17 +4,17 @@ from datetime import datetime
 import pytest
 from fakes import FakeApprover, FakeProvider, calls, says
 
-from neurox.core import schedule
-from neurox.core.agent import Agent
-from neurox.core.config import PermissionRules
-from neurox.core.events import Answer, ToolFinished
-from neurox.core.messages import ToolCall
-from neurox.core.permissions import Mode, PermissionEngine
-from neurox.core.schedule import REPEATS, ScheduleError, describe_job, first_run, task_xml
-from neurox.core.store import Job, Store, StoreError
-from neurox.core.undo import UndoStore
-from neurox.tools.base import ToolContext, ToolRegistry
-from neurox.tools.schedule import create_job, delete_job, schedule_set
+from doti.core import schedule
+from doti.core.agent import Agent
+from doti.core.config import PermissionRules
+from doti.core.events import Answer, ToolFinished
+from doti.core.messages import ToolCall
+from doti.core.permissions import Mode, PermissionEngine
+from doti.core.schedule import REPEATS, ScheduleError, describe_job, first_run, task_xml
+from doti.core.store import Job, Store, StoreError
+from doti.core.undo import UndoStore
+from doti.tools.base import ToolContext, ToolRegistry
+from doti.tools.schedule import create_job, delete_job, schedule_set
 
 NOW = datetime(2027, 1, 6, 12, 0)  # çarşamba
 NS = "{http://schemas.microsoft.com/windows/2004/02/mit/task}"
@@ -22,7 +22,7 @@ NS = "{http://schemas.microsoft.com/windows/2004/02/mit/task}"
 
 @pytest.fixture
 def store(tmp_path):
-    return Store(tmp_path / "neurox.db")
+    return Store(tmp_path / "doti.db")
 
 
 @pytest.fixture
@@ -78,12 +78,12 @@ def test_windows_accepts_the_task(tmp_path, repeat):
     schedule.register(job(tmp_path, repeat, number=7), only_validate=True)
 
 
-def test_task_runs_neurox_with_the_users_own_rights(tmp_path):
+def test_task_runs_doti_with_the_users_own_rights(tmp_path):
     root = ElementTree.fromstring(task_xml(job(tmp_path, number=7)))
     text = {element.tag.removeprefix(NS): element.text for element in root.iter()}
     assert text["RunLevel"] == "LeastPrivilege" and text["LogonType"] == "InteractiveToken"
     assert text["Command"].endswith("pythonw.exe")
-    assert text["Arguments"].startswith("-I -m neurox.cli.main gorev calistir 7 --veri ")
+    assert text["Arguments"].startswith("-I -m doti.cli.main gorev calistir 7 --veri ")
     assert "çay" not in "".join(filter(None, text.values()))  # istek yalnızca kayıt dosyasında
 
 

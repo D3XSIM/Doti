@@ -8,17 +8,17 @@ import pytest
 from fake_desktop import World, element, window
 from fakes import FakeApprover, FakeProvider, calls, says
 
-from neurox.core.agent import Agent
-from neurox.core.config import PermissionRules
-from neurox.core.events import Answer, ToolFinished
-from neurox.core.messages import ToolCall
-from neurox.core.permissions import Mode, PermissionEngine
-from neurox.core.undo import UndoStore
-from neurox.desktop import session
-from neurox.desktop.types import Role
-from neurox.tools.base import ActionKind, AskAgain, ToolContext, ToolError, ToolRegistry
-from neurox.tools.core_set import core_tools
-from neurox.tools.desktop import OpenSetTool, desktop_set
+from doti.core.agent import Agent
+from doti.core.config import PermissionRules
+from doti.core.events import Answer, ToolFinished
+from doti.core.messages import ToolCall
+from doti.core.permissions import Mode, PermissionEngine
+from doti.core.undo import UndoStore
+from doti.desktop import session
+from doti.desktop.types import Role
+from doti.tools.base import ActionKind, AskAgain, ToolContext, ToolError, ToolRegistry
+from doti.tools.core_set import core_tools
+from doti.tools.desktop import OpenSetTool, desktop_set
 
 
 @pytest.fixture(autouse=True)

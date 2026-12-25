@@ -11,9 +11,9 @@ import httpx
 import psutil
 import pytest
 
-import neurox
-from neurox.engine.catalog import EngineError
-from neurox.engine.server import LlamaServer, SupervisedProcess
+import doti
+from doti.engine.catalog import EngineError
+from doti.engine.server import LlamaServer, SupervisedProcess
 
 FAKE_SERVER = """
 import os, sys, time
@@ -58,7 +58,7 @@ class FakeLlamaServer(LlamaServer):
 
 @pytest.fixture
 def make_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("NEUROX_HOME", str(tmp_path / "ev"))
+    monkeypatch.setenv("DOTI_HOME", str(tmp_path / "ev"))
     monkeypatch.setenv("LLAMA_ARG_CTX_SIZE", "64")
     script = tmp_path / "fake.py"
     script.write_text(FAKE_SERVER, encoding="utf-8")
@@ -325,7 +325,7 @@ def test_real_command_has_expected_flags(tmp_path: Path) -> None:
 
 PARENT = """
 import os, sys, time
-from neurox.engine.server import SupervisedProcess
+from doti.engine.server import SupervisedProcess
 # Torun da aynı iş nesnesinde olmalı.
 child = SupervisedProcess([sys.executable, "-c",
     "import subprocess, sys; p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']);"
@@ -341,7 +341,7 @@ def test_child_dies_when_parent_is_killed() -> None:
         [sys.executable, "-c", PARENT],
         stdout=subprocess.PIPE,
         text=True,
-        env={**os.environ, "PYTHONPATH": str(Path(neurox.__file__).parents[1])},
+        env={**os.environ, "PYTHONPATH": str(Path(doti.__file__).parents[1])},
     )
     try:
         pids = dict(parent.stdout.readline().split() for _ in range(3))

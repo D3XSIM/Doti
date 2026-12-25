@@ -7,13 +7,13 @@ from typing import get_args, get_type_hints
 
 import pytest
 
-from neurox.app.display import Card
-from neurox.gui import protocol as p
-from neurox.gui.shell import _DARK, _LIGHT
+from doti.app.display import Card
+from doti.gui import protocol as p
+from doti.gui.shell import _DARK, _LIGHT
 
 WEB = Path(p.__file__).with_name("web")
 GUARD_MS = 600  # app.js'teki ile aynı
-ORIGIN = "https://neurox.test/"
+ORIGIN = "https://doti.test/"
 
 # WebView2'nin köprüsü. Gönderilenler JSON olarak saklanır: gerçek köprü de öyle taşır.
 BRIDGE = """

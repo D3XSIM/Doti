@@ -14,11 +14,11 @@ from winrt.windows.graphics.imaging import BitmapDecoder
 from winrt.windows.media.ocr import OcrEngine
 from winrt.windows.storage.streams import InMemoryRandomAccessStream
 
-from neurox.core.messages import Image
-from neurox.desktop import ocr
-from neurox.desktop.capture import from_relative, run_winrt, to_jpeg
-from neurox.desktop.ocr import OcrUnavailable, read_text
-from neurox.desktop.types import Box, Picture, TextLine
+from doti.core.messages import Image
+from doti.desktop import ocr
+from doti.desktop.capture import from_relative, run_winrt, to_jpeg
+from doti.desktop.ocr import OcrUnavailable, read_text
+from doti.desktop.types import Box, Picture, TextLine
 
 RED, BLUE = b"\x00\x00\xff\xff", b"\xff\x00\x00\xff"
 
@@ -113,8 +113,8 @@ def test_places_in_the_jpeg_point_back_to_the_window(size) -> None:
 HELPERS = """
 import ctypes, threading, time
 from ctypes import wintypes
-from neurox.desktop import capture, ocr
-from neurox.desktop.types import Box
+from doti.desktop import capture, ocr
+from doti.desktop.types import Box
 user32 = capture._user32
 EVERYTHING = Box(-9000, -9000, 9000, 9000)
 

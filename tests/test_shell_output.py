@@ -8,10 +8,10 @@ from pathlib import Path
 import psutil
 import pytest
 
-from neurox.core.undo import UndoStore
-from neurox.tools import files
-from neurox.tools.base import ToolContext, ToolError
-from neurox.tools.shell import MAX_COMMAND_BYTES, CommandArgs, CommandTool
+from doti.core.undo import UndoStore
+from doti.tools import files
+from doti.tools.base import ToolContext, ToolError
+from doti.tools.shell import MAX_COMMAND_BYTES, CommandArgs, CommandTool
 
 A = "[pscustomobject]@{Ad='Işık';Boy=12} | Select-Object Ad, Boy"
 B = "[pscustomobject]@{Durum='ikinci';Say=7} | Select-Object Durum, Say"

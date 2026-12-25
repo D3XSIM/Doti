@@ -3,7 +3,7 @@
 Oradaki pencereler ekranda görünmez, öne geçmez ve kullanıcının faresini, klavyesini etkilemez. O masaüstünde
 ön pencere ve imleç yoktur; UI Automation, ``PrintWindow`` ve pencere listesi çalışır.
 
-    output = run_hidden("from neurox.desktop import ...; print(...)", form=True)
+    output = run_hidden("from doti.desktop import ...; print(...)", form=True)
 """
 
 from __future__ import annotations
@@ -17,10 +17,10 @@ import time
 from ctypes import wintypes
 from pathlib import Path
 
-from neurox.tools._job import Job
-from neurox.tools._job import _kernel32 as _jobs
+from doti.tools._job import Job
+from doti.tools._job import _kernel32 as _jobs
 
-FORM_TITLE = "NeuroX form denemesi"
+FORM_TITLE = "Doti form denemesi"
 _FORM = Path(__file__).with_name("deneme_formu.ps1")
 _GENERIC_ALL = 0x10000000
 _CREATE_SUSPENDED, _CREATE_NO_WINDOW = 0x4, 0x08000000
@@ -82,12 +82,12 @@ def run_hidden(code: str, *, form: bool = False, timeout: float = 60) -> str:
     ``form`` verilirse önce ``deneme_formu.ps1`` penceresi açılır; tanıtıcısı ``form`` değişkenindedir.
     Süreç hata verirse çıktısıyla birlikte ``AssertionError`` atar. Bittiğinde başlattığı her şey kapanır.
     """
-    desktop = _user32.CreateDesktopW(f"neurox-{os.getpid()}", None, None, 0, _GENERIC_ALL, None)
+    desktop = _user32.CreateDesktopW(f"doti-{os.getpid()}", None, None, 0, _GENERIC_ALL, None)
     if not desktop:
         raise ctypes.WinError(ctypes.get_last_error())
     try:
         # Kapanan süreç çıktı dosyasını bir an daha tutabilir.
-        temporary = tempfile.TemporaryDirectory(prefix="neurox-gizli-", ignore_cleanup_errors=True)
+        temporary = tempfile.TemporaryDirectory(prefix="doti-gizli-", ignore_cleanup_errors=True)
         with Job() as job, temporary as folder:
             script = Path(folder, "deneme.py")
             script.write_text((_FORM_STARTER if form else "") + code, encoding="utf-8")
@@ -117,7 +117,7 @@ def _run(job: Job, command: list[str], output: int, timeout: float) -> int | str
 
     handle = msvcrt.get_osfhandle(output)
     os.set_handle_inheritable(handle, True)
-    info = _StartupInfo(cb=ctypes.sizeof(_StartupInfo), desktop=f"winsta0\\neurox-{os.getpid()}")
+    info = _StartupInfo(cb=ctypes.sizeof(_StartupInfo), desktop=f"winsta0\\doti-{os.getpid()}")
     info.flags, info.stdout, info.stderr = _USE_HANDLES, handle, handle
     process = _ProcessInfo()
     line = ctypes.create_unicode_buffer(subprocess.list2cmdline(command))

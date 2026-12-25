@@ -9,22 +9,22 @@ from datetime import datetime
 import pytest
 from fakes import FakeProvider, FakeTool, calls, says
 
-from neurox.app import backend as backend_module
-from neurox.app import manage
-from neurox.core.config import Settings
-from neurox.core.instructions import FILE_NAME
-from neurox.core.messages import Message, ToolCall
-from neurox.core.permissions import Mode
-from neurox.core.prompt import PLAN_NOTE
-from neurox.core.store import Job, Store
-from neurox.engine.download import Progress
-from neurox.gui import bridge as bridge_module
-from neurox.gui.bridge import Bridge
-from neurox.gui.protocol import MAX_TEXT
-from neurox.providers import keys
-from neurox.providers.base import Completed, TextDelta
-from neurox.tools import core_set
-from neurox.tools.base import ActionKind, ToolRegistry
+from doti.app import backend as backend_module
+from doti.app import manage
+from doti.core.config import Settings
+from doti.core.instructions import FILE_NAME
+from doti.core.messages import Message, ToolCall
+from doti.core.permissions import Mode
+from doti.core.prompt import PLAN_NOTE
+from doti.core.store import Job, Store
+from doti.engine.download import Progress
+from doti.gui import bridge as bridge_module
+from doti.gui.bridge import Bridge
+from doti.gui.protocol import MAX_TEXT
+from doti.providers import keys
+from doti.providers.base import Completed, TextDelta
+from doti.tools import core_set
+from doti.tools.base import ActionKind, ToolRegistry
 
 
 class FakeWindow:
@@ -162,7 +162,7 @@ async def test_a_message_becomes_an_answer(page, models):
     assert end == {"type": "turn_end", "note": "", "plan": False}
     assert page.all("state")[-1]["tokens"] == 15
     assert page.all("lists")[-1]["chats"][0]["title"] == "merhaba"
-    assert page.window.notified == [("NeuroX", "İş bitti.")]
+    assert page.window.notified == [("Doti", "İş bitti.")]
 
 
 async def test_streamed_pieces_are_joined_before_they_are_sent(page, models):
@@ -221,7 +221,7 @@ async def test_the_page_can_be_rebuilt_in_the_middle_of_a_turn(page, models):
 
 
 async def test_without_a_model_the_window_still_works(models, stored_keys, folder):
-    models.error = backend_module.BackendError("Yerel model kurulu değil.", "Kurmak için `neurox kur`")
+    models.error = backend_module.BackendError("Yerel model kurulu değil.", "Kurmak için `doti kur`")
     async with opened(folder) as page:
         note = page.all("note")[-1]
         assert note["text"] == "Yerel model kurulu değil." and note["level"] == "hata"
@@ -276,7 +276,7 @@ async def test_the_question_shows_everything_and_waits_for_its_own_answer(page, 
     assert card["kinds"] == ["Yaz"] and card["targets"] == [str(folder / "a.txt")]
     assert card["summary"] == "yaz\\x1b[2J\\u202e"  # gizli karakter görünür yazılır
     assert asked["rules"]
-    assert page.window.notified[-1][0] == "NeuroX izin istiyor"
+    assert page.window.notified[-1][0] == "Doti izin istiyor"
     tool = page.agent.tools.get("sahte_arac")
     page.send("reply", id=asked["id"], yes=True)  # evet/hayır cevabı izin sayılmaz
     page.send("approve", id=asked["id"] + 1, answer="once")  # başka sorunun cevabı
@@ -308,7 +308,7 @@ async def test_always_is_remembered_and_listed(page, models):
 
 async def test_lasting_permission_is_refused_when_it_was_not_offered(page, models):
     asked = page.bridge._front
-    from neurox.core.events import Answer, ApprovalRequest
+    from doti.core.events import Answer, ApprovalRequest
 
     request = ApprovalRequest(ToolCall("x", {}, "1"), [], "", [])
     waiting = asyncio.create_task(asked.approve(request))
@@ -478,7 +478,7 @@ async def test_a_new_server_reaches_the_next_chat(page, tmp_path, way):
 # --- anahtar, adres, bağlantı ----------------------------------------------------------------
 
 
-async def test_a_key_goes_only_to_the_key_store(page, stored_keys, folder, neurox_home, capfd):
+async def test_a_key_goes_only_to_the_key_store(page, stored_keys, folder, doti_home, capfd):
     secret = "sk-gizli-1234567890"
     page.send("set_key", name="openai", key=f" {secret} ")
     lists = await page.wait("lists")
@@ -489,7 +489,7 @@ async def test_a_key_goes_only_to_the_key_store(page, stored_keys, folder, neuro
     for _ in range(2):
         await page.wait("note", level="hata")
     assert secret not in json.dumps(page.window.events)
-    written = b"".join(f.read_bytes() for f in neurox_home.rglob("*") if f.is_file())
+    written = b"".join(f.read_bytes() for f in doti_home.rglob("*") if f.is_file())
     assert secret.encode() not in written
     assert secret not in "".join(capfd.readouterr())
 

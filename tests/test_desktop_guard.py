@@ -11,9 +11,9 @@ from types import SimpleNamespace
 import psutil
 import pytest
 
-from neurox.desktop import guard
-from neurox.desktop.guard import EmergencyStop, Hotkey, UserWatch
-from neurox.desktop.types import Halted
+from doti.desktop import guard
+from doti.desktop.guard import EmergencyStop, Hotkey, UserWatch
+from doti.desktop.types import Halted
 
 STEAM = r"C:\Program Files (x86)\Steam\steam.exe"
 LIBRARY = r"D:\SteamLibrary\steamapps\common"
@@ -129,7 +129,7 @@ def test_failed_check_closes_the_control(reason: Callable[..., str], monkeypatch
 
 
 def test_missing_service_is_not_running(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert not guard._service_runs("NeuroXYokBoyleBirHizmet")
+    assert not guard._service_runs("DotiYokBoyleBirHizmet")
 
     def deny(name: str) -> None:
         raise psutil.AccessDenied(1)
@@ -152,13 +152,13 @@ def test_reads_the_real_computer() -> None:
 
 @pytest.fixture
 def stops(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[EmergencyStop]]:
-    """Kullanıcının açık NeuroX'iyle çakışmasın diye gerçek kısayol yerine Ctrl+Alt+F24."""
+    """Kullanıcının açık Doti'siyle çakışmasın diye gerçek kısayol yerine Ctrl+Alt+F24."""
     monkeypatch.setattr(guard, "_STOP_KEY", 0x87)
     made = [EmergencyStop(), EmergencyStop()]
     yield made
     for each in made:
         each.close()
-    assert not [thread for thread in threading.enumerate() if thread.name == "neurox-acil-durdurma"]
+    assert not [thread for thread in threading.enumerate() if thread.name == "doti-acil-durdurma"]
 
 
 def press_hotkey(stop: Hotkey) -> None:
@@ -178,7 +178,7 @@ def test_hotkey_calls_back_from_its_own_thread(stops: list[EmergencyStop]) -> No
     for _ in range(2):  # bir kez basılınca kısayol ölmez
         press_hotkey(stops[0])
         assert done.acquire(timeout=5)
-    assert called == ["neurox-acil-durdurma"] * 2
+    assert called == ["doti-acil-durdurma"] * 2
 
 
 def test_taken_hotkey_is_reported_and_released_on_close(stops: list[EmergencyStop]) -> None:
@@ -195,7 +195,7 @@ def test_taken_hotkey_is_reported_and_released_on_close(stops: list[EmergencySto
 
 def test_another_shortcut_works_beside_it(stops: list[EmergencyStop]) -> None:
     called: queue.Queue[str] = queue.Queue()
-    show = Hotkey(0x86, "neurox-deneme")  # Ctrl+Alt+F23
+    show = Hotkey(0x86, "doti-deneme")  # Ctrl+Alt+F23
     try:
         assert stops[0].start(lambda: called.put("dur"))
         assert show.start(lambda: called.put("göster"))

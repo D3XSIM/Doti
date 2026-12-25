@@ -1,4 +1,4 @@
-"""``neurox-pencere`` baştan sona: gerçek pencere, köprü ve sayfa bir arada (``hidden_desktop``)."""
+"""``doti-pencere`` baştan sona: gerçek pencere, köprü ve sayfa bir arada (``hidden_desktop``)."""
 
 from __future__ import annotations
 
@@ -10,12 +10,12 @@ from pathlib import Path
 import pytest
 from hidden_desktop import run_hidden
 
-from neurox.app.backend import Backend
-from neurox.app.errors import AppError
-from neurox.core.config import Settings, home_dir
-from neurox.core.paths import known_folder
-from neurox.gui import app
-from neurox.gui.shell import ShellError
+from doti.app.backend import Backend
+from doti.app.errors import AppError
+from doti.core.config import Settings, home_dir
+from doti.core.paths import known_folder
+from doti.gui import app
+from doti.gui.shell import ShellError
 
 _WHOLE = r"""
 import json, os, socket, sys, threading, time, urllib.request
@@ -23,13 +23,13 @@ from pathlib import Path
 
 folder = Path(__file__).parent / "iş ğ"
 folder.mkdir()
-os.environ["NEUROX_HOME"] = str(folder.with_name("ev"))
+os.environ["DOTI_HOME"] = str(folder.with_name("ev"))
 
 from playwright.sync_api import sync_playwright
-from neurox.desktop import guard, windows
-from neurox.gui import app, shell
+from doti.desktop import guard, windows
+from doti.gui import app, shell
 
-guard._STOP_KEY, shell._SHOW_KEY = 0x85, 0x84  # gerçek kısayollar kullanıcının açık NeuroX'inde olabilir
+guard._STOP_KEY, shell._SHOW_KEY = 0x85, 0x84  # gerçek kısayollar kullanıcının açık Doti'sinde olabilir
 made = []
 
 class Bridge(app.Bridge):
@@ -87,7 +87,7 @@ thread = threading.Thread(target=guide)
 thread.start()
 app.run(folder, debug_port=port)
 thread.join()
-result["left"] = [each.name for each in threading.enumerate() if each.name in ("ajan", "neurox-tek-pencere")]
+result["left"] = [each.name for each in threading.enumerate() if each.name in ("ajan", "doti-tek-pencere")]
 print("SONUÇ", json.dumps(result))
 """
 
@@ -115,7 +115,7 @@ def told(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 @pytest.mark.parametrize(
     ("make", "reason"),
     [
-        (lambda home: (home / "neurox.db").mkdir(), "neurox.db"),
+        (lambda home: (home / "doti.db").mkdir(), "doti.db"),
         (lambda home: write_settings(home, {"deny": ["Yazz(x)"]}), "Geçersiz izin kuralı"),
         (lambda home: write_settings(home, 5), "Ayar dosyası okunamadı"),
     ],

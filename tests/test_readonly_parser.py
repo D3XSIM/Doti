@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from neurox.core.readonly import only_reads
+from doti.core.readonly import only_reads
 
 POWERSHELL = Path(os.environ["SYSTEMROOT"], "System32/WindowsPowerShell/v1.0/powershell.exe")
 SEEDS = [
@@ -82,7 +82,7 @@ def test_parser_check_itself_notices_changes(tmp_path) -> None:
     assert _misread(SEEDS, tmp_path) == []
 
 
-@pytest.mark.parametrize("seed", range(int(os.environ.get("NEUROX_FUZZ", "1"))))
+@pytest.mark.parametrize("seed", range(int(os.environ.get("DOTI_FUZZ", "1"))))
 def test_accepted_commands_mean_the_same_to_powershell(seed, tmp_path) -> None:
     assert all(map(only_reads, SEEDS))
     rng = random.Random(seed)

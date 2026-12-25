@@ -9,15 +9,15 @@ from unittest.mock import Mock
 import pytest
 from fakes import FakeProvider, calls, says
 
-from neurox.core import paths
-from neurox.core.config import PermissionRules
-from neurox.core.events import Answer, ApprovalRequest
-from neurox.core.links import SeenLinks
-from neurox.core.messages import Message, ToolCall
-from neurox.core.permissions import Verdict
-from neurox.desktop.types import Box, Window
-from neurox.providers.base import Completed, ErrorKind, ProviderError
-from neurox.tools.base import Action, ActionKind
+from doti.core import paths
+from doti.core.config import PermissionRules
+from doti.core.events import Answer, ApprovalRequest
+from doti.core.links import SeenLinks
+from doti.core.messages import Message, ToolCall
+from doti.core.permissions import Verdict
+from doti.desktop.types import Box, Window
+from doti.providers.base import Completed, ErrorKind, ProviderError
+from doti.tools.base import Action, ActionKind
 
 EVALS = Path(__file__).parent.parent / "evals"
 sys.path.insert(0, str(EVALS))
@@ -290,8 +290,8 @@ async def test_tasks_never_reach_the_internet(monkeypatch):
     def refuse(*_):
         raise AssertionError("gerçek internete çıkıldı")
 
-    monkeypatch.setattr("neurox.tools._download.open_client", refuse)
-    monkeypatch.setattr("neurox.tools._search.open_client", refuse)
+    monkeypatch.setattr("doti.tools._download.open_client", refuse)
+    monkeypatch.setattr("doti.tools._search.open_client", refuse)
     result = await run("alisveris-listesi", FIND, open_page("https://example.com"), says("yok"))
     assert "404" in str(result["arac_hatalari"])
 

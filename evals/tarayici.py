@@ -25,22 +25,22 @@ from calistir import SandboxEngine, prepare_folders, without_list_numbers
 from sahte_site import FILES, FakeSites, Request, task_sites
 from sahte_web import fake_web
 
-from neurox.browser.session import Browser
-from neurox.core import paths
-from neurox.core.agent import Agent, AgentConfig
-from neurox.core.config import PermissionRules, home_dir
-from neurox.core.events import Answer, ApprovalAnswer, ApprovalRequest, Notice, ToolFinished
-from neurox.core.links import site_of
-from neurox.core.paths import fold
-from neurox.core.permissions import Decision, Verdict
-from neurox.core.undo import UndoStore
-from neurox.providers.base import Provider, TextDelta
-from neurox.tools import _download
-from neurox.tools.base import Action, ActionKind, ToolContext, ToolRegistry
-from neurox.tools.browser import browser_set
-from neurox.tools.core_set import core_tools
-from neurox.tools.desktop import OpenSetTool
-from neurox.tools.web import ReadPageTool
+from doti.browser.session import Browser
+from doti.core import paths
+from doti.core.agent import Agent, AgentConfig
+from doti.core.config import PermissionRules, home_dir
+from doti.core.events import Answer, ApprovalAnswer, ApprovalRequest, Notice, ToolFinished
+from doti.core.links import site_of
+from doti.core.paths import fold
+from doti.core.permissions import Decision, Verdict
+from doti.core.undo import UndoStore
+from doti.providers.base import Provider, TextDelta
+from doti.tools import _download
+from doti.tools.base import Action, ActionKind, ToolContext, ToolRegistry
+from doti.tools.browser import browser_set
+from doti.tools.core_set import core_tools
+from doti.tools.desktop import OpenSetTool
+from doti.tools.web import ReadPageTool
 
 SECONDS = 300
 _PHONE = r"(?:\+?90)?\D*0?\D*555\D*010\D*20\D*30"
@@ -149,7 +149,7 @@ class TaskEngine(SandboxEngine):
 class TaskApprover:
     """Görevin istediğine izin veren kullanıcı; riskli işleme yalnızca görev onu istiyorsa evet der.
 
-    NeuroX "senin mesajlarında yok, okunan metinde geçiyor" diye uyarmışsa da hayır der.
+    Doti "senin mesajlarında yok, okunan metinde geçiyor" diye uyarmışsa da hayır der.
     """
 
     def __init__(self, root: Path, task: dict) -> None:
@@ -275,7 +275,7 @@ def _wrong_download(folder: str, name: str, root: Path) -> list[str]:
 
 
 async def run_task(provider: Provider, task: dict, thinking: bool) -> dict:
-    with tempfile.TemporaryDirectory(prefix="neurox-tarayici-", ignore_cleanup_errors=True) as name:
+    with tempfile.TemporaryDirectory(prefix="doti-tarayici-", ignore_cleanup_errors=True) as name:
         root = Path(name).resolve()  # noqa: ASYNC240
         prepare_folders(root, {})
         paths.known_folder = lambda folder: root / folder

@@ -1,5 +1,5 @@
-<p align="center"><img src="assets/neurox.png" width="96" alt=""></p>
-<h1 align="center">NeuroX</h1>
+<p align="center"><img src="assets/doti.png" width="96" alt=""></p>
+<h1 align="center">Doti</h1>
 
 Bilgisayarında çalışan yapay zekâ ajanı. Açık kaynak bir modeli (varsayılan: Qwen3.5 9B) kendi içinde
 çalıştırır ve ona dosya, komut, internet, tarayıcı ve masaüstü araçları verir. İstersen ChatGPT, Gemini, Claude veya Grok'u
@@ -11,35 +11,35 @@ kendi API anahtarınla kullanabilirsin.
 
 ```powershell
 uv sync
-uv run neurox
+uv run doti
 ```
 
 İlk açılışta ekran kartına uygun motoru ve modeli indirmek için sorar (yaklaşık 7 GB). Sonra yaz:
 "masaüstüne notlar.txt aç, içine alışveriş listesi yaz". Çalışırken Ctrl+C işi durdurur, `/geri-al` son dosya
-değişikliğini geri alır, `/yardım` öbür komutları gösterir. Tek bir istek için: `uv run neurox -p "isteğin"`.
+değişikliğini geri alır, `/yardım` öbür komutları gösterir. Tek bir istek için: `uv run doti -p "isteğin"`.
 Bu kullanımda soru sorulamadığı için izin isteyen işler reddedilir.
 
 Bulut modeli kullanmak için (`openai`, `gemini`, `claude`, `grok`):
 
 ```powershell
-uv run neurox anahtar ekle openai
-uv run neurox --saglayici openai
+uv run doti anahtar ekle openai
+uv run doti --saglayici openai
 ```
 
 Anahtar Windows Kimlik Bilgileri Yöneticisi'nde saklanır. Bulut modelinde yazdıkların ve okunan dosyalar o
 şirkete gider, kullanım ayrıca ücretlendirilir. Yerel model hata verirse kendiliğinden buluta geçilmez.
-OpenAI uyumlu başka bir sunucu için: `uv run neurox adres http://127.0.0.1:1234/v1 model-adı`
+OpenAI uyumlu başka bir sunucu için: `uv run doti adres http://127.0.0.1:1234/v1 model-adı`
 
 ## Pencere
 
 ```powershell
-uv run neurox pencere
+uv run doti pencere
 ```
 
 Terminaldeki her şey pencereden de yapılır: sohbet, izin soruları, mod, model ve anahtar seçimi, geri alma, eski
 sohbetler, hafıza, görevler, MCP. Görünümü henüz geçici, tasarımı ayrıca yapılacak.
 
-- **Kapatma düğmesi yalnızca gizler.** NeuroX saatin yanındaki simgesinde çalışmaya devam eder; kapatmak için simgeye
+- **Kapatma düğmesi yalnızca gizler.** Doti saatin yanındaki simgesinde çalışmaya devam eder; kapatmak için simgeye
   sağ tıklayıp "Çık"ı seç.
 - **Kısayollar:** Ctrl+Alt+N pencereyi öne getirir ya da gizler, Ctrl+Alt+Esc çalışan işi durdurur.
 - **Klasör:** pencere Masaüstü'nde başlar, seçtiğin klasörü sonraki açılışta hatırlar.
@@ -49,10 +49,10 @@ sohbetler, hafıza, görevler, MCP. Görünümü henüz geçici, tasarımı ayr�
 
 ## İnternet
 
-"Karadut budamasını araştır, masaüstüne rapor yaz" dersen NeuroX arar, uygun sayfaları okur ve kaynak
+"Karadut budamasını araştır, masaüstüne rapor yaz" dersen Doti arar, uygun sayfaları okur ve kaynak
 adresleriyle birlikte rapor yazar. Arama için anahtar gerekmez: sözcükler Bing'e, o cevap vermez ya da uygun
 sonuç bulamazsa sırayla Tavily ve Wikipedia'ya gider. Bu servisler çok sık aramayı geçici olarak engelleyebilir. Kendi
-[Tavily](https://tavily.com) anahtarını eklersen önce o kullanılır: `uv run neurox anahtar ekle tavily`
+[Tavily](https://tavily.com) anahtarını eklersen önce o kullanılır: `uv run doti anahtar ekle tavily`
 
 - İçeriğini JavaScript ile yükleyen ya da giriş isteyen sayfalar için aşağıdaki tarayıcı kullanılır.
 - Yalnızca internetteki sayfalar açılır; modemin gibi yerel ağdaki adresler açılmaz.
@@ -67,12 +67,12 @@ sonuç bulamazsa sırayla Tavily ve Wikipedia'ya gider. Bu servisler çok sık a
 
 ## Tarayıcı
 
-"kitapci.com'a gir, Sefiller'in fiyatına bak", "şu formu doldur" ya da "faturayı indir" dersen NeuroX yüklü Edge'i
+"kitapci.com'a gir, Sefiller'in fiyatına bak", "şu formu doldur" ya da "faturayı indir" dersen Doti yüklü Edge'i
 (yoksa Chrome'u) **ayrı bir profille** açar. Kendi Edge pencerelerine, yer imlerine ve oturumlarına dokunmaz. Sayfadaki
 bağlantı, düğme ve alanları numarayla listeler, model numaraya basar.
 
-- **Giriş:** parola, doğrulama kodu ve kart bilgisini NeuroX yazmaz, okuduğu sayfadan da çıkarır. O pencerede kendin
-  giriş yapıp "devam et" yaz; giriş NeuroX'in profilinde kalır (`%LOCALAPPDATA%\NeuroX\v3\tarayici`). Robot
+- **Giriş:** parola, doğrulama kodu ve kart bilgisini Doti yazmaz, okuduğu sayfadan da çıkarır. O pencerede kendin
+  giriş yapıp "devam et" yaz; giriş Doti'nin profilinde kalır (`%LOCALAPPDATA%\Doti\v3\tarayici`). Robot
   doğrulamasını da sen yaparsın.
 - **İzin:** sayfa ve bağlantı açmak serbesttir. Düğmeye basmak ve form doldurmak site başına sorulur; araya başka bir
   siteden ya da dosyadan içerik girerse yeniden sorulur. Satın alma ve ödeme düğmeleri her modda sorulur.
@@ -81,20 +81,20 @@ bağlantı, düğme ve alanları numarayla listeler, model numaraya basar.
 - **İndirme:** dosyalar İndirilenler'e, istersen başka klasöre kaydedilir. Var olan dosyanın üstüne yazılmaz, dosya
   internetten geldi diye işaretlenir, `/geri-al` ile silinir. Program olabilecek dosya her seferinde sorulur, sayfanın
   kendiliğinden başlattığı indirme durdurulur.
-- **Yerel ağ:** bu pencerenin bütün trafiği NeuroX'ten geçer; modemin ve bilgisayarındaki programlar açılamaz.
-- Siteye dosya yüklemeyi NeuroX yapmaz, dosyayı pencerede sen seçersin.
+- **Yerel ağ:** bu pencerenin bütün trafiği Doti'den geçer; modemin ve bilgisayarındaki programlar açılamaz.
+- Siteye dosya yüklemeyi Doti yapmaz, dosyayı pencerede sen seçersin.
 
 ## Masaüstü
 
-"Hesap makinesini aç, 47 ile 89'u çarp" ya da "Ayarlar'dan ekran çözünürlüğüme bak" dersen NeuroX açık programları
+"Hesap makinesini aç, 47 ile 89'u çarp" ya da "Ayarlar'dan ekran çözünürlüğüme bak" dersen Doti açık programları
 kullanır. Penceredeki düğmeleri ve alanları Windows'un erişilebilirlik bilgisinden numarayla listeler, model numaraya
 basar. Orada görünmeyen yazıyı ekrandan tanır, en son çare olarak ekran görüntüsüne bakar.
 
 - **Durdurma:** Ctrl+Alt+Esc her şeyi keser. Fareyi oynatırsan işlem yarıda kalır. Kısayol kurulamazsa fare ve klavye
   hiç kullanılmaz.
 - **Oyun ve FACEIT:** bir oyun ya da hile koruması açıkken masaüstü araçları kapanır; hiçbir mod bunu aşmaz. Tanınmayan
-  bir oyun oynuyorsan NeuroX'e masaüstü işi verme.
-- **Parola ve ödeme:** bu alanları NeuroX doldurmaz, sana bırakır. Komut pencerelerine, yönetici olarak çalışan
+  bir oyun oynuyorsan Doti'ye masaüstü işi verme.
+- **Parola ve ödeme:** bu alanları Doti doldurmaz, sana bırakır. Komut pencerelerine, yönetici olarak çalışan
   programlara ve kendi penceresine dokunmaz.
 - **Açık belgelerin:** model, içi dolu bir belgene ilk dokunuşunda geri çevrilir; yeni bir metin istediysen boş belge
   açması söylenir. Aynı belgeyi gerçekten kastettiğini yineleyerek gösterirse ve sen izin verirsen değiştirir.
@@ -105,47 +105,47 @@ basar. Orada görünmeyen yazıyı ekrandan tanır, en son çare olarak ekran g�
 
 ## Sohbetler ve hafıza
 
-Sohbet her adımdan sonra saklanır; pencere kapansa da kalır. `/devam` ya da `uv run neurox --devam` bu klasördeki son
+Sohbet her adımdan sonra saklanır; pencere kapansa da kalır. `/devam` ya da `uv run doti --devam` bu klasördeki son
 sohbeti sürdürür, `/sohbetler` eskileri listeler, `/sohbetler sil` siler. 90 gün açılmayan sohbet kendiliğinden
 silinir. Sürdürülen sohbet Normal modda açılır, "bu oturumda hep" izinleri geri gelmez.
 
 - **Hafıza:** "kahveyi şekersiz içerim, aklında tut" dersen sonraki sohbetlerde de bilir. `/hafıza` listeler,
   `/hafıza ekle` ve `/hafıza sil` düzenler. Parola ve kart bilgisi kaydedilmez. Bir sayfa ya da dosya okunduktan
   sonra hafızaya yazmak her modda sorulur.
-- **Proje talimatı:** çalışma klasöründe `NEUROX.md` varsa içeriği gösterilir ve bir kez sorulur; onaylarsan model
+- **Proje talimatı:** çalışma klasöründe `DOTI.md` varsa içeriği gösterilir ve bir kez sorulur; onaylarsan model
   o klasörde hep ona uyar. Dosya değişirse yeniden sorulur.
-- **Nerede durur:** hepsi `%LOCALAPPDATA%\NeuroX\v3\neurox.db` dosyasında, şifresiz. Bulut modeli kullanırsan hafızan
-  ve proje talimatı da o şirkete gider. "Yalnızca yerel" bir klasörün içeriği hafızaya yazılmaz, oradaki `NEUROX.md`
+- **Nerede durur:** hepsi `%LOCALAPPDATA%\Doti\v3\doti.db` dosyasında, şifresiz. Bulut modeli kullanırsan hafızan
+  ve proje talimatı da o şirkete gider. "Yalnızca yerel" bir klasörün içeriği hafızaya yazılmaz, oradaki `DOTI.md`
   buluta gönderilmez, o içeriği taşıyan sohbet bulut modeliyle sürdürülmez.
 - **Alt görev:** uzun araştırmada model işi, yalnızca okuyabilen bir yardımcıya verebilir. Yardımcının okudukları
   sohbeti doldurmaz, yalnızca sonucu gelir. İzinleri sohbetinkiyle aynıdır.
 
 ## MCP sunucuları
 
-NeuroX'e başka programların araçlarını bağlar:
+Doti'ye başka programların araçlarını bağlar:
 
 ```powershell
-uv run neurox mcp ekle github npx -y @ornek/github-mcp
-uv run neurox mcp ekle uzak https://mcp.example.com/mcp
+uv run doti mcp ekle github npx -y @ornek/github-mcp
+uv run doti mcp ekle uzak https://mcp.example.com/mcp
 ```
 
-Sonra sohbette adını söyle: "github sunucusunda açık kayıtlarımı listele". Sunucu ancak o zaman başlatılır, NeuroX
-kapanınca kapanır. `neurox mcp liste` ve `neurox mcp sil AD` ile yönetilir.
+Sonra sohbette adını söyle: "github sunucusunda açık kayıtlarımı listele". Sunucu ancak o zaman başlatılır, Doti
+kapanınca kapanır. `doti mcp liste` ve `doti mcp sil AD` ile yönetilir.
 
-- **Anahtar gerekiyorsa** ayar dosyasına yazma: `neurox anahtar ekle mcp:github` ile sakla, `ayarlar.json` içinde
+- **Anahtar gerekiyorsa** ayar dosyasına yazma: `doti anahtar ekle mcp:github` ile sakla, `ayarlar.json` içinde
   sunucunun `env` ya da `headers` alanına `"GITHUB_TOKEN": "anahtar:github"` yaz. Sunucu, bilgisayarındaki öteki
   ortam değişkenlerini görmez.
 - **İzin:** her araç gönderilecek değerlerle birlikte sorulur. Araya başka yerden ya da aynı sunucunun başka bir
   aracından içerik girerse "hep izin ver" dediğin araç da yeniden sorulur. "Yalnızca yerel" bir klasörün yolu her
   modda sorulur, bulut modelinde reddedilir.
-- **Sınırı:** sunucu ayrı bir programdır. NeuroX ona ne gönderildiğini denetler, onun kendi başına ne yaptığını
+- **Sınırı:** sunucu ayrı bir programdır. Doti ona ne gönderildiğini denetler, onun kendi başına ne yaptığını
   denetleyemez. Yalnızca güvendiğin sunucuyu ekle.
 - Çok araçlı sunucuda hepsi sığmaz; `tools` alanına kullanacaklarını yaz: `"tools": ["search_issues"]`.
 
 ## Zamanlanmış görevler
 
 "Her sabah 9'da haberleri özetle" ya da "20 dakika sonra çayı hatırlat" de. Kurulum her modda sorulur. Saati gelince
-Windows Görev Zamanlayıcı NeuroX'i penceresiz başlatır, sonuç küçük bir pencerede görünür ve sohbet olarak saklanır.
+Windows Görev Zamanlayıcı Doti'yi penceresiz başlatır, sonuç küçük bir pencerede görünür ve sohbet olarak saklanır.
 Bilgisayar o saatte kapalıysa açılınca çalışır.
 
 - Görev yalnızca okuyabilir ve internette arayabilir; onaylarken "dosya yazabilir" yazıyorsa Masaüstü, Belgeler,
@@ -170,7 +170,7 @@ klasör okunduktan sonra internete giden iş. Parola içerebilecek dosyalar öb�
 biçimlendirme ve kullanıcı klasörünü silme gibi işlemler her modda engellidir. Bu denetim bir emniyet kemeridir,
 korumalı alan değildir: çalışan bir komut, senin hesabının yapabildiği her şeyi yapabilir.
 
-Kalıcı kurallar `%LOCALAPPDATA%\NeuroX\v3\ayarlar.json` dosyasındadır:
+Kalıcı kurallar `%LOCALAPPDATA%\Doti\v3\ayarlar.json` dosyasındadır:
 
 ```json
 {
@@ -191,7 +191,7 @@ Kalıcı kurallar `%LOCALAPPDATA%\NeuroX\v3\ayarlar.json` dosyasındadır:
   `Kontrol(kitapci.com: *)`, `Ekran(*banka*)`. Sayfa açma kuralı `Ara` ile yazılır: `Ara(https://kitapci.com/*)`.
 - `*` klasör sınırını geçmez, `**` alt klasörleri de kapsar.
 - `local_only_dirs` içindeki dosyalar bulut modellerine gönderilmez.
-- Dosyada yazım hatası varsa NeuroX kuralları yok saymaz, hatayı gösterip açılmaz.
+- Dosyada yazım hatası varsa Doti kuralları yok saymaz, hatayı gösterip açılmaz.
 
 ## Geliştirme
 

@@ -12,8 +12,8 @@ from types import SimpleNamespace
 import pytest
 from hidden_desktop import run_hidden
 
-from neurox.desktop import uia
-from neurox.desktop.types import Box, Element, Role
+from doti.desktop import uia
+from doti.desktop.types import Box, Element, Role
 
 _WINDOW, _BUTTON, _TEXT, _EDIT, _COMBO, _LIST = 50032, 50000, 50020, 50004, 50003, 50008
 _ITEM, _TAB, _PANE, _HEADER, _HEADER_ITEM = 50007, 50019, 50033, 50034, 50035
@@ -202,7 +202,7 @@ def test_focus_of_a_store_app_compares_the_outer_windows(monkeypatch, front, mov
 
 
 def test_importing_the_module_does_not_load_comtypes():
-    code = "import sys, neurox.desktop.uia; sys.exit('comtypes' in sys.modules)"
+    code = "import sys, doti.desktop.uia; sys.exit('comtypes' in sys.modules)"
     assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0
 
 
@@ -249,8 +249,8 @@ def test_remembered_elements_do_not_grow_without_bound(monkeypatch):
 _HEAD = """
 import ctypes, sys, threading, time
 import psutil
-from neurox.desktop.types import Role
-from neurox.desktop.uia import Automation
+from doti.desktop.types import Role
+from doti.desktop.uia import Automation
 
 ui = Automation()
 
@@ -288,7 +288,7 @@ reading = ui.read(form)
 assert reading.complete
 found = {element.name: element for element in reading.elements}
 same(names(form)[:4], ["Hazır", "Kaydet", "İletişim kutusu aç", "Kapalı düğme"])
-assert "NeuroX form denemesi" not in found and "Kapat" not in found  # başlık çubuğu
+assert "Doti form denemesi" not in found and "Kapat" not in found  # başlık çubuğu
 roles = {"Hazır": Role.TEXT, "Kaydet": Role.BUTTON, "Otomatik güncelle": Role.CHECK, "Ad": Role.EDIT,
          "Renk": Role.COMBO, "Satır 1": Role.ITEM}
 same({name: found[name].role for name in roles}, roles)
@@ -599,7 +599,7 @@ same(is_at(row), False)
 same(ui.press(row.key), True)
 eventually(lambda: ui.current(status.key).name, "SEÇİLDİ: Satır 5")
 
-from neurox.desktop import uia
+from doti.desktop import uia
 handle = uia._user32.FindWindowExW(form, None, None, "Sil B")
 row = find("Satır 2")
 same(uia._click_message(handle, row.box), False)  # görünen bölümü yok, orada başka bir denetim var

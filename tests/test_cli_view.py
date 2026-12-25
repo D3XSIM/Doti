@@ -6,13 +6,13 @@ from pathlib import Path
 import pytest
 from rich.console import Console
 
-from neurox.app.display import clean, visible
-from neurox.cli.view import DenyAll, View
-from neurox.core.events import Answer, ApprovalRequest, Notice, ToolFinished, TurnFinished
-from neurox.core.messages import ToolCall
-from neurox.core.permissions import Rule
-from neurox.providers.base import TextDelta
-from neurox.tools.base import Action, ActionKind, ToolResult
+from doti.app.display import clean, visible
+from doti.cli.view import DenyAll, View
+from doti.core.events import Answer, ApprovalRequest, Notice, ToolFinished, TurnFinished
+from doti.core.messages import ToolCall
+from doti.core.permissions import Rule
+from doti.providers.base import TextDelta
+from doti.tools.base import Action, ActionKind, ToolResult
 
 
 def make(*answers):

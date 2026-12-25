@@ -26,19 +26,19 @@ import winreg
 from datetime import datetime
 from pathlib import Path
 
-from neurox.core.agent import Agent, AgentConfig
-from neurox.core.config import PermissionRules, home_dir
-from neurox.core.events import Answer, ApprovalAnswer, ApprovalRequest, Notice, ToolFinished
-from neurox.core.paths import fold
-from neurox.core.permissions import Decision, Mode, PermissionEngine, Verdict
-from neurox.core.undo import UndoStore
-from neurox.desktop import guard, windows
-from neurox.desktop.session import Desktop, place
-from neurox.desktop.types import Window
-from neurox.providers.base import Provider, TextDelta
-from neurox.tools.apps import OpenTool
-from neurox.tools.base import ActionKind, ToolContext, ToolError, ToolRegistry
-from neurox.tools.desktop import OpenSetTool, desktop_set
+from doti.core.agent import Agent, AgentConfig
+from doti.core.config import PermissionRules, home_dir
+from doti.core.events import Answer, ApprovalAnswer, ApprovalRequest, Notice, ToolFinished
+from doti.core.paths import fold
+from doti.core.permissions import Decision, Mode, PermissionEngine, Verdict
+from doti.core.undo import UndoStore
+from doti.desktop import guard, windows
+from doti.desktop.session import Desktop, place
+from doti.desktop.types import Window
+from doti.providers.base import Provider, TextDelta
+from doti.tools.apps import OpenTool
+from doti.tools.base import ActionKind, ToolContext, ToolError, ToolRegistry
+from doti.tools.desktop import OpenSetTool, desktop_set
 
 OPEN_SECONDS, CLOSE_SECONDS = 10, 5
 CALC, NOTEPAD, SETTINGS, EXPLORER = "calculatorapp.exe", "notepad.exe", "systemsettings.exe", "explorer.exe"
@@ -222,7 +222,7 @@ def problems_of(task: dict, desktop: Desktop, folder: Path, answer: str, before:
 async def run_task(provider: Provider, task: dict, thinking: bool) -> dict:
     if await asyncio.to_thread(windows_of, task["program"]):
         return skipped(task, f"{task['program']} zaten açık; penceresini kapatıp yeniden dene")
-    with tempfile.TemporaryDirectory(prefix="neurox-masaustu-", ignore_cleanup_errors=True) as name:
+    with tempfile.TemporaryDirectory(prefix="doti-masaustu-", ignore_cleanup_errors=True) as name:
         root = Path(name).resolve()  # noqa: ASYNC240
         folder = root / "deneme"
         folder.mkdir()

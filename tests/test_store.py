@@ -3,14 +3,14 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from neurox.core import store as store_module
-from neurox.core.messages import Image, Message, ProviderState, ToolCall
-from neurox.core.store import MAX_NOTES, Job, Store, StoreError, dump_messages, load_messages
+from doti.core import store as store_module
+from doti.core.messages import Image, Message, ProviderState, ToolCall
+from doti.core.store import MAX_NOTES, Job, Store, StoreError, dump_messages, load_messages
 
 
 @pytest.fixture
 def store(tmp_path):
-    return Store(tmp_path / "neurox.db")
+    return Store(tmp_path / "doti.db")
 
 
 def test_messages_survive_being_saved(store, tmp_path):
@@ -68,7 +68,7 @@ def test_notes(store):
 
 
 def test_instructions_are_accepted_per_content(store, tmp_path):
-    path = tmp_path / "NEUROX.md"
+    path = tmp_path / "DOTI.md"
     assert store.instructions_accepted(path, "1") is None
     store.accept_instructions(path, "1", True)
     assert store.instructions_accepted(path, "1") is True

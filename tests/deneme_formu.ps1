@@ -1,7 +1,7 @@
 ﻿# Testlerin kullandığı örnek pencere; yalnızca gizli masaüstünde açılır (tests/hidden_desktop.py).
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $form = New-Object Windows.Forms.Form
-$form.Text = 'NeuroX form denemesi'; $form.ClientSize = '520,420'; $form.Font = New-Object Drawing.Font 'Segoe UI', 10
+$form.Text = 'Doti form denemesi'; $form.ClientSize = '520,420'; $form.Font = New-Object Drawing.Font 'Segoe UI', 10
 function Add-Control($type, $text, $x, $y, $width) {
     $control = New-Object "Windows.Forms.$type"
     $control.Text = $text; $control.Location = "$x,$y"; $control.Width = $width

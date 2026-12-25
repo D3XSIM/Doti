@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from hidden_desktop import run_hidden
 
-from neurox.gui.single import SingleInstance
+from doti.gui.single import SingleInstance
 
 _PAGE = """<!doctype html><meta charset="utf-8"><title>Deneme</title>
 <select><option>bir<option>iki</select>
@@ -35,11 +35,11 @@ import psutil
 # Başka bir programın kurduğu değişken, izin penceresine hata ayıklama kapısı açamamalı.
 os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = "--remote-debugging-port=48123"
 
-from neurox.desktop import guard, windows
-from neurox.gui import shell as module
+from doti.desktop import guard, windows
+from doti.gui import shell as module
 
 user32 = windows._user32
-# Gerçek kısayollar açık bir NeuroX'te olabilir. Her test dosyası başka tuş alır, birlikte koşarlar.
+# Gerçek kısayollar açık bir Doti'de olabilir. Her test dosyası başka tuş alır, birlikte koşarlar.
 guard._STOP_KEY, module._SHOW_KEY = 0x83, 0x82
 page = Path(__file__).parent / "sayfa ğ"
 page.mkdir()
@@ -124,14 +124,14 @@ def talk(trial):
 
 ESCAPES = {
     "adres": "location.href = 'https://kotu.example/'",
-    "benzer adres": "location.href = 'https://neurox.example.kotu.example/'",
-    "şifresiz": "location.href = 'http://neurox.example/index.html'",
-    "program": "location.href = 'neurox-deneme:x'",
+    "benzer adres": "location.href = 'https://doti.example.kotu.example/'",
+    "şifresiz": "location.href = 'http://doti.example/index.html'",
+    "program": "location.href = 'doti-deneme:x'",
     "yeni pencere": "window.open('https://kotu.example/')",
-    "yeni pencereden program": "window.open('neurox-deneme:x')",
+    "yeni pencereden program": "window.open('doti-deneme:x')",
     "çerçeve": "add('iframe', {src: 'https://kotu.example/'})",
-    "çerçeveden program": "add('iframe', {src: 'neurox-deneme:x'})",
-    "indirme": "add('a', {href: URL.createObjectURL(new Blob(['x'])), download: 'neurox.txt'}).click()",
+    "çerçeveden program": "add('iframe', {src: 'doti-deneme:x'})",
+    "indirme": "add('a', {href: URL.createObjectURL(new Blob(['x'])), download: 'doti.txt'}).click()",
 }
 REQUESTS = {
     "bildirim": "Notification.requestPermission()",
@@ -294,7 +294,7 @@ def test_faulty_callback_is_survived_without_printing_the_message(seen: dict, ou
 
 def test_page_cannot_leave(seen: dict) -> None:
     assert len(seen["escapes"]) == 9
-    assert set(seen["escapes"].values()) == {"https://neurox.example/index.html"}, seen["escapes"]
+    assert set(seen["escapes"].values()) == {"https://doti.example/index.html"}, seen["escapes"]
     assert seen["new windows"] == 0
 
 
@@ -336,7 +336,7 @@ def test_only_close_ends_it(seen: dict) -> None:
 def test_crashed_page_returns_unless_it_keeps_crashing(seen: dict) -> None:
     back = [{"ready": "undefined"}, 2]
     assert (seen["page back"], seen["browser back"]) == (back, back)
-    assert seen["still ours"] == "https://neurox.example/index.html"
+    assert seen["still ours"] == "https://doti.example/index.html"
     assert "üst üste çöktü" in seen["crash"]
 
 
@@ -355,7 +355,7 @@ def test_second_start_wakes_the_first(tmp_path: Path) -> None:
     woken = threading.Semaphore(0)
     first = SingleInstance(tmp_path)
     code = (
-        "import sys; from pathlib import Path; from neurox.gui.single import SingleInstance;"
+        "import sys; from pathlib import Path; from doti.gui.single import SingleInstance;"
         "other = SingleInstance(Path(sys.argv[1])); print(other.first, other.wake()); other.close()"
     )
     try:
@@ -388,4 +388,4 @@ def test_each_folder_has_its_own_window(tmp_path: Path) -> None:
     assert after.first
     for each in (other, again, after):
         each.close()
-    assert not [thread for thread in threading.enumerate() if thread.name == "neurox-tek-pencere"]
+    assert not [thread for thread in threading.enumerate() if thread.name == "doti-tek-pencere"]

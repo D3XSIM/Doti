@@ -12,6 +12,7 @@ dependencies = [
     "google-genai>=3.12",
     "httpx[http2]>=0.29",
     "keyring>=25.7",
+    "mcp>=2.4.1",
     "openai>=3.74",
     "playwright>=1.66.1",
     "prompt-toolkit>=3.0.50",

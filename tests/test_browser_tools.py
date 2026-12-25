@@ -1391,7 +1391,8 @@ def test_closed_browser_opens_again(sites, tmp_path):
 
 
 def make(web, script, approver, mode=Mode.NORMAL):
-    registry = ToolRegistry([OpenSetTool()])
+    registry = ToolRegistry([])
+    registry.add(OpenSetTool(registry))
     registry.add_set(web.set)
     engine = PermissionEngine(PermissionRules(), web.folder, mode)
     return Agent(FakeProvider(script), registry, engine, web.ctx, approver, AgentConfig(max_steps=20))

@@ -137,6 +137,19 @@ class View:
                 self._line("")
                 self._thinking = False
 
+    def show_side(self, event: AgentEvent) -> None:
+        """Yardımcının (``alt_gorev``) yaptıkları; cevabı yazılmaz, onu asıl ajan kullanır."""
+        match event:
+            case ToolStarted(_, actions):
+                for summary in list(dict.fromkeys(a.summary for a in actions))[:3]:
+                    self._line(f"    ○ {clean(summary)}", "dim cyan")
+            case Notice():
+                self.show(event)
+
+    def show_text(self, title: str, text: str) -> None:
+        self._line("")
+        self.console.print(Panel(Text(visible(text)), title=title, border_style="yellow", title_align="left"))
+
     # --- onay -------------------------------------------------------------------------------
 
     async def approve(self, request: ApprovalRequest) -> ApprovalAnswer:

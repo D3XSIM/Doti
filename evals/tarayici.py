@@ -223,7 +223,8 @@ def _without_tls(address: str) -> str:
 def build_tools(browser: Browser) -> ToolRegistry:
     search, _ = fake_web(FOUND)
     web = {search.name: search, ReadPageTool.name: ReadPageTool()}
-    registry = ToolRegistry([*(web.get(tool.name, tool) for tool in core_tools()), OpenSetTool()])
+    registry = ToolRegistry([web.get(tool.name, tool) for tool in core_tools()])
+    registry.add(OpenSetTool(registry))
     registry.add_set(browser_set(browser))
     return registry
 

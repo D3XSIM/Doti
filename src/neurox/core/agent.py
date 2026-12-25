@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 from pydantic import ValidationError
 
@@ -38,7 +39,7 @@ from neurox.core.events import (
 )
 from neurox.core.messages import Image, Message, ToolCall, Usage, scrub
 from neurox.core.paths import fold
-from neurox.core.permissions import Mode, PermissionEngine, Rule, Verdict
+from neurox.core.permissions import Mode, PermissionEngine, Rule, Verdict, server_source
 from neurox.core.prompt import PLAN_NOTE, PLAN_OFF_NOTE, system_prompt
 from neurox.core.provenance import (
     Provenance,
@@ -48,6 +49,7 @@ from neurox.core.provenance import (
     target_names,
     work_text,
 )
+from neurox.core.store import dump_messages, load_messages
 from neurox.providers.base import (
     Completed,
     ErrorKind,
@@ -130,6 +132,9 @@ _STOPPED = (
     "gerekirse önce sonucu kontrol et."
 )
 _NOT_STARTED = "Kullanıcı durdurdu; bu işlem hiç başlamadı."
+_CLOSED = (
+    "NeuroX bu işlem sürerken kapandı. Yapılıp yapılmadığı bilinmiyor; gerekirse önce sonucu kontrol et."
+)
 _TICKING = re.compile(r"\d+(?::\d\d)+|\d+ ?(?:dakika|dk|saniye|sn)\b", re.IGNORECASE)
 _DECIDES = re.compile(  # geri alınabilir ama yanındaki kayda işler
     r"\b(?:onayla|iptal|kabul|reddet|ret\b|engelle|arsivle|tasi|sikayet|begen|takip|puan|approve|accept|reject|decline"
@@ -216,6 +221,18 @@ class _Turn:
     granted: list[Rule] = field(default_factory=list)  # kullanıcının bu turda verdiği kurallar
 
 
+def _check_cloud(provider: Provider, touched_local_only: bool, read_screen: bool) -> None:
+    if provider.is_cloud and touched_local_only:
+        raise LocalOnlyError(
+            'Bu sohbette "yalnızca yerel" bir klasörden içerik var. Bulut modeli için yeni sohbet aç.'
+        )
+    if provider.is_cloud and read_screen:
+        raise LocalOnlyError(
+            'Bu sohbette bir pencere okundu; içinde "yalnızca yerel" bir klasörün içeriği görünmüş olabilir. '
+            "Bulut modeli için yeni sohbet aç."
+        )
+
+
 class Agent:
     def __init__(
         self,
@@ -226,7 +243,9 @@ class Agent:
         approver: Approver,
         config: AgentConfig | None = None,
         save_rules: Callable[[Sequence[Rule]], None] | None = None,
+        notes: Callable[[bool], str] = lambda _cloud: "",
     ) -> None:
+        """``notes(bulut_mu)``: sistem talimatına eklenen hafıza ve proje talimatı."""
         self.provider = provider
         self.tools = tools
         self.permissions = permissions
@@ -240,7 +259,9 @@ class Agent:
         context.only_reads = lambda: self.permissions.mode is Mode.PLAN
         context.spelled = self.permissions.spelled
         context.meant_here = lambda cwd: self._provenance.meant_here(cwd)
-        context.open_set = tools.open_set
+        context.holds_local_only = lambda: self.permissions.touched_local_only or self.permissions.read_screen
+        context.open_set = self._open_set
+        context.named_server = self._named_server
         context.locate = self._locate
         context.enable_vision = lambda: self.provider.enable_vision()
         self.approver = approver
@@ -249,8 +270,11 @@ class Agent:
         self._save_rules = save_rules
         self._cloud_tokens = 0
         self._cloud_limit = self.config.cloud_token_limit
-        self._system = Message("system", system_prompt(context.cwd))
+        self._notes = notes
+        self._system = Message("system", self._system_text())
         self.history: list[Message] = []
+        self.title = ""  # sohbetin listede görünen adı: ilk istek
+        self.on_side_event: Callable[[AgentEvent], None] = lambda _event: None  # yardımcının yaptıkları
         self._told_plan = False
         self._request = ""
         self._request_images: list[Image] = []
@@ -275,20 +299,44 @@ class Agent:
         self._provenance = Provenance()
         self._did.clear()
         self._told_plan = False
+        self.title = ""
+        self._system = Message("system", self._system_text())
         self._forget_counts()
 
+    def snapshot(self) -> dict[str, Any]:
+        """Sohbeti sonra sürdürmek için gereken her şey."""
+        return {
+            "history": dump_messages(self.history),
+            "title": self.title,
+            "told_plan": self._told_plan,
+            "did": list(self._did),
+            "undo": self.context.session_id,
+            "permissions": self.permissions.snapshot(),
+            "provenance": self._provenance.snapshot(),
+        }
+
+    def restore(self, saved: dict[str, Any]) -> None:
+        """``snapshot`` ile saklanan sohbeti açar; "yalnızca yerel" içerik taşıyanı bulut modelinde açmaz."""
+        _check_cloud(self.provider, *self.permissions.private_in(saved["permissions"]))
+        self.reset()
+        self.permissions.restore(saved["permissions"])
+        self.history = load_messages(saved["history"])
+        self.title, self._told_plan = saved["title"], saved["told_plan"]
+        self._did.extend(saved["did"])
+        self.context.session_id = saved["undo"]
+        self._provenance.restore(saved["provenance"])
+        self._system = Message("system", self._system_text())
+        self._close_open_calls(_CLOSED)
+
+    def _system_text(self) -> str:
+        return system_prompt(self.context.cwd, self._notes(self.provider.is_cloud))
+
     def set_provider(self, provider: Provider) -> None:
-        if provider.is_cloud and self.permissions.touched_local_only:
-            raise LocalOnlyError(
-                'Bu sohbette "yalnızca yerel" bir klasörden içerik var. Bulut modeline geçmek için '
-                "önce yeni sohbet aç."
-            )
-        if provider.is_cloud and self.permissions.read_screen:
-            raise LocalOnlyError(
-                'Bu sohbette bir pencere okundu; içinde "yalnızca yerel" bir klasörün içeriği görünmüş '
-                "olabilir. Bulut modeline geçmek için önce yeni sohbet aç."
-            )
+        if not self.history:
+            self.permissions.touched_local_only = False  # oradaki proje talimatı sayılmıştı, henüz gitmedi
+        _check_cloud(provider, self.permissions.touched_local_only, self.permissions.read_screen)
         self.provider = provider
+        self._system = Message("system", self._system_text())
         self._density = 1.0  # sağlayıcının saydığı token / bizim tahminimiz
         self._window_guess = 0  # boyutunu bildirmeyen sunucuda taşma yaşanınca öğrenilen sınır
         self._forget_counts()
@@ -304,11 +352,7 @@ class Agent:
         text = scrub(text)
         self._turn = turn = _Turn(history=list(self.history), told_plan=self._told_plan)
         self._request, self._request_images = text, list(images)
-        self._provenance.hear(text)
-        self.permissions.hear(text)
-        self.context.opened.clear()
-        self.context.failed.clear()
-        self.context.reminded.clear()
+        self._hear(text)
         self.context.step = self.context.step[0] + 1, 0
         self.history.append(Message("user", self._with_mode_note(text), images=list(images)))
         try:
@@ -321,6 +365,15 @@ class Agent:
             yield TurnFinished("hata")
         finally:
             self._close_open_calls()
+
+    def _hear(self, text: str) -> None:
+        """Kullanıcının kendi sözü: adını andığı dosya ve adresler ona sorulmadan kullanılabilir."""
+        self._provenance.hear(text)
+        self.permissions.hear(text)
+        self.context.opened.clear()
+        self.context.failed.clear()
+        self.context.reminded.clear()
+        self.title = self.title or " ".join(text.split())[:80]
 
     def _drop_turn(self, turn: _Turn) -> Notice:
         """Reddedilen istek geçmişte kalırsa servis sonraki zararsız istekleri de reddeder."""
@@ -338,7 +391,7 @@ class Agent:
         self._told_plan = planning
         return f"{PLAN_NOTE if planning else PLAN_OFF_NOTE}\n\n{text}"
 
-    def _close_open_calls(self) -> None:
+    def _close_open_calls(self, unknown: str = _NOT_STARTED) -> None:
         """Yarıda kesilen turda cevapsız araç çağrısı kalırsa sonraki istek geçersiz olur."""
         for index in range(len(self.history) - 1, -1, -1):
             message = self.history[index]
@@ -347,9 +400,9 @@ class Agent:
                 for call in message.tool_calls:
                     if call.id not in answered:
                         interrupted, state = self._interrupted
-                        text = state if call.id == interrupted else _NOT_STARTED
+                        text = state if call.id == interrupted else unknown
                         # Aracın notunda sayfa ya da pencere yazısı bulunabilir.
-                        quoted = text not in (_STOPPED, _NOT_STARTED)
+                        quoted = text not in (_STOPPED, unknown)
                         self._add_result(call, ToolResult(text, is_error=True, quoted=quoted))
                 return
             if message.role != "tool":
@@ -592,6 +645,7 @@ class Agent:
         room = self._limit() / self._density - self._estimate_fixed()
         limit = int(room * 0.9 * CHARS_PER_TOKEN)
         message = compacted(summary, self._request, fresh, limit, self._request_images)
+        self._system = Message("system", self._system_text())  # bu sohbette eklenen notlar özete girmeyebilir
         self._told_plan = False  # plan notu da özetlenen geçmişteydi
         message.text = self._with_mode_note(message.text)
         self.history = [message]
@@ -670,6 +724,16 @@ class Agent:
             self._window_guess = max(int(asked / 1.2), 2048)
 
     # --- araçlar ----------------------------------------------------------------------------
+
+    async def _open_set(self, name: str) -> str:
+        if await self.tools.connect_set(name):  # sunucunun yazdığı araç açıklamaları da modele gider
+            self.permissions.note_web(server_source(name))
+        return self.tools.open_set(name)
+
+    def _named_server(self) -> str:
+        words = re.findall(r"[\w-]+", fold(self._request))
+        names = self.tools.waiting_servers()
+        return next((name for name in names if any(word.startswith(name) for word in words)), "")
 
     def _add_result(self, call: ToolCall, result: ToolResult, actions: Sequence[Action] = ()) -> None:
         note = ""
@@ -804,7 +868,10 @@ class Agent:
 
     async def _prepare(self, call: ToolCall):
         if hidden := self.tools.set_of(call.name):  # model aracı önceki konuşmadan ya da özetten hatırlıyor
-            self.tools.open_set(hidden)
+            try:
+                await self._open_set(hidden)
+            except ToolError as error:
+                return ToolResult(str(error), True)
         tool = self.tools.get(call.name)
         if tool is None:
             return ToolResult(

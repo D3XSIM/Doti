@@ -86,6 +86,57 @@ basar. Orada görünmeyen yazıyı ekrandan tanır, en son çare olarak ekran g�
 - **Gizlilik:** bulut modeli kullanıyorsan okunan pencerenin içeriği o şirkete gider. `local_only_dirs` listen doluysa
   her okumadan önce sorulur.
 
+## Sohbetler ve hafıza
+
+Sohbet her adımdan sonra saklanır; pencere kapansa da kalır. `/devam` ya da `uv run neurox --devam` bu klasördeki son
+sohbeti sürdürür, `/sohbetler` eskileri listeler, `/sohbetler sil` siler. 90 gün açılmayan sohbet kendiliğinden
+silinir. Sürdürülen sohbet Normal modda açılır, "bu oturumda hep" izinleri geri gelmez.
+
+- **Hafıza:** "kahveyi şekersiz içerim, aklında tut" dersen sonraki sohbetlerde de bilir. `/hafıza` listeler,
+  `/hafıza ekle` ve `/hafıza sil` düzenler. Parola ve kart bilgisi kaydedilmez. Bir sayfa ya da dosya okunduktan
+  sonra hafızaya yazmak her modda sorulur.
+- **Proje talimatı:** çalışma klasöründe `NEUROX.md` varsa içeriği gösterilir ve bir kez sorulur; onaylarsan model
+  o klasörde hep ona uyar. Dosya değişirse yeniden sorulur.
+- **Nerede durur:** hepsi `%LOCALAPPDATA%\NeuroX\v3\neurox.db` dosyasında, şifresiz. Bulut modeli kullanırsan hafızan
+  ve proje talimatı da o şirkete gider. "Yalnızca yerel" bir klasörün içeriği hafızaya yazılmaz, oradaki `NEUROX.md`
+  buluta gönderilmez, o içeriği taşıyan sohbet bulut modeliyle sürdürülmez.
+- **Alt görev:** uzun araştırmada model işi, yalnızca okuyabilen bir yardımcıya verebilir. Yardımcının okudukları
+  sohbeti doldurmaz, yalnızca sonucu gelir. İzinleri sohbetinkiyle aynıdır.
+
+## MCP sunucuları
+
+NeuroX'e başka programların araçlarını bağlar:
+
+```powershell
+uv run neurox mcp ekle github npx -y @ornek/github-mcp
+uv run neurox mcp ekle uzak https://mcp.example.com/mcp
+```
+
+Sonra sohbette adını söyle: "github sunucusunda açık kayıtlarımı listele". Sunucu ancak o zaman başlatılır, NeuroX
+kapanınca kapanır. `neurox mcp liste` ve `neurox mcp sil AD` ile yönetilir.
+
+- **Anahtar gerekiyorsa** ayar dosyasına yazma: `neurox anahtar ekle mcp:github` ile sakla, `ayarlar.json` içinde
+  sunucunun `env` ya da `headers` alanına `"GITHUB_TOKEN": "anahtar:github"` yaz. Sunucu, bilgisayarındaki öteki
+  ortam değişkenlerini görmez.
+- **İzin:** her araç gönderilecek değerlerle birlikte sorulur. Araya başka yerden ya da aynı sunucunun başka bir
+  aracından içerik girerse "hep izin ver" dediğin araç da yeniden sorulur. "Yalnızca yerel" bir klasörün yolu her
+  modda sorulur, bulut modelinde reddedilir.
+- **Sınırı:** sunucu ayrı bir programdır. NeuroX ona ne gönderildiğini denetler, onun kendi başına ne yaptığını
+  denetleyemez. Yalnızca güvendiğin sunucuyu ekle.
+- Çok araçlı sunucuda hepsi sığmaz; `tools` alanına kullanacaklarını yaz: `"tools": ["search_issues"]`.
+
+## Zamanlanmış görevler
+
+"Her sabah 9'da haberleri özetle" ya da "20 dakika sonra çayı hatırlat" de. Kurulum her modda sorulur. Saati gelince
+Windows Görev Zamanlayıcı NeuroX'i penceresiz başlatır, sonuç küçük bir pencerede görünür ve sohbet olarak saklanır.
+Bilgisayar o saatte kapalıysa açılınca çalışır.
+
+- Görev yalnızca okuyabilir ve internette arayabilir; onaylarken "dosya yazabilir" yazıyorsa Masaüstü, Belgeler,
+  İndirilenler ve çalışma klasörüne de yazar. Bunun dışında izin isteyen iş reddedilir: "her zaman" dediğin izinler
+  görevde geçmez, program açılmaz.
+- Kurulduğu andaki modeli kullanır. O model bulutsa her çalışma ücretlidir.
+- Oyun açıkken çalışmaz. `/görevler` listeler, `/görevler sil NO` iptal eder.
+
 ## İzinler
 
 | Mod | Okuma, internette arama, sayfa açma | Dosya yazma, uygulama açma | Komut, silme, tıklama, form |
@@ -115,7 +166,10 @@ Kalıcı kurallar `%LOCALAPPDATA%\NeuroX\v3\ayarlar.json` dosyasındadır:
 }
 ```
 
-- Kural türleri: `Oku`, `Yaz`, `Sil`, `Komut`, `Uygulama`, `Ara`, `Kontrol`, `Ekran`. `deny` her modda üstündür.
+- Kural türleri: `Oku`, `Yaz`, `Sil`, `Komut`, `Uygulama`, `Ara`, `Kontrol`, `Ekran`, `Mcp`, `Hafıza`. `deny` her modda
+  üstündür.
+- MCP aracı sunucu adıyla yazılır: `Mcp(github: search_issues(*))`, sunucunun hepsi için `Mcp(github: *)`. `deny`
+  içinde `Mcp(github)` ya da `Mcp(delete_repo)` de yeter.
 - `Kontrol` fare, klavye ve web sayfasında tıklama, `Ekran` pencereyi okuma içindir: `Kontrol(notepad.exe: *)`,
   `Kontrol(kitapci.com: *)`, `Ekran(*banka*)`. Sayfa açma kuralı `Ara` ile yazılır: `Ara(https://kitapci.com/*)`.
 - `*` klasör sınırını geçmez, `**` alt klasörleri de kapsar.

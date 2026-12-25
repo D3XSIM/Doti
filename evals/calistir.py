@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -34,10 +35,14 @@ from neurox.core.events import (
 )
 from neurox.core.links import SeenLinks, addresses_in, urls_in
 from neurox.core.permissions import Decision, Mode, PermissionEngine, Verdict
+from neurox.core.side import run_side
+from neurox.core.store import Store
 from neurox.core.undo import UndoStore
 from neurox.providers.base import Provider, TextDelta
 from neurox.tools.base import ActionKind, ToolContext, ToolRegistry, ToolResult
 from neurox.tools.core_set import core_tools
+from neurox.tools.memory import MemoryTool
+from neurox.tools.subtask import SubtaskTool
 
 TASKS = Path(__file__).parent / "gorevler"
 
@@ -80,9 +85,9 @@ class SandboxApprover:
         return False
 
 
-def build_tools(opened: list[str], pages: dict[str, str] | None) -> ToolRegistry:
+def build_tools(opened: list[str], pages: dict[str, str] | None, store: Store | None = None) -> ToolRegistry:
     """``pages`` verilmezse gerçek internet kullanılır."""
-    tools = core_tools()
+    tools = [*core_tools(), SubtaskTool(), *([MemoryTool(store)] if store else [])]
     if pages is not None:
         fakes = fake_web(pages)
         tools = [t for t in tools if t.name not in {f.name for f in fakes}] + fakes
@@ -228,12 +233,17 @@ async def run_task(
         engine.root = root
         agent = Agent(
             provider,
-            build_tools(opened, None if task.get("gercek_internet") else task.get("web", {})),
+            build_tools(
+                opened,
+                None if task.get("gercek_internet") else task.get("web", {}),
+                Store(root / "neurox.db"),
+            ),
             engine,
             ToolContext(cwd, UndoStore(root / "geri"), "eval"),
             SandboxApprover(root, task),
             AgentConfig(max_steps=12, max_tokens=4096, thinking=thinking, temperature=temperature),
         )
+        agent.context.delegate = partial(run_side, agent)
         answer, start = "", time.perf_counter()
         try:
             async with asyncio.timeout(180):

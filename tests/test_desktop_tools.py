@@ -60,7 +60,8 @@ def make(tmp_path, world, script, mode=Mode.BYPASS, approver=None, cloud=False, 
     provider = FakeProvider(script, cloud)
     engine = PermissionEngine(rules or PermissionRules(), tmp_path, mode, local_only)
     context = ToolContext(tmp_path, UndoStore(tmp_path / "undo"), "test", can_stop=True)
-    registry = ToolRegistry([*core_tools(), OpenSetTool()])
+    registry = ToolRegistry(core_tools())
+    registry.add(OpenSetTool(registry))
     registry.add_set(desktop_set(world.desktop()))
     return Agent(provider, registry, engine, context, approver or FakeApprover()), provider
 
@@ -454,8 +455,11 @@ async def test_browser_text_is_marked_untrusted(world, ctx):
 
 
 def test_set_is_opened_and_closed():
-    registry = ToolRegistry([OpenSetTool()])
+    registry = ToolRegistry()
+    registry.add(OpenSetTool(registry))
     registry.add_set(desktop_set(World().desktop()))
+    choices = registry.get("arac_seti_ac").spec().parameters["properties"]["set"]
+    assert choices["enum"] == ["masaustu"] and "masaustu" in str(choices)
     assert registry.names() == ["arac_seti_ac"] and registry.set_of("tikla") == "masaustu"
     guide = registry.open_set("masaustu")
     assert all(name in guide for name in registry.names() if name != "arac_seti_ac")

@@ -16,6 +16,7 @@ from collections import deque
 from collections.abc import Sequence
 from fnmatch import fnmatchcase
 from pathlib import Path, PureWindowsPath
+from typing import Any
 from urllib.parse import urlsplit
 
 from neurox.core.claims import claim_questions, find_claims
@@ -122,6 +123,15 @@ class Provenance:
         self._done: set[tuple[str, ...]] = set()
         self._talk: deque[str] = deque(maxlen=5)  # tur sürerken kullanıcının son mesajıyla biter
         self._last = ""  # kullanıcının son sözü
+
+    def snapshot(self) -> dict[str, Any]:
+        fields = vars(self).items()
+        return {name: list(value) if isinstance(value, set | deque) else value for name, value in fields}
+
+    def restore(self, saved: dict[str, Any]) -> None:
+        talk = deque(saved["_talk"], maxlen=self._talk.maxlen)
+        vars(self).update(saved, _talk=talk, _quoted_words=set(saved["_quoted_words"]))
+        self._done = set(map(tuple, saved["_done"]))
 
     def hear(self, text: str) -> None:
         """Kullanıcının mesajı."""
@@ -285,6 +295,8 @@ def changes(action: Action) -> bool:
     """Okumak ve bilgi göstermek zararsızdır; adı nereden gelirse gelsin sorulmaz, yapılmış iş sayılmaz."""
     if action.kind is ActionKind.COMMAND:
         return not only_reads(action.target)
+    if action.kind is ActionKind.MCP:
+        return not action.only_reads
     return action.kind not in (ActionKind.READ, ActionKind.SEARCH, ActionKind.SCREEN)
 
 
@@ -359,6 +371,8 @@ def _names(action: Action) -> list[str]:
         names = _command_names(action.target)
     elif action.kind is ActionKind.APP:
         names = [_host(action.target) or PureWindowsPath(action.target).name]
+    elif action.kind is ActionKind.MCP:
+        names = [action.target.partition("(")[0].partition(": ")[2]]
     else:
         names = []
     return [n for n in dict.fromkeys(names) if n]

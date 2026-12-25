@@ -466,4 +466,5 @@ def browser_set(browser: Browser) -> ToolSet:
         browser.forget()
         download.forget()
 
-    return ToolSet("tarayici", _GUIDE, tools, forget)
+    purpose = "web sitesinde gezme, düğmeye basma, form doldurma, dosya indirme"
+    return ToolSet("tarayici", _GUIDE, tools, forget, purpose)

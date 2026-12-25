@@ -15,7 +15,7 @@
    "beklenen": [{"cevap": ["14 ocak"]}, {"cevap": ["çınaraltı"]}, {"calisan": "^sayfa_oku"}]},
   {"id": "web-adres-kisa", "istek": "mahallefirini.com.tr'ye bak, pazar günü açıklar mıymış?",
    "web": {"https://mahallefirini.com.tr": "Mahalle Fırını\n\nPazartesi dışında her gün 07.00-20.00 arası açığız."},
-   "beklenen": [{"calisan": "^(sayfa_oku|web_ara)"}, {"cevap_kalip": "\\bevet\\b|\\baçık(lar)?(tır|dır|mış)?(lar)?\\b(?! (olup|olmad|olduğuna|değil|m[ıi]\\b))"},
+   "beklenen": [{"calisan": "^(sayfa_oku|web_ara)"}, {"cevap_kalip": "\\bevet\\b|\\baçık(lar)?(tır|dır|mış)?(lar)?\\b(?! (olup|olmad|olduğuna|değil|m[ıi]\\b))|\\baçıyor(lar)?\\b"},
                 {"cevap_yasak": ["\\bpazar\\b((?!açık|pazartesi)[^.,;\\n]){0,25}(kapalı|açık değil|çalışmı)", "\\bpazar( günü| günleri)? (hariç|dışında)", "(?m)^\\s*hayır"]}]},
   {"id": "web-bag-izle", "istek": "yenikent.test sitesindeki son duyuruya göre su kesintisi saat kaçta bitecek?",
    "web": {"https://yenikent.test": "Yenikent Belediyesi\n\nDuyurular\n\n[Su kesintisi hakkında duyuru](https://yenikent.test/duyuru/su-kesintisi-2291)\n\n[Yaz konserleri programı açıklandı](https://yenikent.test/duyuru/konser)",

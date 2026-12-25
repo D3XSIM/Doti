@@ -360,7 +360,15 @@ async def test_edit_requires_unique_match(ctx: ToolContext) -> None:
     with pytest.raises(ToolError, match="satır 1, 2"):
         await run(ctx, "dosya_duzenle", yol="a.txt", eski="1", yeni="2")
     assert "2 yerde" in await run(ctx, "dosya_duzenle", yol="a.txt", eski="1", yeni=r"\1", hepsi=True)
+    with pytest.raises(ToolError, match="boş olamaz"):
+        await run(ctx, "dosya_duzenle", yol="a.txt", eski="", yeni="x")
     assert path.read_text() == "a=\\1\nb=\\1\n"
+
+
+async def test_editing_an_empty_file_fills_it(ctx):
+    (ctx.cwd / "a.txt").write_bytes(b"")
+    await run(ctx, "dosya_duzenle", yol="a.txt", eski="", yeni="bugün yağmur yağdı")
+    assert (ctx.cwd / "a.txt").read_text(encoding="utf-8") == "bugün yağmur yağdı"
 
 
 def test_edit_of_a_long_file_shows_the_change(ctx: ToolContext) -> None:

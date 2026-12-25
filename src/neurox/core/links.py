@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import re
 from collections.abc import Iterable
+from typing import Any
 from urllib.parse import quote, unquote, urlsplit
 
 _MAX_PLAIN = 60  # daha uzun bir adresin içine veri konmuş olabilir
@@ -133,6 +134,14 @@ class SeenLinks:
         self._sites: set[str] = set()  # kullanıcının adını yazdığı siteler
         self._hosts: set[str] = set()
         self._own: set[str] = set()  # modelin dosyaya ya da komuta yazdığı adresler
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            name: sorted(value) if isinstance(value, set) else value for name, value in vars(self).items()
+        }
+
+    def restore(self, saved: dict[str, Any]) -> None:
+        vars(self).update({name: type(value)(saved[name]) for name, value in vars(self).items()})
 
     def hear(self, text: str) -> None:
         """Kullanıcının elle yazdığı mesaj; "hurriyet.com.tr'yi oku" da adres sayılır."""

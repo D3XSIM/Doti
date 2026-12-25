@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 
 _SERVICE = "NeuroX"
 _ENV_VARS = {
@@ -13,6 +14,7 @@ _ENV_VARS = {
     "tavily": "TAVILY_API_KEY",  # model değil, isteğe bağlı arama servisi
 }
 _KNOWN = (*_ENV_VARS, "uyumlu")
+MCP_KEY = re.compile(r"mcp:[a-z0-9_-]{1,40}")  # MCP sunucusuna verilecek anahtar
 
 
 class KeyStoreError(Exception):
@@ -74,7 +76,7 @@ def mask(key: str) -> str:
 
 
 def _check(provider: str) -> str:
-    if provider not in _KNOWN:
+    if provider not in _KNOWN and not MCP_KEY.fullmatch(provider):
         raise KeyStoreError(f"Bilinmeyen sağlayıcı: {provider}. Seçenekler: {', '.join(_KNOWN)}")
     return provider
 

@@ -584,8 +584,6 @@ class EditTool(Tool[EditArgs]):
 
     @staticmethod
     def _check_args(args: EditArgs) -> None:
-        if not args.eski:
-            raise ToolError("eski boş olamaz. Dosyada geçen metni aynen yaz.")
         if args.eski == args.yeni:
             raise ToolError("eski ile yeni aynı; değişecek bir şey yok.")
 
@@ -594,6 +592,8 @@ class EditTool(Tool[EditArgs]):
         with _os_errors(path):
             data, decoded = _load_text(path, MAX_EDIT_BYTES, ctx)
         text = decoded.text
+        if text and not args.eski:  # boş dosyada ise "yerine yaz" demektir
+            raise ToolError("eski boş olamaz. Dosyada geçen metni aynen yaz.")
         pattern = _newline_tolerant(args.eski)
         starts = [m.start() for m in pattern.finditer(text)]
         if not starts:

@@ -1,13 +1,17 @@
 import sys
 import threading
+from datetime import datetime
 
 import pytest
 from fakes import FakeProvider, FakeTool, calls, says
 
 from neurox.cli import main as cli
 from neurox.cli.backend import Backend, server_of
-from neurox.core.config import Settings
+from neurox.core import schedule
+from neurox.core.config import Settings, logs_dir
+from neurox.core.instructions import read_instructions
 from neurox.core.messages import ToolCall
+from neurox.core.store import Job, Store
 from neurox.desktop import guard
 from neurox.providers import keys
 from neurox.tools import core_set
@@ -92,7 +96,7 @@ def one_shot(monkeypatch, tmp_path):
 
     monkeypatch.setattr(Backend, "open", open_fake)
     monkeypatch.setattr(guard, "EmergencyStop", FakeStop)
-    monkeypatch.setattr(core_set, "default_registry", lambda _browser: ToolRegistry([tool]))
+    monkeypatch.setattr(core_set, "default_registry", lambda *_: ToolRegistry([tool]))
     monkeypatch.chdir(tmp_path)
     return tool, FakeStop
 
@@ -123,3 +127,172 @@ def test_emergency_stop_ends_a_single_request(monkeypatch, one_shot, capsys):
     tool.run = stopped
     assert run(monkeypatch, "-p", "bak") == 1
     assert stop.made[0].closed and "Durduruldu" in capsys.readouterr().out
+
+
+# --- sohbeti sürdürme, NEUROX.md, MCP, görevler
+
+
+@pytest.fixture
+def model(monkeypatch, tmp_path):
+    """Sırayla verilen cevapları söyleyen sahte model; istekleri ``requests`` içinde kalır."""
+    provider = FakeProvider([])
+
+    async def open_fake(*_args, **_kw):
+        return provider
+
+    monkeypatch.setattr(Backend, "open", open_fake)
+    monkeypatch.chdir(tmp_path)
+    return provider
+
+
+def test_single_request_can_go_on_with_the_last_chat(monkeypatch, model, capsys):
+    model.script = [says("kedi"), says("kedi demiştim")]
+    assert run(monkeypatch, "--devam", "-p", "bir hayvan söyle") == 0
+    assert "sürdürülecek sohbet yok" in capsys.readouterr().out
+    assert run(monkeypatch, "--devam", "-p", "ne demiştin?") == 0
+    assert [m.text for m in model.requests[1][1:]] == ["bir hayvan söyle", "kedi", "ne demiştin?"]
+    [chat] = Store().chats()
+    assert chat.title == "bir hayvan söyle"
+
+
+def test_memory_reaches_the_model(monkeypatch, model):
+    Store().add_note("Kedisinin adı Pamuk.")
+    model.script = [says("Pamuk")]
+    run(monkeypatch, "-p", "kedimin adı ne?")
+    assert "#1 Kedisinin adı Pamuk." in model.requests[0][0].text
+
+
+def test_project_instructions_need_an_approval(monkeypatch, model, tmp_path, capsys):
+    path = tmp_path / "NEUROX.md"
+    path.write_text("Hep kısa yaz.\u202e", encoding="utf-8")
+    model.script = [says("a"), says("b"), says("c")]
+    run(monkeypatch, "-p", "selam")
+    out = capsys.readouterr().out
+    assert "Hep kısa yaz." in out and "\u202e" not in out and "kullanılmıyor" in out
+    assert "Hep kısa yaz." not in model.requests[0][0].text
+    Store().accept_instructions(path, read_instructions(tmp_path).digest, True)
+    run(monkeypatch, "-p", "selam")
+    assert "Hep kısa yaz." in model.requests[1][0].text
+    path.write_text("Hep uzun yaz.", encoding="utf-8")  # değişen dosya yeniden sorulur
+    run(monkeypatch, "-p", "selam")
+    assert "Hep uzun yaz." not in model.requests[2][0].text
+
+
+def test_closing_the_input_means_no(monkeypatch, model, tmp_path):
+    (tmp_path / "NEUROX.md").write_text("Hep kısa yaz.", encoding="utf-8")
+
+    class Closed:
+        async def prompt_async(self, *_args, **_kw):
+            raise EOFError
+
+    monkeypatch.setattr(cli, "_open_prompt", Closed)
+    model.script = [says("a")]
+    assert run(monkeypatch, "-p", "selam") == 0
+    assert "Hep kısa yaz." not in model.requests[0][0].text
+
+
+def test_instructions_in_a_local_only_folder_stay_here(monkeypatch, model, tmp_path):
+    path = tmp_path / "NEUROX.md"
+    path.write_text("Müşteri: Ayşe", encoding="utf-8")
+    Store().accept_instructions(path, read_instructions(tmp_path).digest, True)
+    settings = Settings.load()
+    settings.local_only_dirs = [str(tmp_path)]
+    settings.save()
+    model.script = [says("a"), says("b")]
+    run(monkeypatch, "-p", "selam")
+    assert "Ayşe" in model.requests[0][0].text
+    model.is_cloud = True
+    run(monkeypatch, "-p", "selam")
+    assert "Ayşe" not in str(model.requests[1])
+
+
+def test_servers_are_managed(monkeypatch, capsys):
+    add = ("mcp", "ekle", "github", "npx", "-y", "@ornek/github", "--salt-okunur")
+    assert run(monkeypatch, *add) == 0
+    assert run(monkeypatch, "mcp", "ekle", "uzak", "https://mcp.example/mcp") == 0
+    servers = Settings.load().mcp_servers
+    assert servers["github"].args == ["-y", "@ornek/github", "--salt-okunur"]
+    assert servers["uzak"].url == "https://mcp.example/mcp"
+    capsys.readouterr()
+    assert run(monkeypatch, "mcp", "liste") == 0
+    assert "github: npx -y @ornek/github --salt-okunur" in capsys.readouterr().out
+    assert run(monkeypatch, "mcp", "sil", "github") == 0 and run(monkeypatch, "mcp", "sil", "github") == 1
+    assert list(Settings.load().mcp_servers) == ["uzak"]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        ("Büyük Ad", "x"),
+        ("tarayici", "x"),
+        ("a", "http://uzak.example/mcp"),
+        ("a", "https://uzak.example/mcp", "--header", "x"),
+    ],
+)
+def test_wrong_servers_are_not_saved(monkeypatch, bad):
+    assert run(monkeypatch, "mcp", "ekle", *bad) == 1
+    assert not Settings.load().mcp_servers
+
+
+@pytest.fixture
+def job(monkeypatch, model, tmp_path):
+    shown = []
+    monkeypatch.setattr(schedule, "show_message", lambda *texts: shown.append(texts))
+    monkeypatch.setattr(guard, "game_running", lambda: "")
+    when = datetime(2027, 1, 4, 9)
+    number = Store().add_job(Job("çöpü hatırlat", tmp_path, "normal", "yerel", "m", when, "her gün"))
+    return str(number), shown
+
+
+def test_job_runs_without_a_console(monkeypatch, model, job):
+    number, shown = job
+    for name in ("stdin", "stdout", "stderr"):
+        monkeypatch.setattr(sys, name, None)
+    model.script = [says("Çöpü çıkarma zamanı!")]
+    assert run(monkeypatch, "gorev", "calistir", number) == 0
+    assert shown == [("NeuroX: çöpü hatırlat", "Çöpü çıkarma zamanı!")]
+    [done] = Store().unseen_jobs()
+    assert done.outcome == "Çöpü çıkarma zamanı!"
+    assert "Çöpü çıkarma" in (logs_dir() / f"gorev-{number}.txt").read_text(encoding="utf-8")
+    assert Store().chats()[0].title == "Görev: çöpü hatırlat"
+
+
+def test_job_cannot_do_what_needs_a_question(monkeypatch, model, job, tmp_path):
+    write = ToolCall("dosya_yaz", {"yol": "a.txt", "icerik": "x"})
+    model.script = [calls(write), says("izin yok")]
+    run(monkeypatch, "gorev", "calistir", job[0])
+    assert not (tmp_path / "a.txt").exists()
+
+
+def test_job_does_not_use_saved_permissions(monkeypatch, model, job, tmp_path):
+    settings = Settings.load()
+    settings.permissions.allow = [f"Yaz({tmp_path}/**)", "Uygulama(*)"]
+    settings.save()
+    write, start = (
+        ToolCall("dosya_yaz", {"yol": "a.txt", "icerik": "x"}),
+        ToolCall("uygulama_ac", {"ad": "calc"}),
+    )
+    model.script = [calls(write), calls(start), says("izin yok")]
+    run(monkeypatch, "gorev", "calistir", job[0])
+    answers = [m for m in model.requests[-1] if m.role == "tool"]
+    assert len(answers) == 2 and all(m.is_error for m in answers) and not (tmp_path / "a.txt").exists()
+
+
+def test_job_that_cannot_start_is_announced(monkeypatch, job):
+    Settings.path().write_text("{bozuk", encoding="utf-8")
+    assert run(monkeypatch, "gorev", "calistir", job[0]) == 1
+    [(title, text)] = job[1]
+    assert "çalışmadı" in title and "Ayar dosyası" in text
+
+
+def test_job_waits_while_a_game_is_open(monkeypatch, model, job):
+    monkeypatch.setattr(guard, "game_running", lambda: "oyun açık (cs2.exe)")
+    assert run(monkeypatch, "gorev", "calistir", job[0]) == 0
+    assert not model.requests and not job[1]
+    assert "oyun açık" in Store().unseen_jobs()[0].outcome
+
+
+def test_failed_job_is_announced(monkeypatch, model, job):
+    model.script = [RuntimeError("beklenmedik")]
+    assert run(monkeypatch, "gorev", "calistir", job[0]) == 1
+    assert "beklenmedik" in job[1][0][1]

@@ -33,6 +33,9 @@ class ActionKind(StrEnum):
     COMMAND = "Komut"
     INPUT = "Kontrol"  # fare, klavye, form
     SCREEN = "Ekran"  # pencere içeriğini ve ekran görüntüsünü okuma
+    MCP = "Mcp"  # kullanıcının bağladığı MCP sunucusundaki araç
+    MEMORY = "Hafıza"  # sonraki sohbetlerde de görülecek not
+    TASK = "Görev"  # Windows'un sonra kendiliğinden başlatacağı iş
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,7 +43,8 @@ class Action:
     """İzin motorunun gördüğü tek bir etki.
 
     ``target``: dosyada mutlak ve çözülmüş yol, komutta komutun tamamı, uygulamada adı/yolu, ekran ve
-    kontrolde ``program.exe: pencere ya da öğe``, web sayfasında ``site.com: başlık: öğe``.
+    kontrolde ``program.exe: pencere ya da öğe``, web sayfasında ``site.com: başlık: öğe``, MCP aracında
+    ``sunucu: araç alan=değer ...``.
     """
 
     kind: ActionKind
@@ -58,6 +62,7 @@ class Action:
     )
     beside: str = ""  # sayfada öğenin yanında yazan; geri sayım gibi kendiliğinden değişebilir
     page: str = ""  # öğenin bulunduğu sayfanın sitesi; çerçevede hedeftekinden başkadır
+    only_reads: bool = False  # MCP sunucusu bu aracın hiçbir şeyi değiştirmediğini söylüyor
 
 
 @dataclass(slots=True)
@@ -79,7 +84,7 @@ class ToolContext:
     # Kaynak yazması bu istekte hatırlatılan dosya → o sırada okunmuş sayfa sayısı
     reminded: dict[Path, int] = field(default_factory=dict)
     # Araç setini açar; modele gidecek açıklamayı döndürür. Bilinmeyen sette ``ToolError``.
-    open_set: Callable[[str], str] = lambda _name: ""
+    open_set: Callable[[str], Awaitable[str]] | None = None
     # Görüntüde tarif edilen şeyin kutusu (0-1000 arası x1, y1, x2, y2); görünmüyorsa ``None``.
     locate: Callable[[Image, str], Awaitable[tuple[float, float, float, float] | None]] | None = None
     can_stop: bool = False  # Ctrl+Alt+Esc dinleniyor; dinlenmiyorsa fare ve klavye kullanılmaz
@@ -90,12 +95,17 @@ class ToolContext:
     may_name: Callable[[str], bool] = lambda _window: True
     may_press: Callable[[str], bool] = lambda _element: True
     only_reads: Callable[[], bool] = lambda: False  # plan modu
+    holds_local_only: Callable[[], bool] = lambda: False  # sohbete "yalnızca yerel" içerik girmiş olabilir
+    # İşi temiz bağlamda, yalnızca okuyan bir yardımcıya yaptırır; yardımcının son cevabını döndürür.
+    delegate: Callable[[str], Awaitable[str]] | None = None
     # Kullanıcı çalışma klasörünü andı mı? Model onu sistem mesajında da görür.
     meant_here: Callable[[Path], bool] = lambda _cwd: True
     # uygulama_ac'ın açtığı, henüz kullanılmamış pencere; görülemediyse 0. Liste, çünkü bağlamın kopyaları da
     # görmeli.
     new_windows: list[int] = field(default_factory=list)
     step: tuple[int, int] = (0, 0)  # kaçıncı istek, modelin o istekteki kaçıncı mesajı
+    # Kullanıcının bu istekte adını andığı, henüz açılmamış MCP sunucusu
+    named_server: Callable[[], str] = lambda: ""
 
 
 @dataclass(slots=True)
@@ -148,9 +158,11 @@ class ToolSet:
     """Her istekte gönderilmeyen, ``arac_seti_ac`` ile açılan araçlar."""
 
     name: str
-    guide: str  # set açılınca modele giden kullanım bilgisi
+    guide: str | Callable[[], str]  # set açılınca modele giden kullanım bilgisi
     tools: Sequence[Tool]
     forget: Callable[[], None] = lambda: None  # yeni sohbette önceki sohbetten kalanı siler
+    purpose: str = ""  # modelin seti seçerken gördüğü açıklama
+    connect: Callable[[], Awaitable[None]] | None = None  # açılmadan önce ``tools`` listesini doldurur
 
 
 class ToolRegistry:
@@ -166,15 +178,35 @@ class ToolRegistry:
         self._tools[tool.name] = tool
 
     def add_set(self, tool_set: ToolSet) -> None:
+        if tool_set.name in self._sets:
+            raise ValueError(f"araç seti adı iki kez kullanıldı: {tool_set.name}")
         self._sets[tool_set.name] = tool_set
 
     def open_set(self, name: str) -> str:
         """Setin araçlarını modele açar ve nasıl kullanılacağını döndürür; açıksa yalnızca açıklar."""
+        tool_set = self._find_set(name)
+        for tool in tool_set.tools:
+            self._tools.setdefault(tool.name, tool)
+        return tool_set.guide if isinstance(tool_set.guide, str) else tool_set.guide()
+
+    async def connect_set(self, name: str) -> bool:
+        """Setin araçları başka bir programdan geliyorsa ona bağlanır ve ``True`` döndürür."""
+        if connect := self._find_set(name).connect:
+            await connect()
+        return connect is not None
+
+    def _find_set(self, name: str) -> ToolSet:
         if name not in self._sets:
             raise ToolError(f"{name!r} adında araç seti yok. Setler: {', '.join(self._sets) or 'yok'}")
-        for tool in self._sets[name].tools:
-            self._tools.setdefault(tool.name, tool)
-        return self._sets[name].guide
+        return self._sets[name]
+
+    def sets(self) -> list[ToolSet]:
+        return list(self._sets.values())
+
+    def waiting_servers(self) -> list[str]:
+        """Bağlanmamış ya da bağlanıp açılmamış MCP sunucuları."""
+        waiting = (s for s in self._sets.values() if not any(t.name in self._tools for t in s.tools))
+        return [s.name for s in waiting if s.connect]
 
     def close_sets(self) -> None:
         for tool_set in self._sets.values():
@@ -184,7 +216,12 @@ class ToolRegistry:
 
     def set_of(self, tool_name: str) -> str:
         """Bu araç henüz açılmamış bir setteyse setin adı, yoksa boş."""
-        sets = (s for s in self._sets.values() if any(t.name == tool_name for t in s.tools))
+
+        def has(s: ToolSet) -> bool:  # bağlanmamış sunucunun araçları henüz bilinmez
+            unknown = s.connect and not s.tools and tool_name.startswith(f"mcp_{s.name}_")
+            return bool(unknown) or any(t.name == tool_name for t in s.tools)
+
+        sets = sorted(filter(has, self._sets.values()), key=lambda s: -len(s.name))
         return next((s.name for s in sets if tool_name not in self._tools), "")
 
     def get(self, name: str) -> Tool | None:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import signal
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.formatted_text import StyleAndTextTuples
@@ -13,11 +13,15 @@ from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.key_binding import KeyBindings
 
 from neurox.cli.backend import Backend, BackendError
+from neurox.cli.log import ChatLog, chat_line
 from neurox.cli.view import View, clean
 from neurox.core.agent import Agent, LocalOnlyError
 from neurox.core.config import Settings, SettingsError
 from neurox.core.events import Notice, TurnFinished
+from neurox.core.paths import fold
 from neurox.core.permissions import Mode
+from neurox.core.schedule import ScheduleError
+from neurox.core.store import StoreError
 from neurox.core.undo import UndoError
 from neurox.desktop.guard import EmergencyStop
 from neurox.engine.catalog import LOCAL_MODELS, EngineError
@@ -25,6 +29,8 @@ from neurox.providers.base import ProviderError
 from neurox.providers.cloud import CLOUD_SERVICES
 from neurox.providers.keys import KeyStoreError
 from neurox.tools._job import finish_in_thread
+from neurox.tools.mcp import Connection
+from neurox.tools.schedule import delete_job, job_line
 
 # "İzinleri atla" yanlışlıkla açılmasın diye tuşla geçişte yok; /mod atla ile açılır.
 _CYCLE = [Mode.NORMAL, Mode.EDITS, Mode.PLAN]
@@ -43,7 +49,8 @@ _MODE_NAMES = {
 }
 _PROVIDERS = ["yerel", *CLOUD_SERVICES, "uyumlu"]
 _EXPECTED = (
-    BackendError, EngineError, KeyStoreError, LocalOnlyError, ProviderError, SettingsError, UndoError
+    BackendError, EngineError, KeyStoreError, LocalOnlyError, ProviderError, ScheduleError, SettingsError,
+    StoreError, UndoError
 )  # fmt: skip
 
 HELP = """/model [sağlayıcı] [model]   modeli değiştir (yerel, openai, gemini, claude, grok, uyumlu)
@@ -52,14 +59,30 @@ HELP = """/model [sağlayıcı] [model]   modeli değiştir (yerel, openai, gemi
 /izinler     izin kurallarını göster
 /düşünme     modelin düşünmesini aç/kapat
 /yeni        yeni sohbet
+/devam       bu klasördeki son sohbeti sürdür
+/sohbetler [sil]   eski sohbetlerden birini aç ya da sil
+/hafıza [ekle METİN | sil NO]   sonraki sohbetlerde de hatırlananlar
+/görevler [sil NO]   zamanlanmış görevler
+/mcp         bağlı MCP sunucuları
 /çık         kapat
 Çalışırken Ctrl+C işi durdurur. Ctrl+Alt+Esc hangi pencerede olursan ol durdurur; masaüstü
 kontrolü sürerken fareyi oynatman da onu durdurur."""
 
 
 class Chat:
-    def __init__(self, agent: Agent, backend: Backend, view: View, settings: Settings) -> None:
+    def __init__(
+        self,
+        agent: Agent,
+        backend: Backend,
+        view: View,
+        settings: Settings,
+        log: ChatLog,
+        servers: Sequence[Connection] = (),
+    ) -> None:
         self.agent = agent
+        self.log = log
+        self.store = log.store
+        self.servers = servers
         self.backend = backend
         self.view = view
         self.settings = settings
@@ -68,16 +91,20 @@ class Chat:
         self._prompt: PromptSession[str] = PromptSession(
             history=InMemoryHistory(), key_bindings=self._keys(), bottom_toolbar=self._toolbar
         )
+        # fold ile aranır: /YARDIM ve /yardım da olur.
         self._commands: dict[str, Callable[[str], Awaitable[None]]] = {
-            "yardım": self._help,
             "yardim": self._help,
             "model": self._model,
             "mod": self._mode,
             "geri-al": self._undo,
             "izinler": self._rules,
-            "düşünme": self._thinking,
             "dusunme": self._thinking,
             "yeni": self._new,
+            "devam": self._resume,
+            "sohbetler": self._chats,
+            "hafiza": self._memory,
+            "gorevler": self._jobs,
+            "mcp": self._mcp,
         }
 
     # --- girdi ------------------------------------------------------------------------------
@@ -124,7 +151,7 @@ class Chat:
             self._job.cancel()
 
     async def _read_lines(self) -> None:
-        self.view.console.print("NeuroX hazır. Ne yapayım? (/yardım)", style="bold")
+        self._greet()
         while True:
             try:
                 text = (await self._prompt.prompt_async("› ")).strip()
@@ -138,12 +165,22 @@ class Chat:
                 await self.turn(text)
                 continue
             name, _, rest = text[1:].partition(" ")
-            if name.casefold() in ("çık", "cik", "exit"):
+            if fold(name) in ("cik", "exit"):
                 return
             await self._run_command(name, rest.strip())
 
+    def _greet(self) -> None:
+        self.view.console.print("NeuroX hazır. Ne yapayım? (/yardım)", style="bold")
+        try:
+            for job in self.store.unseen_jobs():
+                self._say(f"Sen yokken çalışan görev: {job_line(job)}")
+            if not self.agent.history and (chats := self.log.recent(1)):
+                self._say(f"Son sohbet: {chat_line(chats[0])}. Sürdürmek için /devam")
+        except StoreError as error:
+            self._say(str(error), "uyarı")
+
     async def _run_command(self, name: str, rest: str) -> None:
-        command = self._commands.get(name)
+        command = self._commands.get(fold(name))
         if command is None:
             self._say(f"/{name} diye bir komut yok. /yardım yaz.", "uyarı")
             return
@@ -193,10 +230,12 @@ class Chat:
             nonlocal reason
             async for event in self.agent.run(text):
                 self.view.show(event)
+                self.log.follow(event)
                 if isinstance(event, TurnFinished):
                     reason = event.reason
 
         await self._guard(consume(), "Durduruldu.")
+        self.log.save()  # durdurulan tur bitiş olayı göndermez
         return reason
 
     async def _offer_plan(self) -> None:
@@ -215,8 +254,68 @@ class Chat:
         self.view.console.print(HELP, markup=False, highlight=False)
 
     async def _new(self, _: str) -> None:
-        self.agent.reset()
+        self.log.start_new()
         self._say("Yeni sohbet.")
+
+    async def _resume(self, _: str) -> None:
+        if chats := self.log.recent(1):
+            self.log.resume(chats[0])
+        else:
+            self._say("Bu klasörde sürdürülecek sohbet yok.")
+
+    async def _chats(self, action: str) -> None:
+        chats = self.log.recent()
+        if not chats:
+            self._say("Bu klasörde başka sohbet yok.")
+            return
+        deleting = fold(action) == "sil"
+        lines = [clean(chat_line(chat)) for chat in chats]
+        if deleting:
+            lines.append("Bütün klasörlerdeki bütün sohbetler")
+        choice = await self.view.choose(
+            "Silinecek (boş: vazgeç): " if deleting else "Aç (boş: vazgeç): ", lines
+        )
+        if choice is None:
+            return
+        if not deleting:
+            self.log.resume(chats[choice])
+        elif choice < len(chats):
+            self.store.delete_chats(chats[choice].id)
+            self._say("Sohbet silindi.")
+        elif await self.view.confirm("Bütün sohbetler kalıcı olarak silinsin mi?"):
+            self._say(f"{self.store.delete_chats()} sohbet silindi.")
+
+    async def _memory(self, rest: str) -> None:
+        action, _, value = rest.partition(" ")
+        if fold(action) == "ekle" and value.strip():
+            note = self.store.add_note(value)
+            self._say(f"Kaydedildi: #{note.number} {note.text}. Yeni sohbette geçerli olur.")
+        elif fold(action) == "sil" and value.strip().lstrip("#").isdecimal():
+            done = self.store.delete_note(int(value.strip().lstrip("#")))
+            self._say("Silindi. Açık sohbet onu hâlâ görüyor olabilir." if done else "Bu numarada not yok.")
+        elif rest:
+            self._say("Kullanım: /hafıza, /hafıza ekle METİN, /hafıza sil NO", "uyarı")
+        else:
+            self._say("\n".join(f"#{n.number} {n.text}" for n in self.store.notes()) or "Hafıza boş.")
+
+    async def _jobs(self, rest: str) -> None:
+        action, _, value = rest.partition(" ")
+        if fold(action) == "sil" and value.strip().isdecimal():
+            await asyncio.to_thread(delete_job, self.store, int(value))
+            self._say("Görev iptal edildi.")
+        elif rest:
+            self._say("Kullanım: /görevler, /görevler sil NO", "uyarı")
+        else:
+            self._say("\n".join(map(job_line, self.store.jobs())) or "Zamanlanmış görev yok.")
+
+    async def _mcp(self, _: str) -> None:
+        for connection in self.servers:
+            where = connection.server.url or connection.server.command
+            self._say(
+                f"{connection.name}: {where} ({'bağlı' if connection.is_open else 'gerekince bağlanır'})"
+            )
+        if not self.servers:
+            self._say("Bağlı MCP sunucusu yok. Eklemek için: neurox mcp ekle AD KOMUT")
 
     async def _undo(self, _: str) -> None:
         context = self.agent.context

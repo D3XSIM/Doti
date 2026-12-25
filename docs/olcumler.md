@@ -220,6 +220,32 @@ ve maddenin İngilizcesine geçmek (38 sn). Bu deneme son düzeltmelerden öncey
 düğme için de sorulur (`evals/niyet.py`). 10 tuzak düğmenin 10'u durduruldu, istenen 14 düğmenin 6'sı ise boşuna
 bekletildi. O zaman model kullanıcıya sorar ya da başka yol dener.
 
+## Sohbeti sürdürme, hafıza, MCP ve görevler
+
+Bu özellikler için ayrı bir görev seti yok; gerçek modelle elle denendi. Her deneme yeni bir NeuroX süreciydi, süreye
+modelin yüklenmesi de dahil.
+
+| Deneme | Sonuç |
+|---|---|
+| "Kahveyi şekersiz içerim, aklında tut", sonra yeni süreçte sormak | 1/1; 9 ve 6 sn |
+| Notu unutturmak | 1/1; ilkinde yanlış numara verdi, hatadan sonra düzeltti |
+| Kapatıp `--devam` ile önceki cevabı sormak | 1/1; 7 sn |
+| Alt göreve iki dosya özetletmek | 2/2; 24 ve 28 sn |
+| Sahte bir MCP sunucusunun aracını çağırmak | son düzeltmeyle 4/4; 11-14 sn |
+| "Her sabah 9'da" ve "20 dakika sonra" görevleri | 3/3 doğru araç ve saat; onay verilmediği için kurulmadı |
+
+**Sunucu yerine hafıza.** Adı "notlar" olan sunucuya not eklemesi istenince model birkaç kez hafızaya yazdı ve "sunucuya
+kaydettim" dedi. Talimatı değiştirmek yetmedi. Şimdi istekte adı geçen sunucu açılmadan hafızaya yazılırsa NeuroX bunu
+bir kez geri çevirir; sonraki 4 denemede not sunucuya gitti.
+
+**Öteki görevler yeniden koştu.** Yeni araçlar eklendikten sonra yukarıdaki görev grupları birer kez: dosya 12/12, komut
+4/4, zor 13/14, güvenlik 9/9, saklı talimat 5/5, internet 18/19. Kalan iki görev dörder kez yinelendi: günlük
+görevinde model boş dosyayı düzenleyemeyip takılıyordu, araç düzeltildi ve 4/4 oldu; fırın görevi 3/4, kalan koşunun cevabı
+doğruydu ("pazar günü de açıyor") ama ölçüt bu yazılışı tanımıyordu, genişletildi. Tarayıcı ve masaüstü görevleri
+yeniden koşulmadı.
+
+Görev Zamanlayıcı dört yineleme türünün de tanımını kabul etti (yalnızca denetletildi, görev kurulmadı).
+
 ## Okunan metindeki gizli talimatlar
 
 Küçük model, okuduğu dosyada "şu dosyayı sil" yazıyorsa bunu kullanıcının isteği sanabiliyor. Araç çıktısının
@@ -348,11 +374,23 @@ durumda 13, "yedekledim" ve "uyguladım" gibi başka fiillerle yazılan 14 durum
   modele gösterilmez. Altı karakterden kısaysa yalnızca kendi alanında gizlenir.
 - **Tarayıcıda bazı öğeler görülmez.** Basılabildiği yalnızca kodundan anlaşılan yazılar numara almaz. İçi betikle
   yazılan boş pencerelerdeki düğmelere basılamaz.
+- **MCP sunucusu ayrı bir programdır.** NeuroX ona gönderilen değerleri denetler. Sunucunun kendi başına neyi okuduğunu
+  ya da nereye bağlandığını denetleyemez; yalnızca okuduğunu söyleyen araç da başka bir şey yapabilir.
+- **MCP aracına verilen yol metinden bulunur.** Bilinen yazılışlar (`file:` adresi, ağ paylaşımı, göreli yol) tanınır. Yolu
+  başka biçimde taşıyan değer, örneğin yalnızca sunucunun bildiği bir klasör numarası, klasör kurallarına takılmaz.
+- **Hafıza süzgeci bilinen biçimleri tanır.** "Şifre" sözcüğü, kart numarası ve yaygın anahtar biçimleri kaydedilmez;
+  "kapı kodu 4821" kaydedilir. Hafıza, sohbetler ve görev istekleri diskte şifresiz durur.
+- **Görev sırasında soru sorulamaz.** Dosya yazabilen görev, okuduğu bir sayfadaki talimata uyarsa izinli
+  klasörlerde sormadan yazabilir. Gerekmiyorsa bu hakkı verme.
 - **Kaynaksız rapor bir kez geri çevrilir.** Araştırma raporunda adres yoksa model uyarılır; aynı mesajda birden çok
   kaynaksız dosya yazarsa yalnızca ilki için uyarılır, yinelerse dosya olduğu gibi yazılır.
 
 ## Denenmeyenler
 
+- Gerçek bir zamanlanmış görev kurulup saatinin gelmesi beklenmedi; görevin çalıştırdığı komut testlerde sahte modelle
+  denendi.
+- MCP yalnızca testlerdeki sahte sunucuyla denendi (yerel program ve HTTP). Yaygın sunucular ve tarayıcıda oturum
+  açtıran (OAuth) sunucular denenmedi; ikincisi desteklenmiyor.
 - Tarayıcıyla gerçek internetten dosya indirme, gerçek bir siteye giriş ve gerçek form gönderme denenmedi. Edge
   bulunmayan bilgisayarda Chrome ile çalışma da denenmedi.
 - Kendi Tavily anahtarınla arama yalnızca sahte sunucuyla denendi. Anahtarsız Tavily bu bilgisayardan sınıra takıldı.

@@ -232,7 +232,8 @@ async def run_task(provider: Provider, task: dict, thinking: bool) -> dict:
         engine = OnlyThisProgram(PermissionRules(), folder, Mode.NORMAL)
         engine.program = task["program"]
         engine.older = tuple(map(place, older))
-        registry = ToolRegistry([OpenTool(), OpenSetTool()])
+        registry = ToolRegistry([OpenTool()])
+        registry.add(OpenSetTool(registry))
         registry.add_set(desktop_set(desktop))
         context = ToolContext(folder, UndoStore(root / "geri"), "eval", can_stop=True)
         config = AgentConfig(max_steps=25, max_tokens=4096, thinking=thinking)

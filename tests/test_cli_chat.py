@@ -2,6 +2,7 @@ import asyncio
 import io
 import signal
 import threading
+from datetime import datetime
 
 import pytest
 from fakes import FakeApprover, FakeProvider, FakeTool, calls, says
@@ -11,11 +12,13 @@ from prompt_toolkit.output import DummyOutput
 from rich.console import Console
 
 from neurox.cli.chat import Chat
+from neurox.cli.log import ChatLog
 from neurox.cli.view import View
 from neurox.core.agent import Agent
 from neurox.core.config import PermissionRules, Settings
 from neurox.core.messages import ToolCall
 from neurox.core.permissions import Mode, PermissionEngine
+from neurox.core.store import Job, Store
 from neurox.core.undo import UndoStore
 from neurox.engine.catalog import LOCAL_MODELS
 from neurox.providers.base import ErrorKind, ProviderError
@@ -44,7 +47,8 @@ def make(tmp_path, script, answers=(), tools=(), mode=Mode.NORMAL, cloud=False):
         ToolContext(tmp_path, UndoStore(tmp_path / "undo"), "t"),
         FakeApprover(),
     )
-    return Chat(agent, None, view, Settings()), view.console.file
+    log = ChatLog(agent, Store(tmp_path / "neurox.db"), view)
+    return Chat(agent, None, view, Settings(), log), view.console.file
 
 
 async def until(condition):
@@ -55,7 +59,7 @@ async def until(condition):
 
 async def test_messages_and_exit(tmp_path, terminal):
     chat, out = make(tmp_path, [says("selam!")])
-    terminal.send_text("merhaba\r/yardım\r/uçur\r/çık\r")
+    terminal.send_text("merhaba\r/yardım\r/uçur\r/ÇIK\r")
     await asyncio.wait_for(chat.run(), 10)
     text = out.getvalue()
     assert "selam!" in text and "/geri-al" in text and "/uçur diye bir komut yok" in text
@@ -228,6 +232,7 @@ async def test_failed_model_switch_keeps_the_old_one(tmp_path, terminal):
 
 async def test_private_chat_does_not_leave_an_open_cloud_client(tmp_path, terminal):
     chat, _ = make(tmp_path, [])
+    chat.agent.history.append(says("maaşın 100").message)
     chat.agent.permissions.touched_local_only = True
     new = FakeProvider([], cloud=True)
     chat.backend = FakeBackend(new)
@@ -238,3 +243,42 @@ async def test_private_chat_does_not_leave_an_open_cloud_client(tmp_path, termin
 async def test_cloud_badge(tmp_path, terminal):
     chat, _ = make(tmp_path, [], cloud=True)
     assert any("BULUT" in text for _, text in chat._toolbar())
+
+
+# --- sohbetler, hafıza, görevler
+
+
+async def test_chat_list_opens_and_deletes(tmp_path, terminal):
+    first, _ = make(tmp_path, [says("bir")])
+    await first._stream("ilk sohbet")
+    chat, out = make(tmp_path, [], ["1", "2", "e"])
+    chat._greet()
+    assert "ilk sohbet" in out.getvalue()
+    await chat._run_command("sohbetler", "")
+    assert chat.agent.history == first.agent.history
+    await chat._run_command("yeni", "")
+    assert not chat.agent.history and len(chat.store.chats()) == 1
+    await chat._run_command("sohbetler", "sil")
+    assert chat.store.chats() == [] and "1 sohbet silindi" in out.getvalue()
+
+
+async def test_memory_command(tmp_path, terminal):
+    chat, out = make(tmp_path, [])
+    await chat._run_command("hafıza", "ekle Kedisinin adı Pamuk.")
+    await chat._run_command("hafıza", "")
+    assert "#1 Kedisinin adı Pamuk." in out.getvalue()
+    await chat._run_command("hafıza", "sil #1")
+    assert chat.store.notes() == []
+    await chat._run_command("hafıza", "sil hepsini")
+    assert "Kullanım" in out.getvalue()
+
+
+async def test_finished_job_is_announced_at_start(tmp_path, terminal):
+    chat, out = make(tmp_path, [])
+    when = datetime(2027, 1, 4, 9)
+    number = chat.store.add_job(Job("çöpü çıkar", tmp_path, "normal", "yerel", "m", when, "bir kez"))
+    chat.store.finish_job(number, "hatırlatıldı")
+    chat._greet()
+    assert "çöpü çıkar" in out.getvalue() and "hatırlatıldı" in out.getvalue()
+    await chat._run_command("görevler", "")
+    assert "Zamanlanmış görev yok" in out.getvalue()

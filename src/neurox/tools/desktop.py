@@ -8,7 +8,6 @@ import re
 import threading
 from collections.abc import Callable
 from dataclasses import replace
-from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -27,8 +26,18 @@ from neurox.desktop.rules import (
 )
 from neurox.desktop.session import NO_PATH, Button, Desktop, Direction, Outcome, Shown, describe, place
 from neurox.desktop.types import Halted, Role, Window
+from neurox.providers.base import ToolSpec
 from neurox.tools._job import finish_in_thread
-from neurox.tools.base import Action, ActionKind, Tool, ToolContext, ToolError, ToolResult, ToolSet
+from neurox.tools.base import (
+    Action,
+    ActionKind,
+    Tool,
+    ToolContext,
+    ToolError,
+    ToolRegistry,
+    ToolResult,
+    ToolSet,
+)
 
 _WINDOW = Field("", description="Pencerenin başlığından bir parça. Boş: öndeki ya da en son kullanılan")
 _FULL_PATH = re.compile(r"[A-Za-z]:[\\/]")
@@ -48,10 +57,7 @@ Dosya, komut ve web işlerini yine kendi araçlarıyla yap. Parola ve ödeme ala
 
 
 class OpenSetArgs(BaseModel):
-    set: Literal["masaustu", "tarayici"] = Field(
-        description="masaustu: açık programlarda tıklama, yazma, ekranı okuma. tarayici: web sitesinde "
-        "gezme, düğmeye basma, form doldurma, dosya indirme"
-    )
+    set: str
 
 
 class OpenSetTool(Tool[OpenSetArgs]):
@@ -59,15 +65,29 @@ class OpenSetTool(Tool[OpenSetArgs]):
     description = (
         "Ek araçları açar. Bir programın penceresinde düğmeye basmak, yazı yazmak, ayar değiştirmek ya da "
         "ekranda ne olduğuna bakmak için masaustu; bir sitede tıklamak, form doldurmak ya da dosya indirmek "
-        "için tarayici setini aç. Dosya işleri ve yalnızca okunacak web sayfası için gerekmez."
+        "için tarayici setini aç. Kullanıcı aşağıdaki setlerden birinin adını söylerse önce o seti aç. Dosya "
+        "işleri ve yalnızca okunacak web sayfası için gerekmez."
     )
     args_model = OpenSetArgs
+
+    def __init__(self, registry: ToolRegistry) -> None:
+        self._registry = registry
+
+    def spec(self) -> ToolSpec:
+        """Setler kullanıcının bağladığı MCP sunucularına göre değişir."""
+        spec, sets = super().spec(), self._registry.sets()
+        spec.parameters["properties"]["set"] |= {
+            "enum": [s.name for s in sets],
+            "description": ". ".join(f"{s.name}: {s.purpose}" for s in sets),
+        }
+        return spec
 
     def describe(self, args: OpenSetArgs, ctx: ToolContext) -> list[Action]:
         return []
 
     async def run(self, args: OpenSetArgs, ctx: ToolContext) -> ToolResult:
-        return ToolResult(ctx.open_set(args.set))
+        assert ctx.open_set is not None
+        return ToolResult(await ctx.open_set(args.set))
 
 
 class _DesktopTool[A: BaseModel](Tool[A]):
@@ -491,4 +511,10 @@ class ScrollTool(_DesktopTool[ScrollArgs]):
 def desktop_set(desktop: Desktop | None = None) -> ToolSet:
     desktop = desktop or Desktop()
     tools = (WindowsTool, LookTool, ClickTool, TypeTool, KeysTool, ScrollTool, PhotoTool)
-    return ToolSet("masaustu", _GUIDE, [tool(desktop) for tool in tools], desktop.forget)
+    return ToolSet(
+        "masaustu",
+        _GUIDE,
+        [tool(desktop) for tool in tools],
+        desktop.forget,
+        "açık programlarda tıklama, yazma, ekranı okuma",
+    )

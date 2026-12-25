@@ -29,7 +29,8 @@ _TITLE = "Doti"
 _ICON = Path(__file__).with_name("doti.ico")
 _SHOW_KEY = ord("N")
 _SIZE, _MIN_SIZE = (1100, 760), (420, 480)
-_DARK, _LIGHT = "#121212", "#ffffff"  # sayfa çizilene kadar; style.css'teki Canvas ile aynı
+_DARK, _LIGHT = "#0a0a0a", "#e9eced"  # style.css'teki --ground ile aynı
+_CAPTION_COLOR, _CAPTION_TEXT = 35, 36  # DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR
 _THEME_KEY = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
 _CRASH_SECONDS = 10.0  # bu kadar kısa arayla ikinci kez çöken sayfa yeniden açılmaz
 
@@ -46,6 +47,9 @@ _user32.GetForegroundWindow.restype = wintypes.HWND
 _user32.GetAncestor.argtypes, _user32.GetAncestor.restype = [wintypes.HWND, wintypes.UINT], wintypes.HWND
 _user32.IsIconic.argtypes = [wintypes.HWND]
 _user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+
+_dwmapi = ctypes.WinDLL("dwmapi")
+_dwmapi.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
 
 _log = logging.getLogger("doti")
 
@@ -194,10 +198,13 @@ class Shell:
         form.FormClosing += _guarded(self._on_closing)
         form.FormClosed += _guarded(self._remove_tray)
         self._add_tray()
+        self._paint_title()
 
+        from Microsoft.Win32 import SystemEvents
         from System.Drawing import Size
         from System.Windows.Forms import Screen
 
+        SystemEvents.UserPreferenceChanged += _guarded(self._paint_title)
         screen = Screen.FromControl(form).WorkingArea  # yüzde 150 ölçekli küçük ekrana sığmayabilir
         form.Size = Size(min(form.Width, screen.Width), min(form.Height, screen.Height))
         if self._closing:
@@ -319,6 +326,15 @@ class Shell:
         form.Activate()
         form.webview.Focus()
 
+    def _paint_title(self, *_: Any) -> None:
+        """Başlık çubuğu sayfanın devamı gibi durur. Bu renkleri bilmeyen Windows 10 çağrıyı yok sayar."""
+        if self._form is None:
+            return
+        page = _background()
+        for attribute, color in ((_CAPTION_COLOR, page), (_CAPTION_TEXT, _LIGHT if page == _DARK else _DARK)):
+            value = wintypes.DWORD(int.from_bytes(bytes.fromhex(color[1:]), "little"))
+            _dwmapi.DwmSetWindowAttribute(self._form.Handle.ToInt64(), attribute, ctypes.byref(value), 4)
+
     def _flash(self) -> None:
         info = _FlashInfo(hwnd=self._form.Handle.ToInt64(), dwFlags=_FLASHW_TRAY | _FLASHW_TIMERNOFG)
         info.cbSize = ctypes.sizeof(info)
@@ -358,7 +374,7 @@ def _forget_overrides() -> None:
 
 
 def _background() -> str:
-    """Koyu temada, sayfa çizilene kadar beyaz bir pencere parlamasın."""
+    """Sayfanın zemin rengi. Koyu temada, sayfa çizilene kadar beyaz bir pencere parlamasın."""
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _THEME_KEY) as key:
             is_light = winreg.QueryValueEx(key, "AppsUseLightTheme")[0]

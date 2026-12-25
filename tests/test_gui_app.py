@@ -68,7 +68,7 @@ def drive():
         page.reload()  # cevap bekleyen soru yenilenen sayfada da çıkar
         page.locator("dialog button", has_text="Hayır").click()
         page.locator(".note", has_text="Yerel model kurulu değil").wait_for()
-        result["folder"] = str(folder) in page.locator("#folder").inner_text()
+        result["folder"] = page.locator("#folder").get_attribute("aria-label") == f"Klasör: {folder}"
         handle = made[0]._form.Handle.ToInt64()
         made[0]._on_gui(made[0]._form.Close, wait=True)
         result["hidden"] = not windows._user32.IsWindowVisible(handle)

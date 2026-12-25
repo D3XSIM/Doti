@@ -19,12 +19,13 @@ from doti.core.prompt import PLAN_NOTE
 from doti.core.store import Job, Store
 from doti.engine.download import Progress
 from doti.gui import bridge as bridge_module
+from doti.gui import front
 from doti.gui.bridge import Bridge
 from doti.gui.protocol import MAX_TEXT
 from doti.providers import keys
 from doti.providers.base import Completed, TextDelta
 from doti.tools import core_set
-from doti.tools.base import ActionKind, ToolRegistry
+from doti.tools.base import Action, ActionKind, ToolRegistry
 
 
 class FakeWindow:
@@ -288,6 +289,13 @@ async def test_the_question_shows_everything_and_waits_for_its_own_answer(page, 
     await page.wait("tool_end", outcome="ok")
     await page.idle()
     assert tool.ran == ["a.txt"]
+
+
+def test_a_command_is_shown_with_its_folder():
+    summary = r"Komut çalıştır (klasör: C:\Ev)"
+    command = Action(ActionKind.COMMAND, "git\x1b[2J status", summary, "git status")
+    read = Action(ActionKind.READ, r"C:\Ev\a.txt", r"Dosyayı oku: C:\Ev\a.txt")
+    assert front._lines([command, command, read]) == [summary, "git status", read.summary]
 
 
 async def test_deny_carries_the_reason_to_the_model(page, models):

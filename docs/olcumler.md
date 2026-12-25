@@ -262,6 +262,12 @@ bağlantısından basılarak denendi. Süreler tek tek koşulardan, model diskte
 | "Çık"tan sonra sürecin kapanması | yaklaşık 1 sn; model sunucusu kalmadı |
 | Kapattıktan hemen sonra yeniden açma | sayfa 3,4-5,4 sn'de geldi; 6 sn beklenince 1 sn (modelsiz) |
 
+Tablo eski görünümle ölçüldü. Yeni görünümde dosya, plan ve ayar denemeleri yinelendi; hepsi geçti, süreler aynı
+aralıkta kaldı.
+
+Hareketli noktaların yükü ekransız Edge'de, sayfanın ana iş parçacığında ölçüldü (2'şer saniye): boştayken hiçbir şey
+çizilmiyor (%0-1), Doti çalışırken bir çekirdeğin %14-19'u kullanılıyor.
+
 Plan modunda "üç meyve yazan bir dosya koy" denince planın kendisi "hangi meyveler?" sorusu oldu ve onaylanınca dosya
 yazılmadı. Yukarıdaki sonuç, meyvelerin adı istekte yazınca alındı.
 

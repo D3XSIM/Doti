@@ -5,7 +5,7 @@ Bilgisayarında çalışan yapay zekâ ajanı. Açık kaynak bir modeli (varsay�
 çalıştırır ve ona dosya, komut, internet, tarayıcı ve masaüstü araçları verir. İstersen ChatGPT, Gemini, Claude veya Grok'u
 kendi API anahtarınla kullanabilirsin.
 
-> **v3 geliştiriliyor.** Kullanıma hazır sürüm: [v2.1.0](https://github.com/D3XSIM/NEUROX/releases/tag/v2.1.0).
+> **v3 geliştiriliyor.** Kullanıma hazır sürüm: [v2.1.0](https://github.com/D3XSIM/NEUROX/releases/tag/v2.1.0) (o zamanki adı NeuroX).
 
 ## Kullanım
 
@@ -36,9 +36,16 @@ OpenAI uyumlu başka bir sunucu için: `uv run doti adres http://127.0.0.1:1234/
 uv run doti pencere
 ```
 
-Terminaldeki her şey pencereden de yapılır: sohbet, izin soruları, mod, model ve anahtar seçimi, geri alma, eski
-sohbetler, hafıza, görevler, MCP. Görünümü henüz geçici, tasarımı ayrıca yapılacak.
+<p align="center"><img src="assets/pencere.png" alt="Doti penceresi: adımlar ve cevap"></p>
 
+Terminaldeki her şey pencereden de yapılır: sohbet, izin soruları, mod, model ve anahtar seçimi, geri alma, eski
+sohbetler, hafıza, görevler, MCP. Model, anahtar, hafıza ve izin kuralları sağ üstteki Ayarlar'dadır.
+
+- **Yazma kutusundaki noktalar** Doti çalışırken renklenir; düşünürken, araç kullanırken ve yazarken başka türlü
+  hareket eder. Kehribar rengi senden cevap beklediğini söyler.
+- **Adımlar:** yapılan her iş cevabın üstünde sırayla görünür, sonucu tıklayınca açılır.
+- **BULUT yazısı** üstte duruyorsa yazdıkların bir şirketin sunucusuna gidiyordur.
+- **Görünüm** Windows'un açık ya da koyu temasını izler. Windows'ta animasyonları kapattıysan hareketler de durur.
 - **Kapatma düğmesi yalnızca gizler.** Doti saatin yanındaki simgesinde çalışmaya devam eder; kapatmak için simgeye
   sağ tıklayıp "Çık"ı seç.
 - **Kısayollar:** Ctrl+Alt+N pencereyi öne getirir ya da gizler, Ctrl+Alt+Esc çalışan işi durdurur.

@@ -30,6 +30,7 @@ from doti.engine import download
 from doti.engine.catalog import format_size
 from doti.engine.setup import SetupPlan
 from doti.gui import protocol as page
+from doti.tools.base import ActionKind
 
 _DELAY = 0.03  # saniye; cevabın parçaları bu aralıkla birleştirilip gönderilir
 _TOOL_CHARS = 4000  # araç çıktısının ekranda gösterileni; modele giden kısalmaz
@@ -221,7 +222,13 @@ class WindowFront:
 
 
 def _lines(actions: Sequence) -> list[str]:
-    return [clean(summary) for summary in dict.fromkeys(a.summary for a in actions)]
+    """Komutun özeti yalnızca klasörünü söyler; kendisi de gösterilir."""
+    lines = []
+    for action in actions:
+        lines.append(action.summary)
+        if action.kind is ActionKind.COMMAND:
+            lines.append(action.target)
+    return [_short(line) for line in dict.fromkeys(lines)]
 
 
 def _short(text: str) -> str:

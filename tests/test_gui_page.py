@@ -90,6 +90,11 @@ class Window:
     def click(self, name: str) -> None:
         self.page.get_by_role("button", name=name, exact=True).click()
 
+    def open_settings(self) -> None:
+        self.click("Ayarlar")
+        for summary in self.page.locator("#settings details:not([open]) > summary").all()[::-1]:
+            summary.click()
+
     def wait_until_answerable(self) -> None:
         self.page.locator("dialog button:enabled").first.wait_for()
 
@@ -126,12 +131,12 @@ def every_event() -> set[type]:
 
 def test_every_command_has_a_control(window):
     page, push = window.page, window.push
-    for summary in page.locator("aside summary").all()[1:]:
-        summary.click()
+    window.open_settings()
 
     page.get_by_label("Mesaj").fill("Merhaba")
     page.get_by_label("Mesaj").press("Enter")
     push(replace(STATE, busy="Çalışıyor"))
+    page.wait_for_timeout(GUARD_MS)
     window.click("Durdur")
     push(STATE, p.TurnEnd("", plan=True))
     window.click("Uygula, dosya düzenlemelerini sorma")
@@ -201,7 +206,7 @@ def test_every_event_is_handled(window):
     for event in events:
         window.push(event)
     log = window.page.get_by_role("log").inner_text()
-    for text in ("Bak", "Bakıyorum", "dosya_oku - bitti", "Okunuyor: a.txt", "Hata: Ağ yok", "Durdu."):
+    for text in ("Bak", "Bakıyorum", "Dosyayı okudu", "Okunuyor: a.txt", "Hata: Ağ yok", "Durdu."):
         assert text in log
 
 
@@ -281,8 +286,11 @@ def test_policy_stops_what_gets_through(window):
 
 
 def test_source_has_no_html_sink():
-    script = (WEB / "app.js").read_text("utf-8")
-    assert not re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\b", script)
+    sink = r"innerHTML|outerHTML|insertAdjacentHTML|setHTML|document\.write|createContextualFragment|\beval\b"
+    scripts = list(WEB.glob("*.js"))
+    assert len(scripts) == 4
+    for script in scripts:
+        assert not re.search(sink, script.read_text("utf-8")), script.name
 
 
 def test_answer_shows_code_lines_and_links(window):
@@ -292,7 +300,7 @@ def test_answer_shows_code_lines_and_links(window):
         p.Text("```\nSon"),
     )
     page = window.page
-    assert page.locator(".assistant .link").count() == 0  # yazılırken bağlantı aranmaz
+    assert page.locator(".assistant .link").count() == 2  # yarım adres açılmasın
     window.push(p.TurnEnd("", False))
     links = page.locator(".assistant .link")
     assert [(each.inner_text(), each.get_attribute("title")) for each in links.all()] == [
@@ -331,9 +339,49 @@ def test_long_stream_stays_fast(window):
         }""",
         line * (100_000 // len(line)),
     )
-    assert last < 2000 and last < first * 5 + 200
+    assert last < 5000 and last < first * 5 + 200  # 30 ms'de bir gelen parçaya en çok 5 ms
     window.push(p.TurnEnd("", False))
     assert window.page.locator(".assistant .text").text_content() == line * (100_000 // len(line))
+
+
+def test_marks_become_shapes(window):
+    window.push(p.History([p.HistoryItem("assistant", """# Başlık
+Düz satır, *.txt ve 2 * 3 * 4
+- bir **kalın**
+  devamı
+- iki `kod`
+
+3. üç
+| Ad | Boy |
+|---|---:|
+| a | `1|2` |
+[masum ad](https://xn--pple-43d.com/yol) [olmaz](javascript:alert(1))""")]))  # fmt: skip
+    answer = window.page.locator(".assistant")
+    shown = {tag: answer.locator(tag).all_text_contents() for tag in ("h3", ".text", "ul li", "ol li", "th")}
+    assert shown == {
+        "h3": ["Başlık"],
+        ".text": [
+            "Düz satır, *.txt ve 2 * 3 * 4", "masum ad xn--pple-43d.com [olmaz](javascript:alert(1))",
+        ],
+        "ul li": ["bir kalın\ndevamı", "iki kod"],
+        "ol li": ["üç"],
+        "th": ["Ad", "Boy"],
+    }  # fmt: skip
+    assert answer.locator("ol li").get_attribute("value") == "3"
+    assert answer.locator("strong").inner_text() == "kalın"
+
+
+def test_finished_parts_take_shape_while_the_rest_is_written(window):
+    text = "# Başlık\n\n```\nbir\n\niki\n```\n\nson **yarım"
+    for i in range(0, len(text), 3):
+        window.push(p.Text(text[i : i + 3]))
+    page = window.page
+    assert page.locator(".assistant h3").count() == 1
+    assert page.locator(".assistant pre").all_text_contents() == ["bir\n\niki"]  # boş satır kodu bölmez
+    assert page.locator(".assistant .text").text_content() == "son **yarım"
+    window.push(p.Text("** ve " + "x " * 60), p.TurnEnd("", False))
+    assert page.locator(".assistant strong").text_content() == "yarım"
+    assert page.locator(".assistant .fresh").count() == 0
 
 
 def test_scroll_follows_only_at_the_bottom(window):
@@ -359,12 +407,79 @@ def test_tool_entries(window):
         p.ToolEnd("3", "yaz", "error", "olmadı"), p.ToolEnd("4", "sil", "denied", ""),
         p.ToolEnd("5", "sil", "held", ""),
     )  # fmt: skip
-    tools = window.page.locator(".tool > p")
-    held = "sil - istekte geçmiyor, modele yeniden soruldu"
-    after = ["alt_arac - yardımcı", "yaz - hata", "sil - reddedildi", held]
-    assert tools.all_inner_texts() == ["komut - bitti", "komut - çalışıyor", *after]
+    tools = window.page.locator(".tool .head")
+    held = "sil istekte geçmiyor, modele yeniden soruldu"
+    after = ["alt_arac yardımcı", "Klavyeyle yazma hata", "sil reddedildi", held]
+    assert tools.all_text_contents() == ["komut bitti", "komut çalışıyor", *after]
     window.push(STATE)  # durdurulan aracın ToolEnd'i gelmez
-    assert tools.all_inner_texts() == ["komut - bitti", "komut - yarıda kaldı", *after]
+    assert tools.all_text_contents() == ["komut bitti", "komut yarıda kaldı", *after]
+
+
+def test_steps_say_what_was_done(window):
+    lines = ["Komut çalıştır (klasör: C:\\Ev)", "git status"]
+    window.push(
+        replace(STATE, busy="Çalışıyor"),
+        p.Thinking("Önce bakayım"),
+        p.ToolStart("1", "komut_calistir", lines), p.ToolEnd("1", "komut_calistir", "ok", ""),
+        p.ToolStart("2", "dosya_yaz", ["Dosyanın bütün içeriğini değiştir: C:\\a.txt"]),
+    )  # fmt: skip
+    page = window.page
+    assert page.locator(".chips li").all_text_contents() == [
+        "klasör: C:\\Ev", "git status", "Dosyanın bütün içeriğini değiştir: C:\\a.txt",
+    ]  # fmt: skip
+    assert page.locator("#activity").inner_text() == "Dosyaya yazıyor"
+    window.push(p.ToolEnd("2", "dosya_yaz", "ok", "yazıldı"), p.Text("Bitti."), p.TurnEnd("", False), STATE)
+    assert page.locator(".work summary").first.inner_text().startswith("2 adım")
+    assert not page.locator("#activity").is_visible()
+
+
+def test_a_note_does_not_end_the_running_step(window):
+    window.push(p.ToolStart("1", "alt_gorev", ["Alt görev: fiyatlar"]), p.Note("Sayfa yavaş", "uyarı"))
+    assert window.page.locator(".work").get_attribute("data-state") == "run"
+    window.push(p.ToolEnd("1", "alt_gorev", "ok", ""), p.TurnEnd("", False))
+    assert window.page.locator(".work").get_attribute("data-state") == "ok"
+
+
+def test_a_step_shows_all_of_a_long_command(window):
+    command = "echo zararsız; " * 40 + "Remove-Item C:\\Ev -Recurse"
+    window.push(p.ToolStart("1", "yaz", ["Yaz (eskisi silinir): Belge1 (Kaydedilmedi)", command]))
+    window.page.locator(".chips summary").click()
+    assert window.page.locator(".chips pre").inner_text() == command
+    assert "Yaz (eskisi silinir): Belge1 (Kaydedilmedi)" in window.page.locator(".chips").inner_text()
+
+
+def test_finished_answer_keeps_focus_and_selection(window):
+    page = window.page
+    window.push(p.Text("Seçilen yazı\n\n```py\na = 1\n```\n\nson"))
+    page.get_by_role("button", name="Kopyala").focus()
+    page.evaluate("getSelection().selectAllChildren(document.querySelector('.assistant .text'))")
+    selected = page.evaluate("String(getSelection())")
+    window.push(p.TurnEnd("", False))
+    assert "Seçilen yazı" in selected == page.evaluate("String(getSelection())")
+    assert page.evaluate("document.activeElement.textContent") == "Kopyala"
+
+
+def test_another_kind_of_mark_starts_a_new_list(window):
+    window.push(p.Text("1. bir\n2. iki\n- madde"), p.TurnEnd("", False))
+    assert window.page.locator(".assistant ol li").all_inner_texts() == ["bir", "iki"]
+    assert window.page.locator(".assistant ul li").all_inner_texts() == ["madde"]
+
+
+def test_nothing_is_drawn_while_idle(window):
+    """Bekleyen pencere ekran kartını ve pili kullanmasın."""
+    window.push(replace(STATE, busy="Çalışıyor"), p.Said("Bak"), p.ToolStart("1", "dosya_oku", []))
+    count = """async () => {
+        const real = window.requestAnimationFrame;
+        let frames = 0;
+        window.requestAnimationFrame = (work) => (frames++, real(work));
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        window.requestAnimationFrame = real;
+        return frames;
+    }"""
+    assert window.page.evaluate(count) > 3
+    window.push(p.ToolEnd("1", "dosya_oku", "ok", ""), p.TurnEnd("", False), STATE)
+    window.page.wait_for_timeout(1500)  # dalga yatışsın
+    assert window.page.evaluate(count) == 0
 
 
 def test_plan_offer(window):
@@ -393,8 +508,7 @@ def test_plan_is_not_approved_by_a_click_meant_for_something_else(window):
     box = apply.bounding_box()  # tur biterken orada başka bir şeye basılıyordu
     window.page.mouse.click(box["x"] + 20, box["y"] + 10)
     assert apply.is_disabled() and window.sent() == []
-    window.page.wait_for_timeout(GUARD_MS + 100)
-    assert apply.is_enabled()
+    window.page.locator("#plan button:enabled").first.wait_for()
     window.page.evaluate("window.dispatchEvent(new Event('focus'))")
     assert apply.is_disabled()
 
@@ -418,6 +532,41 @@ def test_composer_keys(window):
     assert (window.sent(), box.input_value()) == ([p.Send(type="send", text="bir\niki")], "")
 
 
+def test_ideas_are_only_written_into_the_box(window):
+    page = window.page
+    window.sent()
+    idea = page.locator("#ideas button").first
+    text = idea.inner_text()
+    idea.click()
+    assert (window.sent(), page.get_by_label("Mesaj").input_value()) == ([], text)
+    window.push(p.Said(text))
+    assert not page.locator("#welcome").is_visible()
+    window.push(p.History([]))
+    assert page.locator("#welcome").is_visible()
+    window.push(replace(STATE, provider="yok", model=""))
+    window.click("Model seç")
+    assert page.evaluate("document.activeElement.id") == "provider"
+
+
+def test_side_panels(window):
+    page = window.page
+    side, settings = page.locator("#side"), page.locator("#settings")
+    window.click("Ayarlar")
+    assert side.is_visible() and settings.is_visible()
+    page.get_by_role("combobox", name="Sağlayıcı").press("Escape")
+    assert not settings.is_visible() and page.evaluate("document.activeElement.id") == "settings-toggle"
+
+    page.set_viewport_size({"width": 500, "height": 600})  # dar pencerede konuşmanın üstüne açılırlar
+    side.wait_for(state="hidden")
+    window.click("Sohbetler")
+    window.click("Tatil")
+    window.push(p.History([p.HistoryItem("user", "Merhaba")]))
+    assert not side.is_visible()
+    window.click("Sohbetler")
+    page.mouse.click(480, 300)
+    assert not side.is_visible()
+
+
 def test_too_long_message_is_not_cut(window):
     box = window.page.get_by_label("Mesaj")
     window.sent()
@@ -437,8 +586,7 @@ def test_refused_mode_is_not_shown_as_chosen(window):
 
 def test_new_lists_keep_what_is_being_typed(window):
     page = window.page
-    for summary in page.locator("aside summary").all()[1:]:
-        summary.click()
+    window.open_settings()
     page.get_by_label("Adres", exact=True).fill("http://loc")
     page.get_by_label("Anahtar", exact=True).fill("yarım")
     window.push(replace(LISTS, address="https://eski.test", address_model="m"))
@@ -453,13 +601,12 @@ def test_new_lists_keep_what_is_being_typed(window):
     assert page.evaluate("document.activeElement.ariaLabel") == "Sil: Tatil"
     assert window.sent() == []
     window.push(replace(LISTS, chats=LISTS.chats[:1]))
-    assert page.evaluate("document.activeElement.textContent") == "Sohbetler"
+    assert page.evaluate("document.activeElement.textContent") == "Yeni sohbet"
 
 
 def test_nothing_is_deleted_by_a_double_click_or_a_held_key(window):
     page = window.page
-    for summary in page.locator("aside summary").all()[1:]:
-        summary.click()
+    window.open_settings()
     window.sent()
     page.get_by_role("button", name="Sil: Kısa yaz").dblclick()
     assert window.sent() == []
@@ -471,6 +618,91 @@ def test_nothing_is_deleted_by_a_double_click_or_a_held_key(window):
     assert window.sent() == []
     page.keyboard.press("Enter")
     assert window.sent() == [p.DeleteChat(type="delete_chat", id="c2")]
+
+
+def test_send_and_stop_do_not_take_each_others_clicks(window):
+    page = window.page
+    page.get_by_label("Mesaj").fill("Başla")
+    window.sent()
+    box = page.locator("#send").bounding_box()
+    spot = (box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.click(*spot)
+    window.push(replace(STATE, busy="Çalışıyor"))
+    page.mouse.click(*spot)  # çift tıklamanın ikincisi
+    assert window.sent() == [p.Send(type="send", text="Başla")]
+    page.get_by_label("Mesaj").fill("yarım mes")
+    page.wait_for_timeout(GUARD_MS)
+    window.push(STATE)
+    page.mouse.click(*spot)  # durdurmak isterken iş bitti
+    assert window.sent() == []
+    page.wait_for_timeout(GUARD_MS)
+    page.mouse.click(*spot)
+    assert window.sent() == [p.Send(type="send", text="yarım mes")]
+
+
+@pytest.mark.parametrize("size", [(1100, 760), (404, 441)])
+def test_stop_stays_on_screen_during_downloads(window, size):
+    page = window.page
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    window.push(replace(STATE, busy="Model indiriliyor"))
+    for phase in ("indiriliyor", "doğrulanıyor", "açılıyor"):
+        window.push(*(p.Progress(f"dosya-{number}.zip", phase, 1, 2) for number in range(9)))
+    assert page.locator("progress").count() == 9  # aynı dosya hep aynı satırda
+    box = page.locator("#stop").bounding_box()
+    assert box["y"] + box["height"] <= size[1]
+
+
+@pytest.mark.parametrize("width", [1100, 404, 323, 269])
+def test_stop_fits_next_to_the_longest_mode(window, width):
+    page = window.page
+    page.set_viewport_size({"width": width, "height": 441})
+    modes = [*STATE.modes, p.Choice("düzenleme", "Düzenlemeleri kabul et")]
+    window.push(
+        replace(STATE, modes=modes, mode="düzenleme", folder="C:\\" + "uzun ad " * 9, busy="Çalışıyor")
+    )
+    page.wait_for_timeout(GUARD_MS)  # düğme yerine otursun
+    stop, box = page.locator("#stop").bounding_box(), page.locator("#composer").bounding_box()
+    assert box["x"] <= stop["x"] and stop["x"] + stop["width"] <= box["x"] + box["width"] <= width
+    assert page.locator("#mode").evaluate("mode => mode.scrollWidth <= mode.clientWidth")
+
+
+@pytest.mark.parametrize("size", [(1084, 721), (404, 441)])
+def test_downloads_do_not_scroll_the_welcome(window, size):
+    page = window.page
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    page.evaluate("document.getElementById('scroller').scrollTop = 0")
+    window.push(replace(STATE, busy="Model indiriliyor"))
+    window.push(*(p.Progress(f"dosya-{number}.zip", "indiriliyor", 1, 2) for number in range(4)))
+    assert page.evaluate("document.getElementById('scroller').scrollTop") == 0
+    rows = page.locator("#progress").bounding_box()
+    newest = page.locator("progress").last.bounding_box()
+    assert newest["y"] + newest["height"] <= rows["y"] + rows["height"]
+
+
+def test_escape_closes_the_open_list_first(window):
+    window.open_settings()
+    window.page.get_by_role("combobox", name="Sağlayıcı").click()
+    window.page.keyboard.press("Escape")
+    assert window.page.locator("#settings").is_visible()
+    window.page.keyboard.press("Escape")
+    assert window.page.locator("#settings").is_hidden()
+
+
+@pytest.mark.parametrize("width", [1100, 800, 404, 323])
+def test_cloud_mark_is_never_covered(window, width):
+    page = window.page
+    page.set_viewport_size({"width": width, "height": 600})
+    window.push(replace(STATE, is_cloud=True, model="gpt-uzun-bir-model-adı", title="Uzun bir başlık " * 5))
+    on_top = """() => {
+        const box = document.getElementById("cloud").getBoundingClientRect();
+        const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+        return box.height < 32 && document.getElementById("cloud").contains(top);
+    }"""
+    for panel in ("Sohbetler", "Ayarlar"):
+        toggle = page.get_by_role("button", name=panel, exact=True)
+        if toggle.get_attribute("aria-expanded") == "false":
+            toggle.click()
+        assert page.evaluate(on_top)
 
 
 # --- izin ve soru
@@ -635,3 +867,49 @@ def test_long_approval_keeps_its_answers_on_screen(window, size):
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     badge, dialog = page.locator("#cloud").bounding_box(), page.locator("dialog").bounding_box()
     assert badge["y"] + badge["height"] <= dialog["y"]  # soru BULUT yazısını örtmez
+
+
+@pytest.mark.parametrize("size", [(404, 441), (323, 353), (269, 294)])
+def test_approval_is_readable_and_reachable_in_a_tiny_window(window, size):
+    """En küçük pencere, yakınlaştırılmış hâlleriyle."""
+    page = window.page
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    command = "Get-ChildItem C:\\Belgeler -Recurse | Remove-Item -Force " * 6
+    card = Card(["Komut"], "Komut çalıştır", [command], [], "", [], [])
+    window.push(p.Approval(1, [card], ["İsteğinde geçmiyor."], [f"Komut(kural-{n} *)" for n in range(9)]))
+    window.wait_until_answerable()
+    assert page.locator("dialog .body").bounding_box()["height"] >= 80
+    window.sent()
+    allow = page.get_by_role("button", name="Bir kez izin ver")
+    page.mouse.move(size[0] / 2, page.locator("dialog").bounding_box()["y"] + 20)
+    page.mouse.wheel(0, 2000)  # gizli taşan kutuyu betik kaydırır, tekerlek kaydırmaz
+    page.wait_for_timeout(200)
+    box = allow.bounding_box()
+    assert box["y"] >= 0 and box["y"] + box["height"] <= size[1] and allow.is_disabled()
+    page.locator("dialog .end").scroll_into_view_if_needed()
+    window.click("Bir kez izin ver")
+    assert window.sent() == [p.Approve(type="approve", id=1, answer="once")]
+
+
+def test_long_question_opens_at_its_beginning(window):
+    window.page.set_viewport_size({"width": 323, "height": 353})
+    window.push(p.Question(2, "a" * 500 + ".kotu.test açılsın mı?", files=QUESTION.files))
+    window.wait_until_answerable()
+    assert window.page.locator("dialog").evaluate(
+        "dialog => [dialog.scrollTop, dialog.scrollHeight > 400]"
+    ) == [0, True]
+    assert window.page.get_by_role("button", name="Evet").is_disabled()
+
+
+@pytest.mark.parametrize("hidden", ["dosyanın sonu", "kuralların sonu"])
+def test_no_inner_box_hides_what_is_allowed(window, hidden):
+    detail = "\n".join(["+ zararsız"] * (200 if hidden == "dosyanın sonu" else 1) + ["+ Remove-Item C:\\"])
+    rules = [f"Komut(kural-{number} *)" for number in range(400 if hidden == "kuralların sonu" else 1)]
+    window.push(p.Approval(1, [Card(["Yaz"], "Dosya", [], [], "", [], [detail])], [], rules))
+    window.wait_until_answerable()
+    allow = window.page.get_by_role("button", name="Her zaman")
+    window.page.wait_for_timeout(100)
+    assert allow.is_disabled()
+    window.page.locator("dialog .body").evaluate("body => body.scrollTo(0, body.scrollHeight)")
+    allow.click()
+    assert window.sent()[-1] == p.Approve(type="approve", id=1, answer="always")

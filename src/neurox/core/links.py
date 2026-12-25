@@ -22,6 +22,7 @@ _BARE = re.compile(rf"(?<![\w@./\\-])(?:[\w-]+\.)+[^\W\d_]{{2,}}(?::\d+(?=/))?(?
 _ENDINGS = ".,;:!?*_…"
 _OPENING = {")": "(", "]": "[", "}": "{"}
 _PRINTABLE = "".join(map(chr, range(33, 127)))
+_WWW = ("//", "//www.")
 _DOTS = str.maketrans("\u3002\uff0e\uff61", "...")  # sunucu adında nokta yerine geçerler
 
 
@@ -83,6 +84,14 @@ def host_of(url: str) -> str:
         return ""
 
 
+def site_of(url: str) -> str:
+    """Tarayıcıdaki sayfanın sitesi: ``host_of`` gibi, ama kapı numarası olmadan."""
+    try:
+        return (urlsplit(url).hostname or "").removeprefix("www.")
+    except ValueError:
+        return ""
+
+
 def _spelled(part: str) -> str:
     """``ı`` ile ``%C4%B1`` birdir, çünkü istekte de öyle gider.
 
@@ -102,7 +111,7 @@ def page_key(url: str) -> str:
 
 
 def spellings(url: str) -> set[str]:
-    """Reddetme kuralı ``kötü.test`` derken adres ``xn--kt-fkaz.test`` diye yazılmış olabilir."""
+    """Reddetme kuralı ``kötü.test`` derken adres ``www.xn--kt-fkaz.test`` diye yazılmış olabilir."""
     url = url.casefold()
     forms = {url, unquote(url)}
     written = host_of(url).rpartition("@")[2].partition(":")[0]
@@ -110,7 +119,7 @@ def spellings(url: str) -> set[str]:
     for change in (str, lambda name: name.encode("idna").decode(), lambda name: name.encode().decode("idna")):
         with contextlib.suppress(UnicodeError):
             forms.add(url.replace(written, change(host), 1))
-    return forms
+    return forms | {re.sub(r"//(?:www\.)?", start, form, count=1) for form in forms for start in _WWW}
 
 
 class SeenLinks:

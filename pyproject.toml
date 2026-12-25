@@ -13,6 +13,7 @@ dependencies = [
     "httpx[http2]>=0.29",
     "keyring>=25.7",
     "openai>=3.74",
+    "playwright>=1.66.1",
     "prompt-toolkit>=3.0.50",
     "psutil>=7.2",
     "pydantic>=2.14",

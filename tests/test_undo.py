@@ -290,3 +290,13 @@ def test_atomic_write_leaves_no_temp_on_failure(tmp_path: Path) -> None:
     assert [p.name for p in tmp_path.iterdir()] == ["a"]
     assert path.read_bytes() == b"eski"
     path.chmod(0o666)
+
+
+def test_saved_download_is_removed_on_undo(tmp_path):
+    store, source, target = UndoStore(tmp_path / "geri"), tmp_path / "gelen", tmp_path / "yeni" / "a.pdf"
+    source.write_bytes(b"veri")
+    with store.saving("s", source, target):
+        target.parent.mkdir()
+        source.rename(target)
+    store.undo_last("s")
+    assert not target.parent.exists()

@@ -40,7 +40,7 @@ class Action:
     """İzin motorunun gördüğü tek bir etki.
 
     ``target``: dosyada mutlak ve çözülmüş yol, komutta komutun tamamı, uygulamada adı/yolu, ekran ve
-    kontrolde ``program.exe: pencere ya da öğe``.
+    kontrolde ``program.exe: pencere ya da öğe``, web sayfasında ``site.com: başlık: öğe``.
     """
 
     kind: ActionKind
@@ -56,6 +56,8 @@ class Action:
     waiting: bool = (
         False  # hedefi model vermedi, kutuda hazır yazıyordu; adını kullanıcının vermesi beklenmez
     )
+    beside: str = ""  # sayfada öğenin yanında yazan; geri sayım gibi kendiliğinden değişebilir
+    page: str = ""  # öğenin bulunduğu sayfanın sitesi; çerçevede hedeftekinden başkadır
 
 
 @dataclass(slots=True)
@@ -65,6 +67,8 @@ class ToolContext:
     session_id: str = ""
     # Sorulmadan okunabilir mi? Ajan bunu izin motoruna bağlar.
     may_read: Callable[[Path], bool] = lambda _path: True
+    # Reddetme kuralı bu yola yazmayı engellemiyor mu? İndirilen dosyanın adını site verir.
+    may_write: Callable[[Path], bool] = lambda _path: True
     removed: set[Path] = field(default_factory=set)  # bu oturumda silinen ve taşınan öğelerin eski yolları
     found_by: dict[str, str] = field(default_factory=dict)  # aramada çıkan adres → aranan sözcükler
     # İstenen adres (ikinci) bu adrese (birinci) yönlendirebilir mi?
@@ -85,6 +89,9 @@ class ToolContext:
     may_see: Callable[[str], bool] = lambda _window: True
     may_name: Callable[[str], bool] = lambda _window: True
     may_press: Callable[[str], bool] = lambda _element: True
+    only_reads: Callable[[], bool] = lambda: False  # plan modu
+    # Kullanıcı çalışma klasörünü andı mı? Model onu sistem mesajında da görür.
+    meant_here: Callable[[Path], bool] = lambda _cwd: True
     # uygulama_ac'ın açtığı, henüz kullanılmamış pencere; görülemediyse 0. Liste, çünkü bağlamın kopyaları da
     # görmeli.
     new_windows: list[int] = field(default_factory=list)
@@ -100,6 +107,8 @@ class ToolResult:
     links: list[str] = field(default_factory=list)  # arama sonuçları
     shown_links: list[str] = field(default_factory=list)  # açılan sayfa ve web içeriğinde yazan adresler
     asks_again: bool = False  # hata değil, modelin yinelemesi beklenen ret
+    # Tarayıcıda okunan sitenin adı. Orada oturum açık olabilir: sayfa, öteki sitelere karşı özeldir.
+    site: str = ""
     quoted: bool = False  # metin, dosya ya da komut çıktısı gibi başkasının yazdığı içerik taşıyor
 
 

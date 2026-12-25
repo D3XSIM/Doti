@@ -48,14 +48,18 @@ Dosya, komut ve web işlerini yine kendi araçlarıyla yap. Parola ve ödeme ala
 
 
 class OpenSetArgs(BaseModel):
-    set: Literal["masaustu"] = Field(description="masaustu: açık programlarda tıklama, yazma, ekranı okuma")
+    set: Literal["masaustu", "tarayici"] = Field(
+        description="masaustu: açık programlarda tıklama, yazma, ekranı okuma. tarayici: web sitesinde "
+        "gezme, düğmeye basma, form doldurma, dosya indirme"
+    )
 
 
 class OpenSetTool(Tool[OpenSetArgs]):
     name = "arac_seti_ac"
     description = (
         "Ek araçları açar. Bir programın penceresinde düğmeye basmak, yazı yazmak, ayar değiştirmek ya da "
-        "ekranda ne olduğuna bakmak gerekiyorsa önce bunu çağır. Dosya ve web işleri için gerekmez."
+        "ekranda ne olduğuna bakmak için masaustu; bir sitede tıklamak, form doldurmak ya da dosya indirmek "
+        "için tarayici setini aç. Dosya işleri ve yalnızca okunacak web sayfası için gerekmez."
     )
     args_model = OpenSetArgs
 

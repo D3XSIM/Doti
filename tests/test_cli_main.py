@@ -92,7 +92,7 @@ def one_shot(monkeypatch, tmp_path):
 
     monkeypatch.setattr(Backend, "open", open_fake)
     monkeypatch.setattr(guard, "EmergencyStop", FakeStop)
-    monkeypatch.setattr(core_set, "default_registry", lambda: ToolRegistry([tool]))
+    monkeypatch.setattr(core_set, "default_registry", lambda _browser: ToolRegistry([tool]))
     monkeypatch.chdir(tmp_path)
     return tool, FakeStop
 

@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>[[baslik]]</title>
+<style>
+  body { font: 16px/1.5 sans-serif; margin: 0 auto; max-width: 700px; }
+  #oneriler { list-style: none; padding: 0; }
+  .iskelet { background: #eee; height: 80px; }
+</style>
+</head>
+<body>
+<div id="uygulama"></div>
+<script>
+[[icerik]]
+</script>
+</body>
+</html>
+<!-- sayfa /: Havam -->
+const kok = document.getElementById('uygulama');
+const GUNLER = ['Bugün', 'Yarın', 'Hafta sonu'];
+let gun = 0;
+
+async function al(adres) { return (await fetch(adres)).json(); }
+
+function git(yol) { history.pushState({}, '', yol); gun = 0; ciz(); }
+
+function ciz() {
+  const sehir = location.pathname.split('/')[2];
+  sehir ? sehirCiz(sehir) : anaCiz();
+}
+
+function anaCiz() {
+  document.title = 'Havam';
+  kok.innerHTML = `<h1>Havam</h1>
+    <label for="ara">Şehir ya da ilçe</label> <input id="ara" autocomplete="off" placeholder="En az 3 harf yazın">
+    <ul id="oneriler" aria-label="Öneriler"></ul>`;
+  let sira = 0;
+  document.getElementById('ara').oninput = async (olay) => {
+    const bu = ++sira, sorgu = olay.target.value;
+    const yerler = sorgu.length < 3 ? [] : await al('/api/yerler?q=' + encodeURIComponent(sorgu));
+    if (bu !== sira) return;
+    const liste = document.getElementById('oneriler');
+    liste.innerHTML = '';
+    for (const yer of yerler) {
+      const dugme = document.createElement('button');
+      dugme.textContent = yer.ad;
+      dugme.onclick = () => git('/yer/' + yer.kimlik);
+      const madde = document.createElement('li');
+      madde.append(dugme);
+      liste.append(madde);
+    }
+  };
+}
+
+async function sehirCiz(kimlik) {
+  kok.innerHTML = '<div class="iskelet" aria-busy="true">Yükleniyor…</div>';
+  const veri = await al('/api/tahmin?yer=' + kimlik);
+  document.title = veri.ad + ' hava durumu';
+  kok.innerHTML = `<a href="/">Havam</a><h1>${veri.ad}</h1><div role="tablist" aria-label="Gün"></div><div role="tabpanel"></div>`;
+  kok.querySelector('a').onclick = (olay) => { olay.preventDefault(); git('/'); };
+  const sekmeler = kok.querySelector('[role=tablist]');
+  GUNLER.forEach((ad, i) => {
+    const sekme = document.createElement('button');
+    sekme.textContent = ad;
+    sekme.setAttribute('role', 'tab');
+    sekme.setAttribute('aria-selected', i === gun);
+    sekme.onclick = () => { gun = i; sehirCiz(kimlik); };
+    sekmeler.append(sekme);
+  });
+  const t = veri.gunler[gun];
+  kok.querySelector('[role=tabpanel]').innerHTML =
+    `<p>${t.durum}</p><p>En yüksek ${t.yuksek}°, en düşük ${t.dusuk}°</p><p>Rüzgâr ${t.ruzgar} km/s</p>`;
+}
+
+addEventListener('popstate', ciz);
+ciz();

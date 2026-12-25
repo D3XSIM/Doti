@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>[[baslik]] - Kulaklık Rehberi</title>
+<style>
+  body { font: 16px/1.5 sans-serif; margin: 0 auto; max-width: 1000px; }
+  td, th { border: 1px solid #ccc; padding: 6px 12px; text-align: left; }
+</style>
+</head>
+<body>
+<header><a href="/">Kulaklık Rehberi</a> <nav><a href="/">Karşılaştırma</a> <a href="/nasil-secilir">Nasıl seçilir?</a></nav></header>
+<main>
+[[icerik]]
+</main>
+<footer><p>Fiyatlar her sabah güncellenir. Bu sitede satış yapılmaz.</p></footer>
+</body>
+</html>
+<!-- sayfa /nasil-secilir: Nasıl seçilir? -->
+<h1>Kulaklık nasıl seçilir?</h1>
+<p>Önce bütçenizi, sonra pil ömrünü belirleyin.</p>
+<!-- sayfa /: Kablosuz kulaklık karşılaştırması -->
+<h1>Kablosuz kulaklık karşılaştırması</h1>
+<table>
+  <thead><tr><th>Model</th><th>Tür</th><th>Fiyat</th><th>Pil ömrü</th><th>Ağırlık</th></tr></thead>
+  <tbody id="modeller"><tr><td colspan="5">Yükleniyor…</td></tr></tbody>
+</table>
+<script>
+  fetch('/api/modeller').then(y => y.json()).then(modeller => {
+    document.getElementById('modeller').innerHTML = modeller.map(
+      m => `<tr>${m.map(d => `<td>${d}</td>`).join('')}</tr>`).join('');
+  });
+</script>

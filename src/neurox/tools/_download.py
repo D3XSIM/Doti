@@ -55,6 +55,16 @@ def is_public(address: str) -> bool:
     return ip.is_global and not ip.is_multicast
 
 
+async def public_addresses(host: str, port: int) -> list[str]:
+    """Adın adresleri, denenecekleri sırayla. Biri bile herkese açık değilse ``PrivateAddressError``."""
+    found = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    # IPv4 önce: IPv6'sı bozuk ağda her sayfa zaman aşımını beklerdi.
+    addresses = sorted({str(info[4][0]) for info in found}, key=lambda a: (":" in a, a))
+    if not addresses or not all(map(is_public, addresses)):
+        raise PrivateAddressError
+    return addresses
+
+
 class _PublicOnly(httpcore.AnyIOBackend):
     async def connect_tcp(
         self,
@@ -65,13 +75,9 @@ class _PublicOnly(httpcore.AnyIOBackend):
         socket_options: Iterable[httpcore.SOCKET_OPTION] | None = None,
     ) -> httpcore.AsyncNetworkStream:
         try:
-            found = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            addresses = await public_addresses(host, port)
         except OSError as error:
             raise httpcore.ConnectError(str(error)) from error
-        # IPv4 önce: IPv6'sı bozuk ağda her sayfa zaman aşımını beklerdi.
-        addresses = sorted({str(info[4][0]) for info in found}, key=lambda a: (":" in a, a))
-        if not addresses or not all(map(is_public, addresses)):
-            raise PrivateAddressError
         for address in addresses[:-1]:
             try:
                 return await super().connect_tcp(address, port, timeout, local_address, socket_options)

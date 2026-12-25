@@ -167,6 +167,8 @@ class View:
             title = "İzin gerekiyor: " + ", ".join(dict.fromkeys(a.kind.value for a in actions))
             targets = "\n".join(dict.fromkeys(visible(a.target) for a in actions))
             body = Text.assemble(visible(summary), "\n", (targets, "dim"))
+            for beside in dict.fromkeys(a.beside for a in actions if a.beside):
+                body.append(f"\nYanında yazan: {visible(beside)}")
             if folder := next((a.cwd for a in actions if a.kind is ActionKind.COMMAND and a.cwd), None):
                 body.append(f"\nKlasör: {visible(str(folder))}", "dim")
             for host in dict.fromkeys(filter(None, (real_host(a.target) for a in actions))):

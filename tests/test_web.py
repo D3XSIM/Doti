@@ -416,6 +416,50 @@ async def test_javascript_page_says_so(serve) -> None:
         await read("https://site.test/")
 
 
+async def test_half_loaded_page_points_to_the_browser(serve) -> None:
+    serve(lambda _: html("<h1>Müze</h1><h2>Bilet ücretleri</h2><div>Yükleniyor…</div>"))
+    assert "tarayici_git ile bak" in await read("https://site.test/")
+    text = (
+        "Bilet 75 TL. Ekranda Windows yükleniyor yazısı çıkarsa bekle. JavaScript açık kaynaklı bir dildir."
+    )
+    serve(lambda _: html(f"<h1>Müze</h1><p>{text}</p>"))
+    assert "tarayici_git" not in await read("https://site.test/2")
+
+
+@pytest.mark.parametrize(
+    ("page", "unfinished"),
+    [
+        ("<h2>Malzemeler</h2><ul id=liste></ul>", True),
+        ("<h2>Sefer</h2><table><thead><tr><th>Saat</th></tr></thead><tbody id=satir></tbody></table>", True),
+        ("<h2>Malzemeler</h2><ul id=liste><li>Tuz</li></ul>", False),
+        ("<input><ul id=oneriler></ul><h2>Yapılışı</h2><h2>Notlar</h2>", False),
+        ("<h2>Haber</h2><div id=reklam></div>", False),
+        ("<div role=tabpanel><p>Açıklama</p></div><div role=tabpanel hidden></div>", True),
+        ("<div role=tabpanel><p>Açıklama</p></div><div role=tabpanel><img src=a.png></div>", False),
+    ],
+)
+async def test_list_filled_in_later_is_told(serve, page, unfinished) -> None:
+    """Boş malzeme listesini gören model bilgiyi uyduruyordu."""
+    serve(lambda _: html(f"<title>Tarif</title><body>{page}<p>Soğanı yağda kavurun, 25 dakika pişirin.</p>"))
+    assert ("tarayici_git" in await read("https://site.test/")) is unfinished
+
+
+@pytest.mark.parametrize(
+    ("link", "shown"),
+    [
+        ('<nav>1 <a href="?s=2">2</a> <a href="?s=2">Sonraki »</a></nav>', "https://site.test/liste?s=2"),
+        ('<nav><a rel=next href="/liste/2">›</a></nav>', "https://site.test/liste/2"),
+        ('<a href="/yazi-2">Sonraki yazı: Karadut</a>', ""),
+        ('<a href="javascript:ileri()">Sonraki</a>', ""),
+    ],
+)
+async def test_next_page_of_a_list_is_told(serve, link, shown) -> None:
+    """İlk sayfayı listenin tamamı sanan model yanlış kitaba "en ucuzu" diyordu."""
+    serve(lambda _: html(f"<title>Liste</title><body><p>12 kitap, sayfa 1/3</p>{link}"))
+    text = await read("https://site.test/liste")
+    assert (f"sonraki sayfasında: {shown}" in text) if shown else "sonraki sayfasında" not in text
+
+
 async def test_whole_page_inside_a_form_is_read(serve) -> None:
     """ASP.NET ile yapılmış kurum siteleri böyledir."""
     rows = "".join(f"<p>Madde {i}: başvuru süresi {i} gündür.</p>" for i in range(30))

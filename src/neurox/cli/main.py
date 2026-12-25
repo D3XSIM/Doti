@@ -172,6 +172,7 @@ async def _run_once(agent: Agent, view: View, text: str) -> int:
 
 async def _run(options: argparse.Namespace, settings: Settings, console: Console) -> int:
     # Ağır modüller burada yüklenir ki `neurox --help` ve anahtar komutları hızlı açılsın.
+    from neurox.browser.session import Browser
     from neurox.cli.backend import Backend, BackendError
     from neurox.cli.chat import Chat
     from neurox.core.agent import Agent, AgentConfig
@@ -192,7 +193,7 @@ async def _run(options: argparse.Namespace, settings: Settings, console: Console
         return await asker.prompt_async(question) if asker else ""
 
     view = View(console, ask)
-    backend = Backend(settings, view)
+    backend, browser = Backend(settings, view), Browser()
     interactive = options.istek is None
     agent: Agent | None = None
     cwd = (options.klasor or Path.cwd()).resolve()
@@ -212,7 +213,7 @@ async def _run(options: argparse.Namespace, settings: Settings, console: Console
 
         agent = Agent(
             provider,
-            default_registry(),
+            default_registry(browser),
             permissions,
             ToolContext(cwd, UndoStore(undo_dir()), uuid.uuid4().hex),
             view if interactive else DenyAll(view),
@@ -232,6 +233,7 @@ async def _run(options: argparse.Namespace, settings: Settings, console: Console
         console.print(str(error), style="red", markup=False)
         return 1
     finally:
+        await asyncio.to_thread(browser.close)
         if agent:
             await agent.provider.close()
         await backend.close()

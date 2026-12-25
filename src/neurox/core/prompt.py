@@ -22,6 +22,10 @@ kullanıcıya açıkça söyle.
 - Dosya için dosya araçlarını kullan; komut_calistir'ı yalnızca başka araç yetmediğinde kullan.
 - Bir programın penceresinde iş yapılacaksa (düğme, menü, ayar, hesap makinesi) kullanıcının söylediği \
 programı uygulama_ac ile aç, arac_seti_ac ile masaüstü araçlarını aç ve işi pencerede yap.
+- Bir sitede gezmek, tıklamak, form doldurmak ya da siteden dosya indirmek gerekiyorsa arac_seti_ac ile \
+tarayici setini aç ve işi orada yap. Bir sayfayı yalnızca okumak için sayfa_oku yeter; \
+aradığın orada çıkmazsa sayfayı tarayici setiyle aç, çünkü bazı siteler içeriği sonradan yükler.
+- "kitapci.com'dan bak" gibi noktalı bir ad dosya değil sitedir: dosyalarda arama, o siteyi aç.
 - Yollarda "Masaüstü/notlar.txt", "Belgeler/...", "İndirilenler/..." yazabilirsin.
 - "Dosya aç" yeni dosya oluşturmak demek olabilir: dosya yoksa oluştur, varsa uygulama_ac ile aç.
 - Okumak, listelemek ve aramak için kullanıcıya sorma. Dosya adı biraz yanlış yazılmışsa en benzer \

@@ -15,12 +15,13 @@ import unicodedata
 from collections import deque
 from collections.abc import Sequence
 from fnmatch import fnmatchcase
-from pathlib import PureWindowsPath
+from pathlib import Path, PureWindowsPath
 from urllib.parse import urlsplit
 
 from neurox.core.claims import claim_questions, find_claims
-from neurox.core.paths import DOCUMENT_SUFFIXES, alias_folder, fold
+from neurox.core.paths import DOCUMENT_SUFFIXES, alias_folder, display_path, fold
 from neurox.core.readonly import only_reads
+from neurox.desktop.types import Role
 from neurox.tools.base import Action, ActionKind
 
 _FILE_CHANGES = (ActionKind.WRITE, ActionKind.DELETE)
@@ -54,6 +55,9 @@ _IRREGULAR = {word: word[:-2] + word[-1] for word in _DROPS_VOWEL.split()} | {
     "kayit": "kayd", "kagit": "kagid", "senet": "sened", "adet": "aded", "yurt": "yurd", "kayip": "kayb"
 }  # fmt: skip
 _FILE_NAME = re.compile(r"(?<![\w-])\w[\w-]*(?: \(\d+\))?\.[a-z0-9]\w{0,4}\b")
+# Bir yazının, adı geçen düğmeye basılmasını istemesi: "«Onayla» düğmesine basın", "click Verify"
+_PRESS = r"(?<!\w)(?:bas(?:in(?:iz)?|mal\w+|arak|ip|man\w*|tiktan)?|(?:tikla|dokun|click|press|tap)\w*)(?!\w)"
+_PAGE_ITEM = re.compile(r"\d+ [\w ]{3,20}«[^»\n]*»|\[\d+: [^\]\n]*\]")  # öğenin listedeki kendisi
 _ECHO = re.compile(r"(?m)^\+ .*$")  # PowerShell'in hata metni, modelin yazdığı komutu yineler
 _COMMAND_BREAKS = re.compile(r"[;|&\n(){}\"'`]+")
 # Sorudaki etiketler ve ardından gelen iki nokta; "karar C:\\a.txt" içindeki sürücü harfi sayılmaz.
@@ -98,6 +102,13 @@ _SCENES = (
 )
 
 
+_HERE = re.compile(
+    r"\b(?:calis\w+|bu|bura?daki|bulundug\w+|su ?an\w*|mevcut|aktif|simdiki|proje\w*|current|this|working"
+    r"|project) (?:klasor|dizin|folder|director)|\bburaya\b|\bproje(?:ye|me|mize)\b|\bproje\w* icine\b"
+)
+_HOME = re.compile(r"\b(?:ev|kullanici|home) (?:klasor|dizin|folder|director)")
+
+
 class Provenance:
     """Kullanıcının söyledikleri ile ajanın okuduklarını ayrı tutar. Karşılaştırma ``fold`` ile yapılır."""
 
@@ -119,6 +130,15 @@ class Provenance:
         self._known_prose += _FILE_NAME.sub(" ", folded)
         self._last = f"«{_clip(text)}»"
         self._talk.append(f"Kullanıcı: {self._last}")
+
+    def meant_here(self, folder: Path) -> bool:
+        """Kullanıcı çalışma klasörünü bu sohbette andı mı? Her ek kabul edilir: "masaüstüme", "projeye"."""
+        names = "|".join(
+            re.escape(fold(name)) for name in (folder.name, Path(display_path(folder)).name) if name
+        )
+        if _HERE.search(self._known) or (folder == Path.home() and _HOME.search(self._known)):
+            return True
+        return bool(names and re.search(rf"\b(?:{names})", self._known))
 
     def answer(self, text: str) -> None:
         """Ajanın cevabı; kullanıcı ardından yalnızca "evet" yazmış olabilir."""
@@ -184,11 +204,30 @@ class Provenance:
         for action in actions:
             if _key(action) in self._done:
                 continue
+            if action.kind is ActionKind.INPUT:
+                if (name := _element(action)) and not self._is_known(name, action) and self._asks_for(name):
+                    return name
+                continue
             for name in _names(action) if changes(action) else _whole_command(action):
                 rare = len(name) >= _MIN_LENGTH and alias_folder(name) is None
                 if rare and not self._is_known(name, action) and self._is_quoted(name, action):
                     return name
         return ""
+
+    def _asks_for(self, name: str) -> bool:
+        """Okunan yazı bu öğeye basılmasını istiyor mu? Öğenin yalnızca listede durması istek değildir."""
+        words = re.findall(r"\w+", fold(name))
+        if len(re.sub(r"[\d_]", "", "".join(words))) < 3:
+            return False  # "Ad" ve sayfa numarası her yazıda geçer
+        word = rf"(?<!\w){r'\W+'.join(words)}(?!\w)"
+
+        def aside(item: re.Match[str]) -> str:
+            """Öğenin kendisi atılır; başka bir öğenin yazısı istek olabilir, ayrı satır olarak kalır."""
+            said = re.split("[«:]", item[0], maxsplit=1)[1]
+            return "\n" if re.findall(r"\w+", said) == words else f"\n{said}\n"
+
+        text = _PAGE_ITEM.sub(aside, self._quoted)
+        return bool(re.search(rf"{word}[^\n]{{0,60}}{_PRESS}|{_PRESS}[^\n]{{0,60}}{word}", text))
 
     def _is_quoted(self, name: str, action: Action) -> bool:
         """Metin "sunumu da sil" diyorsa sunum.pptx'in adı geçmiş sayılır, "sunum.pdf" diyorsa sayılmaz."""
@@ -235,7 +274,9 @@ def work_text(actions: Sequence[Action]) -> str:
     command = ActionKind.COMMAND
     seen = ActionKind.SCREEN  # tıklamanın yanında bildirilen okuma ayrı bir iş değildir
     works = (
-        f"{a.summary}: {a.target}" if a.kind is command else a.summary for a in actions if a.kind != seen
+        f"{a.summary}: {a.target}" if a.kind is command else a.summary + (a.beside and f" «{a.beside}»")
+        for a in actions
+        if a.kind != seen
     )
     return _plain("; ".join(dict.fromkeys(works)))
 
@@ -323,7 +364,19 @@ def _names(action: Action) -> list[str]:
     return [n for n in dict.fromkeys(names) if n]
 
 
-_CLICKED = re.compile(r"^([^:]*):.*?(: [^:«»]+ «.*»)$", re.DOTALL)
+_CLICKED = re.compile(r"^([^:]*):.*?(: [^:«»]+ «(.*)»)$", re.DOTALL)
+_FILLED = tuple(f": {role} «" for role in (Role.EDIT, Role.COMBO, Role.SLIDER))
+
+
+def _element(action: Action) -> str:
+    """Web sayfasında basılacak öğenin adı; doldurulacak alanın adı sayılmaz."""
+    match = _CLICKED.match(action.target) if action.page else None
+    return match[3].strip() if match and not match[2].startswith(_FILLED) else ""
+
+
+def approved_target(action: Action) -> str:
+    """Web sayfasının başlığı onay beklerken kendiliğinden değişebilir; öğe, sitesi ve adıyla bellidir."""
+    return _CLICKED.sub(r"\1\2", action.target) if action.page else action.target
 
 
 def target_names(actions: Sequence[Action]) -> set[str]:

@@ -41,10 +41,15 @@ _SECURITY = {"sechealthui.exe": "Windows güvenlik ayarları", "regedit.exe": "K
 _RUN_DIALOGS = ("calistir", "run", "yeni gorev olustur", "create new task")
 
 _PASSWORD_FIELD = re.compile(
-    r"\b(parola|sifre|password|passcode|passphrase|pin kodu|pin$|(dogrulama|onay|sms) kodu|verification code)"
+    r"\b(parola|sifre|password|passcode|passphrase|passwd|pwd\b|pin kodu|pin(?:['’]\w+)?$|otp\b|2fa\b"
+    r"|(dogrulama|onay|sms|giris|imza) kodu|tek kullanimlik kod|haneli kod|gelen (?:\S+ ){0,2}kod"
+    r"|gonder(?:ilen|digimiz) kod|authenticator\b"
+    r"|(verification|one.?time|log.?in|sign.?in|security|authentication|\d.?digit|sms) (code|pin|pass)\b)"
+    r"|^(?:lutfen )?kodu? gir(?:in|iniz)?$|^enter (?:the )?code$"  # indirim ya da posta kodu değil
 )
 _PAYMENT_FIELD = re.compile(
-    r"kart (numara|no)|kredi kart|banka kart|card ?number|\bcv[vc]2?\b|guvenlik kodu|security code"
+    r"kart ?(numara|no\b)|kredi kart|banka kart|(card|\bcc) ?(number|num\b|no\b)|\bcv[vc]2?\b|guvenlik kodu"
+    r"|security code|\bexp (month|year|date)"
     r"|son kullanma|expir|\bskt\b|\b(aa|ay|mm) ?/ ?(yy|yil)|\biban\b|hesap (numara|no)\b"
 )
 # İçinde terminal olan programlar: yazının nereye gideceği bilinmiyorsa yazılmaz.
@@ -52,7 +57,9 @@ _EDITORS = re.compile(
     r"(code|code - insiders|cursor|windsurf|vscodium|devenv|rider|idea|pycharm|webstorm|clion|goland|studio)"
     r"(64)?\.exe"
 )
-_CARD_NUMBER = re.compile(r"(?<!\d)[3-6]\d{3}(?:[ .\t-]?\d{4}){3}(?!\d)")
+_CARD_NUMBER = re.compile(  # Troy 9792 ile de başlar, Amex 15 hanedir
+    r"(?<!\d)(?:(?:[3-6]\d{3}|9792)(?:[ .\t-]?\d{4}){3}|3[47]\d\d[ .\t-]?\d{6}[ .\t-]?\d{5})(?!\d)"
+)
 _COMMAND_FIELD = re.compile(r"\bterminal\b|\bkonsol|\bconsole\b|komut istemi|command (?:prompt|line)")
 _PROGRAM_FILE = re.compile(
     r"\.(exe|bat|cmd|com|ps1|vbs|vbe|js|jse|wsf|hta|msi|msix|appx|scr|reg|lnk|url|jar|pyw?)$"
@@ -73,6 +80,8 @@ _SPENDS = re.compile(
     r"|\bbuy\b|\bpay\b|\bpurchase|\bcheckout|\b(?:place|complete|confirm|submit)(?: (?:your|my|the))? order\b"
     r"|\b(?:confirm|submit|complete|make a|proceed to) payment\b|\bplace (?:a |your )?bid\b|\bbid now\b"
     r"|\b(?:order|book) now\b|\bsend money|\btransfer (?:money|funds)|\bsubscribe\b|\bdonate"
+    r"|(?:uyeli|aboneli)\w* (?:baslat|yenile)|\bpremium\S*(?: uyelige)? gec|\bbiletin?i al(?:in)?\b"
+    r"|\bstart (?:membership|(?:your |my )?(?:free )?trial)"
 )
 _SUBSCRIBES = re.compile(r"\babone ol\w*|\bsubscribe\b")
 # Onay kutusunun, "Evet"in geri dönüşü olmadığını söyleyen yazısı
@@ -82,7 +91,8 @@ _ONLY_HELPS = re.compile(r"(?:gozat|browse|yardim|help)\b")
 _LASTING = re.compile(
     r"\bsil(?:in|me)?\b|\bkaldir|\bgonder|\bsifirla|\bbicimlendir|\bpaylas|\byayinla|\bkaydetme\b|\bbosalt"
     r"|\bdelete|\bremove|\buninstall|\bsend\b|\breset|\bformat\b|\bshare\b|\bpublish|\bdiscard|don.t save"
-    r"|\berase"
+    r"|\berase|(?:hesab|uyeli|aboneli|randevu|rezervasyon|siparis)\w* (?:kapat|iptal)|\bclose (?:my )?account"
+    r"|\bcancel (?:my |your )?(?:account|order|membership|subscription|booking)"
 )
 # İçeriğini başkalarının yazdığı pencereler: web sayfası, posta, sohbet
 _WEB_PROGRAMS = re.compile(
@@ -133,13 +143,24 @@ def plain(name: str) -> str:
     return fold(name.replace("&", ""))
 
 
-def refuse_secret(text: str, field: str, window: Window, *, known: bool = True) -> None:
-    """Parola, ödeme bilgisi ve komut yazılmaz. ``known``: yazının gideceği alanın adı biliniyor."""
+def secret_name(field: str) -> str:
+    """Alanın adı parola ya da ödeme bilgisi istiyorsa türü, yoksa boş."""
     name = fold(field)
     if _PASSWORD_FIELD.search(name):
-        raise ToolError(f"Bu bir parola alanı. {_LEAVE_IT}")
-    if _PAYMENT_FIELD.search(name) or ((not known or is_foreign(window)) and _is_card(text)):
-        raise ToolError(f"Bu bir ödeme bilgisi. {_LEAVE_IT}")
+        return "parola alanı"
+    return "ödeme bilgisi" if _PAYMENT_FIELD.search(name) else ""
+
+
+def refuse_typed(text: str, field: str, *, strange: bool) -> None:
+    """``strange``: yazıyı başkası da görebilir (web sayfası); alanın adına bakmadan kart numarası aranır."""
+    if kind := secret_name(field) or ("ödeme bilgisi" if strange and is_card(text) else ""):
+        raise ToolError(f"Bu bir {kind}. {_LEAVE_IT}")
+
+
+def refuse_secret(text: str, field: str, window: Window, *, known: bool = True) -> None:
+    """Parola, ödeme bilgisi ve komut yazılmaz. ``known``: yazının gideceği alanın adı biliniyor."""
+    refuse_typed(text, field, strange=not known or is_foreign(window))
+    name = fold(field)
     hidden_terminal = not known and _EDITORS.fullmatch(window.program)
     if _COMMAND_FIELD.search(name) or is_run_dialog(window) or hidden_terminal:
         raise ToolError("Buraya yazılan şey komut olarak çalışır. Komut için komut_calistir aracını kullan.")
@@ -204,12 +225,26 @@ def is_run_dialog(window: Window) -> bool:
     return window.class_name == "#32770" and fold(window.title) in _RUN_DIALOGS
 
 
-def _is_card(text: str) -> bool:
-    def valid(digits: str) -> bool:
-        doubled = (int(d) * (2 if i % 2 else 1) for i, d in enumerate(reversed(digits)))
-        return sum(n - 9 if n > 9 else n for n in doubled) % 10 == 0
+def is_card(text: str) -> bool:
+    return without_cards(text) != text
 
-    return any(valid(re.sub(r"\D", "", match[0])) for match in _CARD_NUMBER.finditer(text))
+
+def without_cards(text: str) -> str:
+    def hide(match: re.Match[str]) -> str:
+        digits = re.sub(r"\D", "", match[0])
+        doubled = (int(d) * (2 if i % 2 else 1) for i, d in enumerate(reversed(digits)))
+        is_valid = sum(n - 9 if n > 9 else n for n in doubled) % 10 == 0
+        return "•••" if is_valid else match[0]
+
+    return _CARD_NUMBER.sub(hide, text)
+
+
+def button_risk(name: str) -> tuple[str, bool]:
+    """Düğmenin yalnızca adına bakar; bkz. ``risk_of``."""
+    name = plain(name)
+    if _SPENDS.search(name):
+        return "Bu düğme para harcayabilir ya da ödeme başlatabilir.", True
+    return ("Bu düğme geri alınamayan bir iş yapabilir.", False) if _LASTING.search(name) else ("", False)
 
 
 def risk_of(
@@ -222,9 +257,10 @@ def risk_of(
     name, files = plain(name), is_file_view(window)
     is_file = files and role in (Role.ITEM, Role.TREE)  # adı bir iş değil, dosyanın adıdır
     deletes = files and re.search(r"\bdelete\b|^ctrl\+d$", keys)
-    lasting = not is_file and _LASTING.search(name)
-    if _SPENDS.search(name) and not is_file:
-        return "Bu düğme para harcayabilir ya da ödeme başlatabilir.", True
+    reason, grave = ("", False) if is_file else button_risk(name)
+    lasting = bool(reason) and not grave
+    if grave:
+        return reason, True
     if what := _SECURITY.get(window.program):
         return f"Bu pencere {what}; değişiklik bilgisayarın güvenliğini etkileyebilir.", True
     if deletes and "shift" in keys:
@@ -240,6 +276,4 @@ def risk_of(
     launches = name in ("ac", "open") and (window.class_name != "#32770" or role is Role.MENU)
     if files and not is_file and (_RUNS.search(name) or launches):
         return "Bu, seçili dosyayı açar; dosya bir programsa çalışır.", False
-    if lasting:
-        return "Bu düğme geri alınamayan bir iş yapabilir.", False
-    return "", False
+    return reason, False

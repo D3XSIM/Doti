@@ -240,6 +240,14 @@ class UndoStore:
             yield
 
     @contextmanager
+    def saving(self, session_id: str, source: Path, target: Path) -> Iterator[None]:
+        """İndirilen ``source`` dosyası ``target`` olarak kaydediliyor; geri alınca silinir."""
+        dirs = [str(p) for p in missing_parents(target)]
+        change = Change("created", str(target), after=_fingerprint(source), created_dirs=dirs)
+        with self._recording(session_id, change):
+            yield
+
+    @contextmanager
     def deleting(self, session_id: str, path: Path) -> Iterator[bool]:
         """Verilen değer, silmenin buradan geri alınıp alınamayacağıdır."""
         change = Change("deleted", str(path))

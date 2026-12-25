@@ -53,6 +53,9 @@ from neurox.tools.base import Action, ActionKind, Tool, ToolContext, ToolError, 
 MAX_READ_CHARS = 16_000
 MAX_PDF_BYTES = 100 * 1024 * 1024
 MIN_REPORT_CHARS = 300  # daha kısa yazı rapor sayılmaz
+_SITE_NAME = re.compile(
+    r"(?i)(?:[\w-]+\.)+(?:com|net|org|edu|gov|info|biz|io|app|dev|co|shop|online|site|store|blog|tv|tr)"
+)
 _REPORT_SUFFIXES = (".txt", ".md", ".html", ".htm")
 MAX_DETAIL_CHARS = 8_000
 MAX_DIFF_LINES = 4_000
@@ -181,6 +184,13 @@ def _dominant_newline(text: str) -> str:
 # İzin yoksa etkiler ayrıntısız bildirilir, hatalar karardan sonra ``run`` içinde çıkar.
 
 
+def _site_hint(name: str) -> str:
+    """Model "havam.com'dan bak" isteğindeki siteyi dosya sanıp bütün klasörlerde arayabiliyor."""
+    if not _SITE_NAME.fullmatch(name):
+        return ""
+    return f" {name} bir site adıysa dosyalarda arama, sayfa_oku ile aç."
+
+
 def human_size(size: int) -> str:
     if size < 1024:
         return f"{size} bayt"
@@ -228,8 +238,10 @@ def _require_exists(path: Path, ctx: ToolContext) -> None:
     if is_gone(path, ctx.removed):  # benzer adlar söylenseydi model onlardan birini silebilirdi
         raise ToolError(f"Bu öğe bu oturumda zaten silindi ya da taşındı: {path}")
     similar = _similar_names(path, ctx.may_read)
-    hint = f" Benzer adlar: {', '.join(similar)}." if similar else ""
-    raise ToolError(f"Bulunamadı: {path}.{hint} Yerini bilmiyorsan dosya_ara kullan.")
+    if not similar and (hint := _site_hint(path.name)):
+        raise ToolError(f"Bulunamadı: {path}.{hint}")
+    names = f" Benzer adlar: {', '.join(similar)}." if similar else ""
+    raise ToolError(f"Bulunamadı: {path}.{names} Yerini bilmiyorsan dosya_ara kullan.")
 
 
 def _similar_names(path: Path, may_read: Callable[[Path], bool]) -> list[str]:
@@ -706,9 +718,10 @@ class SearchTool(Tool[SearchArgs]):
     async def run(self, args: SearchArgs, ctx: ToolContext) -> ToolResult:
         root = _find(args.klasor, ctx)
         search = _Search(root, _name_pattern(args.ad), fold(args.icerik), ctx.may_read)
-        return ToolResult(await asyncio.to_thread(self._search, search, ctx), quoted=bool(args.icerik))
+        found = await asyncio.to_thread(self._search, search, args.ad, ctx)
+        return ToolResult(found, quoted=bool(args.icerik))
 
-    def _search(self, search: _Search, ctx: ToolContext) -> str:
+    def _search(self, search: _Search, name: str, ctx: ToolContext) -> str:
         _require_folder(search.root, ctx)
         deadline = time.monotonic() + MAX_SEARCH_SECONDS
         for entry in _walk(search):
@@ -721,7 +734,7 @@ class SearchTool(Tool[SearchArgs]):
                 break
         lines = [f"{search.root} içinde {len(search.hits)} sonuç:", *search.hits]
         if not search.hits:
-            lines = [f"{search.root} içinde eşleşen dosya bulunamadı."]
+            lines = [f"{search.root} içinde eşleşen dosya bulunamadı.{_site_hint(name)}"]
         if search.stopped:
             lines.append(f"[{search.stopped}; başka sonuç olabilir. Daha dar bir klasör ya da ad ver.]")
         if search.skipped_dirs:

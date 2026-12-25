@@ -76,6 +76,8 @@ class Page:
     date: str = ""
     links: list[tuple[str, str]] = field(default_factory=list)  # (yazısı, tam adresi)
     note: str = ""  # belgenin bir bölümü okunamadıysa hangisi
+    is_unfinished: bool = False  # sayfanın kodu bir listeyi, tabloyu ya da sekmeyi sonradan dolduruyor
+    next_page: str = ""  # birden çok sayfaya bölünmüş listenin devamı
 
 
 async def in_time[**P, T](func: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
@@ -155,7 +157,20 @@ def read_html(source: str, url: str) -> Page:
     # Uzunluğa bakılmaz: tablo çizgileri asıl yazıyı uzatıp, dışında kalan fiyat kutusunu kaybettirirdi.
     parts = [max(everything, text, key=lambda t: len(re.findall(r"[^\W\d_]{2,}", t)))]
     parts += [_all_text(footer) for footer in tree.xpath("//footer[not(ancestor::footer)]")]  # telefon, adres
-    return Page(text, "\n\n".join(filter(None, parts)), title, _date(tree), _links(tree, url), note)
+    everything = "\n\n".join(filter(None, parts))
+    return Page(
+        text, everything, title, _date(tree), _links(tree, url), note, _has_gap(tree), _next_page(tree, url)
+    )
+
+
+def _has_gap(tree: lxml_html.HtmlElement) -> bool:
+    """Başlığının altında boş duran liste, satırsız tablo ya da boş sekme; arama önerisi gibi gizli listeler
+    sayılmaz."""
+    headings = " or ".join(f"self::h{level}" for level in range(1, 7))
+    lists = f"//*[{headings}]/following-sibling::*[1][self::ul or self::ol or self::dl or self::table]"
+    panels = "//*[@role='tabpanel'][not(.//img or .//iframe or .//video)]"
+    found = tree.xpath(f"{lists} | //tbody[@id] | {panels}")
+    return any(not "".join(part.itertext()).strip() for part in found)
 
 
 # Eski sayfalarda kapatılmamış <font> ve <b> birikir; ayrıştırıcı 256 iç içe öğeden sonrasını atar.
@@ -337,21 +352,40 @@ def _json_date(source: str) -> str:
 
 
 def _links(tree: lxml_html.HtmlElement, url: str) -> list[tuple[str, str]]:
-    base = url
-    with contextlib.suppress(ValueError):  # "https://[bozuk"; hatanın metnini sayfa yazmış olurdu
-        base = urljoin(url, _first(tree, "//base/@href"))
+    base = _base(tree, url)
     found: dict[str, str] = {}
     for node in tree.xpath("//a[@href]"):
-        try:
-            address = urljoin(base, node.get("href").strip())
-        except ValueError:  # "http://[bozuk"
-            continue
-        address = re.sub(r"\s", lambda space: quote(space[0]), address)  # "2026 fiyat listesi.pdf"
-        if address.startswith(("http://", "https://")):
+        if address := _address(node, base):
             text = " ".join(node.text_content().split())
             if len(text) > len(found.get(address, "")) or address not in found:
                 found[address] = text
     return [(text, address) for address, text in found.items()]
+
+
+def _base(tree: lxml_html.HtmlElement, url: str) -> str:
+    with contextlib.suppress(ValueError):  # "https://[bozuk"; hatanın metnini sayfa yazmış olurdu
+        return urljoin(url, _first(tree, "//base/@href"))
+    return url
+
+
+def _address(node: lxml_html.HtmlElement, base: str) -> str:
+    try:
+        address = urljoin(base, node.get("href").strip())
+    except ValueError:  # "http://[bozuk"
+        return ""
+    address = re.sub(r"\s", lambda space: quote(space[0]), address)  # "2026 fiyat listesi.pdf"
+    return address if address.startswith(("http://", "https://")) else ""
+
+
+_NEXT = re.compile(r"\W*(?:sonraki(?: sayfa)?|next(?: page)?)\W*", re.IGNORECASE)
+
+
+def _next_page(tree: lxml_html.HtmlElement, url: str) -> str:
+    """Listenin devamı. Sayfa numaraları menü sayılıp atılır; model ilk sayfayı listenin tamamı sanıyordu."""
+    marked = tree.xpath("//a[@href][@rel='next'] | //link[@href][@rel='next']")
+    named = (a for a in tree.xpath("//a[@href]") if _NEXT.fullmatch(a.text_content()))
+    base = _base(tree, url)
+    return next((found for a in (*marked, *named) if (found := _address(a, base)) and found != url), "")
 
 
 def _first(tree: lxml_html.HtmlElement, path: str) -> str:

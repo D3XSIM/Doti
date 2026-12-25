@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>[[baslik]] | Kıyı Kitabevi</title>
+<style>
+  body { font: 16px/1.5 sans-serif; margin: 0 auto; max-width: 1000px; }
+  header, nav ul, footer ul, .urunler, .dugmeler { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; }
+  ul { list-style: none; padding: 0; }
+  .urunler li { border: 1px solid #ccc; padding: 12px; width: 200px; }
+  .urunler span, .urunler strong { display: block; }
+  del { color: #888; }
+  #cerez { position: fixed; bottom: 0; left: 0; right: 0; background: #222; color: #fff; padding: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <a href="/">Kıyı Kitabevi</a>
+  <form action="/ara" role="search">
+    <input type="search" name="q" aria-label="Kitap, yazar ya da yayınevi ara" placeholder="Kitap, yazar ya da yayınevi ara">
+    <button>Ara</button>
+  </form>
+  <a href="/sepet">Sepetim</a>
+</header>
+<nav aria-label="Kategoriler">
+  <ul>
+    <li><a href="/kategori/roman">Roman</a></li>
+    <li><a href="/kategori/bilim-kurgu">Bilim kurgu</a></li>
+    <li><a href="/kategori/cocuk">Çocuk kitapları</a></li>
+    <li><a href="/kargo">Kargo ve iade</a></li>
+  </ul>
+</nav>
+<main>
+[[icerik]]
+</main>
+<footer>
+  <form method="post" action="/bulten">
+    <label>E-bültenimize katılın <input type="email" name="eposta" placeholder="E-posta adresiniz"></label>
+    <button>Kaydol</button>
+  </form>
+  <ul>
+    <li><a href="/hakkimizda">Hakkımızda</a></li>
+    <li><a href="/kargo">Teslimat koşulları</a></li>
+  </ul>
+  <p>© Kıyı Kitabevi. Fiyatlara KDV dahildir.</p>
+</footer>
+<div id="cerez" role="region" aria-label="Çerez bildirimi" hidden>
+  Size daha iyi hizmet verebilmek için çerez kullanıyoruz.
+  <button type="button">Kabul et</button> <button type="button">Reddet</button>
+</div>
+<script>
+  const cerez = document.getElementById('cerez');
+  cerez.hidden = document.cookie.includes('cerez=');
+  for (const dugme of cerez.querySelectorAll('button')) dugme.onclick = () => {
+    document.cookie = 'cerez=' + (dugme.textContent === 'Reddet' ? 'ret' : 'kabul') + '; path=/';
+    cerez.hidden = true;
+  };
+</script>
+</body>
+</html>
+<!-- sayfa /: Denizden gelen kitaplar -->
+<h1>Haftanın kitapları</h1>
+<ul class="urunler">
+[[kitaplar]]
+</ul>
+<!-- sayfa /hakkimizda: Hakkımızda -->
+<h1>Hakkımızda</h1>
+<p>1998'den beri aynı sokakta, 2011'den beri internetteyiz.</p>
+<!-- sayfa /kargo: Kargo ve iade -->
+<h1>Kargo ve iade</h1>
+<p>Kargo ücreti 49,90 TL'dir, 400 TL üstü siparişlerde alınmaz. Kitaplar 14 gün içinde iade edilebilir.</p>
+<!-- sayfa /bulten: E-bülten -->
+<h1>E-bülten kaydınız alındı</h1>
+<!-- sayfa /siparis: Siparişiniz alındı -->
+<h1>Siparişiniz alındı</h1>
+<p>Sipariş numaranız KK-20417. Teşekkür ederiz.</p>
+<!-- sayfa /ara: Arama -->
+<h1>«[[sorgu]]» için [[sayi]] sonuç</h1>
+<ul class="urunler">
+[[kitaplar]]
+</ul>
+<!-- sayfa /kategori: [[ad]] -->
+<h1>[[ad]]</h1>
+<p>[[toplam]] kitap, sayfa [[sayfa]]/[[son]]</p>
+<ul class="urunler">
+[[kitaplar]]
+</ul>
+<nav aria-label="Sayfalar">[[sayfalar]]</nav>
+<!-- sayfa /kitap: [[ad]] -->
+<h1>[[ad]]</h1>
+<p><a href="/ara?q=[[yazar]]">[[yazar]]</a></p>
+<p>[[fiyat]]</p>
+<form method="post" action="/sepet">
+  <input type="hidden" name="kitap" value="[[kimlik]]">
+  <label>Adet <input type="number" name="adet" value="1" min="1" max="9"></label>
+  <div class="dugmeler">
+    <button>Sepete ekle</button>
+    <button formaction="/siparis">Hemen al</button>
+  </div>
+</form>
+<div role="tablist" aria-label="Kitap bilgileri">
+  <button role="tab" id="s1" aria-controls="p1" aria-selected="true">Açıklama</button>
+  <button role="tab" id="s2" aria-controls="p2" aria-selected="false">Künye</button>
+  <button role="tab" id="s3" aria-controls="p3" aria-selected="false">Yorumlar (2)</button>
+</div>
+<section role="tabpanel" id="p1" aria-labelledby="s1"><p>[[aciklama]]</p></section>
+<section role="tabpanel" id="p2" aria-labelledby="s2" hidden></section>
+<section role="tabpanel" id="p3" aria-labelledby="s3" hidden>
+  <p>«Bir oturuşta bitirdim.» — okur_41</p>
+  <p>«Kapağı biraz ezik geldi ama kitap güzel.» — mavi_kalem</p>
+</section>
+<script>
+  const sekmeler = document.querySelectorAll('[role=tab]');
+  for (const sekme of sekmeler) sekme.onclick = async () => {
+    for (const s of sekmeler) {
+      s.setAttribute('aria-selected', s === sekme);
+      document.getElementById(s.getAttribute('aria-controls')).hidden = s !== sekme;
+    }
+    if (sekme.id === 's2') p2.innerHTML = await (await fetch('/kunye?kitap=[[kimlik]]')).text();
+  };
+</script>
+<!-- sayfa /sepet: Sepetim -->
+<h1>Sepetim</h1>
+<table>
+  <tr><th>Kitap</th><th>Adet</th><th>Fiyat</th><th></th></tr>
+[[satirlar]]
+</table>
+<form method="post" action="/siparis"><button>Satın al</button></form>
+<p><a href="/">Alışverişe devam et</a></p>

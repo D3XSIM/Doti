@@ -2,7 +2,7 @@
 <h1 align="center">NeuroX</h1>
 
 Bilgisayarında çalışan yapay zekâ ajanı. Açık kaynak bir modeli (varsayılan: Qwen3.5 9B) kendi içinde
-çalıştırır ve ona dosya, komut, internet ve masaüstü araçları verir. İstersen ChatGPT, Gemini, Claude veya Grok'u
+çalıştırır ve ona dosya, komut, internet, tarayıcı ve masaüstü araçları verir. İstersen ChatGPT, Gemini, Claude veya Grok'u
 kendi API anahtarınla kullanabilirsin.
 
 > **v3 geliştiriliyor.** Kullanıma hazır sürüm: [v2.1.0](https://github.com/D3XSIM/NEUROX/releases/tag/v2.1.0).
@@ -37,7 +37,7 @@ adresleriyle birlikte rapor yazar. Arama için anahtar gerekmez: sözcükler Bin
 sonuç bulamazsa sırayla Tavily ve Wikipedia'ya gider. Bu servisler çok sık aramayı geçici olarak engelleyebilir. Kendi
 [Tavily](https://tavily.com) anahtarını eklersen önce o kullanılır: `uv run neurox anahtar ekle tavily`
 
-- Giriş isteyen, otomatik okumaya kapalı ya da içeriğini JavaScript ile yükleyen sayfalar okunamaz.
+- İçeriğini JavaScript ile yükleyen ya da giriş isteyen sayfalar için aşağıdaki tarayıcı kullanılır.
 - Yalnızca internetteki sayfalar açılır; modemin gibi yerel ağdaki adresler açılmaz.
 - Sayfadaki yazı komut sayılmaz. Sohbete internetten içerik girince, "hep izin ver" dediğin komutlar yeniden
   sorulur.
@@ -47,6 +47,25 @@ sonuç bulamazsa sırayla Tavily ve Wikipedia'ya gider. Bu servisler çok sık a
   mesajında site başına bir kez, modelin kendi yazdığı adresler ise hep sorulur ("İzinleri atla" modu dışında).
 - Arama sözcükleri sorulmaz: model okuduğu dosyadaki bir bilgiyi ararsa o bilgi arama servisine gider. İstemediğin
   klasörleri `local_only_dirs` listesine yaz; onlar okunduktan sonra internete giden her iş, her modda sorulur.
+
+## Tarayıcı
+
+"kitapci.com'a gir, Sefiller'in fiyatına bak", "şu formu doldur" ya da "faturayı indir" dersen NeuroX yüklü Edge'i
+(yoksa Chrome'u) **ayrı bir profille** açar. Kendi Edge pencerelerine, yer imlerine ve oturumlarına dokunmaz. Sayfadaki
+bağlantı, düğme ve alanları numarayla listeler, model numaraya basar.
+
+- **Giriş:** parola, doğrulama kodu ve kart bilgisini NeuroX yazmaz, okuduğu sayfadan da çıkarır. O pencerede kendin
+  giriş yapıp "devam et" yaz; giriş NeuroX'in profilinde kalır (`%LOCALAPPDATA%\NeuroX\v3\tarayici`). Robot
+  doğrulamasını da sen yaparsın.
+- **İzin:** sayfa ve bağlantı açmak serbesttir. Düğmeye basmak ve form doldurmak site başına sorulur; araya başka bir
+  siteden ya da dosyadan içerik girerse yeniden sorulur. Satın alma ve ödeme düğmeleri her modda sorulur.
+- **Oturumların:** tarayıcıda okunan sayfa, öteki sitelere karşı özel sayılır. Başka bir siteye giden bağlantı her
+  mesajında site başına bir kez sorulur.
+- **İndirme:** dosyalar İndirilenler'e, istersen başka klasöre kaydedilir. Var olan dosyanın üstüne yazılmaz, dosya
+  internetten geldi diye işaretlenir, `/geri-al` ile silinir. Program olabilecek dosya her seferinde sorulur, sayfanın
+  kendiliğinden başlattığı indirme durdurulur.
+- **Yerel ağ:** bu pencerenin bütün trafiği NeuroX'ten geçer; modemin ve bilgisayarındaki programlar açılamaz.
+- Siteye dosya yüklemeyi NeuroX yapmaz, dosyayı pencerede sen seçersin.
 
 ## Masaüstü
 
@@ -69,7 +88,7 @@ basar. Orada görünmeyen yazıyı ekrandan tanır, en son çare olarak ekran g�
 
 ## İzinler
 
-| Mod | Okuma, internette arama | Dosya yazma, uygulama açma | Komut, silme, tıklama |
+| Mod | Okuma, internette arama, sayfa açma | Dosya yazma, uygulama açma | Komut, silme, tıklama, form |
 |---|---|---|---|
 | Plan | serbest | kapalı | kapalı |
 | Normal | serbest | sorar | sorar |
@@ -97,7 +116,8 @@ Kalıcı kurallar `%LOCALAPPDATA%\NeuroX\v3\ayarlar.json` dosyasındadır:
 ```
 
 - Kural türleri: `Oku`, `Yaz`, `Sil`, `Komut`, `Uygulama`, `Ara`, `Kontrol`, `Ekran`. `deny` her modda üstündür.
-- `Kontrol` fare ve klavye, `Ekran` pencereyi okuma içindir: `Kontrol(notepad.exe: *)`, `Ekran(*banka*)`.
+- `Kontrol` fare, klavye ve web sayfasında tıklama, `Ekran` pencereyi okuma içindir: `Kontrol(notepad.exe: *)`,
+  `Kontrol(kitapci.com: *)`, `Ekran(*banka*)`. Sayfa açma kuralı `Ara` ile yazılır: `Ara(https://kitapci.com/*)`.
 - `*` klasör sınırını geçmez, `**` alt klasörleri de kapsar.
 - `local_only_dirs` içindeki dosyalar bulut modellerine gönderilmez.
 - Dosyada yazım hatası varsa NeuroX kuralları yok saymaz, hatayı gösterip açılmaz.

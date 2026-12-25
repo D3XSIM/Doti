@@ -37,9 +37,17 @@ from neurox.core.events import (
     UsageUpdated,
 )
 from neurox.core.messages import Image, Message, ToolCall, Usage, scrub
+from neurox.core.paths import fold
 from neurox.core.permissions import Mode, PermissionEngine, Rule, Verdict
 from neurox.core.prompt import PLAN_NOTE, PLAN_OFF_NOTE, system_prompt
-from neurox.core.provenance import Provenance, changes, means_yes, target_names, work_text
+from neurox.core.provenance import (
+    Provenance,
+    approved_target,
+    changes,
+    means_yes,
+    target_names,
+    work_text,
+)
 from neurox.providers.base import (
     Completed,
     ErrorKind,
@@ -122,9 +130,14 @@ _STOPPED = (
     "gerekirse önce sonucu kontrol et."
 )
 _NOT_STARTED = "Kullanıcı durdurdu; bu işlem hiç başlamadı."
+_TICKING = re.compile(r"\d+(?::\d\d)+|\d+ ?(?:dakika|dk|saniye|sn)\b", re.IGNORECASE)
+_DECIDES = re.compile(  # geri alınabilir ama yanındaki kayda işler
+    r"\b(?:onayla|iptal|kabul|reddet|ret\b|engelle|arsivle|tasi|sikayet|begen|takip|puan|approve|accept|reject|decline"
+    r"|cancel|confirm|block|archive|move|report|like|follow)"
+)
 _CHANGED = (
-    "Onay beklenirken durum değişti (dosya ya da pencere), işlem yapılmadı. Güncel durumu kontrol edip "
-    "gerekiyorsa yeniden dene."
+    "Onay beklenirken durum değişti (dosya, pencere ya da sayfa), işlem yapılmadı. Güncel durumu kontrol "
+    "edip gerekiyorsa yeniden dene."
 )
 
 
@@ -143,8 +156,22 @@ def _covers(works: set[tuple[tuple, bool]], actions: Sequence[Action], foreign: 
 
 
 def _effects(actions: Sequence[Action]) -> list[tuple[str, ...]]:
-    """Kullanıcının onayladığı şey. Silmenin ayrıntısı süreli bir ölçüm olduğu için katılmaz."""
-    return [(a.kind, a.target, a.summary, a.detail if a.kind is ActionKind.WRITE else "") for a in actions]
+    """Kullanıcının onayladığı şey. Silmenin ayrıntısı süreli bir ölçüm olduğu için katılmaz.
+
+    Bir kayda işlem yapan düğmenin yanındaki yazı da önemlidir: sayfa o arada başka bir yoruma geçmiş, fiyat
+    değişmiş olabilir. Yalnızca geri sayım atılır. Ötekilerin yanında dönen bir reklam durabilir; düğmenin
+    başka satıra geçtiğini araç kendisi söyler.
+    """
+    return [
+        (
+            a.kind,
+            approved_target(a),
+            a.summary,
+            a.detail if a.kind is ActionKind.WRITE else "",
+            _TICKING.sub("", a.beside) if a.risk or _DECIDES.search(fold(a.summary)) else "",
+        )
+        for a in actions
+    ]
 
 
 class LocalOnlyError(Exception):
@@ -168,6 +195,7 @@ class _Turn:
     last_signature: str = ""
     last_result: str = ""
     repeats: int = 0
+    asked_again: int = 0  # aracın kendisi yinelenmesini istedi
     acted: bool = False
     changed: bool = False  # okumaktan öte bir iş yapıldı
     failed: bool = False  # böyle bir iş hata verdi
@@ -204,11 +232,14 @@ class Agent:
         self.permissions = permissions
         self.context = context
         context.may_read = lambda path: self.permissions.may_read(path, cloud=self.provider.is_cloud)
+        context.may_write = self.permissions.may_write
         context.may_see = lambda window: self.permissions.may_see(window, cloud=self.provider.is_cloud)
         context.may_name = lambda window: self.permissions.may_name(window, cloud=self.provider.is_cloud)
         context.may_press = self.permissions.may_press
         context.may_visit = self.permissions.may_visit
+        context.only_reads = lambda: self.permissions.mode is Mode.PLAN
         context.spelled = self.permissions.spelled
+        context.meant_here = lambda cwd: self._provenance.meant_here(cwd)
         context.open_set = tools.open_set
         context.locate = self._locate
         context.enable_vision = lambda: self.provider.enable_vision()
@@ -753,7 +784,9 @@ class Agent:
                     turn.acted = True
                     yield ToolStarted(call, actions)
                     result = await self._execute(call, args, actions)
-                    if self._makes_progress(call, result, turn):
+                    turn.asked_again += result.asks_again
+                    wanted = result.asks_again and turn.asked_again <= _MAX_REPEATS
+                    if self._makes_progress(call, result, turn) or wanted:
                         turn.repeats = 1
                     if any(map(changes, actions)):
                         turn.failed |= result.is_error
@@ -833,7 +866,8 @@ class Agent:
         notes = [decision.reason, _REFUSED if refused else "", _TOO_LONG if too_long else ""]
         reason = " ".join(filter(None, notes))
         # Bir gerekçeyle soruluyorsa kayıtlı kural zaten yetmiyordur, "hep izin ver" sunulmaz.
-        rules = [] if reason else self.permissions.suggest_rules(actions)
+        is_plain = not reason or (decision.renews and not refused and not too_long)
+        rules = self.permissions.suggest_rules(actions) if is_plain else []
         request = ApprovalRequest(call, actions, reason, rules, foreign, insisted)
         reply = await self.approver.approve(request)
         if reply.answer is Answer.DENY:
@@ -897,7 +931,7 @@ class Agent:
             result = await tool.run(args, self.context)
             outcome = "hata" if result.is_error else "yapıldı"
         except ToolError as error:
-            result, outcome = ToolResult(str(error), True), "hata"
+            result, outcome = ToolResult(str(error), True, asks_again=isinstance(error, AskAgain)), "hata"
         except Exception as error:  # araçtaki bir hata bütün oturumu düşürmesin
             # Web'deki hatanın metnini sayfa yazmış olabilir; modele güvenilir söz gibi gitmemeli.
             online = any(a.kind is ActionKind.SEARCH for a in actions)
@@ -913,7 +947,7 @@ class Agent:
             if any(map(changes, actions)):
                 self._did.append(work_text(actions)[:300] + _OUTCOMES.get(outcome, ""))
         if result.untrusted:
-            self.permissions.tainted = True
+            self.permissions.note_web(result.site)
             self.permissions.links.add(result.links)
             self.permissions.links.show(result.shown_links)
         elif result.quoted:

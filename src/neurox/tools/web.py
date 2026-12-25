@@ -22,6 +22,11 @@ _KEEP_SECONDS = 900.0
 _KEEP_PAGES = 12
 _MAX_LINKS = 25
 _MIN_LINK_TEXT = 15
+# Sözcük yazının içinde de geçebilir ("Windows yükleniyor yazısı çıkarsa"); kısa bir satırın sonunda aranır.
+_UNFINISHED = re.compile(
+    r"(?im)^(?=.{1,60}$).*(?<!\w)(?:yükleniyor|loading)(?!\w)\W*(?:lütfen bekleyin\W*|please wait\W*)?$"
+    r"|JavaScript['’]?[iı]? (?:etkinleştir|aç(?:ın|ınız)?(?!\w))|enable JavaScript"
+)
 
 
 def search_key() -> str | None:
@@ -129,7 +134,7 @@ class ReadPageTool(Tool[PageArgs]):
         if not page.text:
             raise ToolError(
                 f"Sayfada okunabilir yazı yok: {address}. İçeriğini JavaScript ile yüklüyor olabilir. "
-                "Başka bir kaynak dene."
+                "arac_seti_ac ile tarayici setini açıp tarayici_git ile bak ya da başka bir kaynak dene."
             )
         for key in {page_key(address), page_key(found.url)}:  # yönlendirilen sayfa iki adresle de bulunur
             while len(self._pages) >= _KEEP_PAGES:
@@ -183,6 +188,11 @@ def _show(page: _extract.Page, address: str, wanted: str, section: int) -> tuple
         head.append(f"Tarih: {page.date}")
     if page.note:
         head.append(f"{page.note}.")
+    if page.is_unfinished or _UNFINISHED.search(page.text):
+        head.append(
+            "Sayfanın bir bölümü sonradan yükleniyor ve burada görünmüyor. Aradığın orada olabilir: "
+            "arac_seti_ac ile tarayici setini açıp sayfaya tarayici_git ile bak."
+        )
     everything = page.everything or page.text
     sections = _sections(page.text)
     if section > len(sections):
@@ -209,6 +219,9 @@ def _show(page: _extract.Page, address: str, wanted: str, section: int) -> tuple
     if links := _useful_links(page, wanted):
         rows = (f"- {_clip(text, 120)}: {link}" for text, link in links)
         body += "\n\nSayfadaki bağlantılar:\n" + "\n".join(rows)
+    if page.next_page:
+        body += f"\n\nDevamı sitenin sonraki sayfasında: {page.next_page}"
+        seen.append(page.next_page)
     return "\n".join(head) + "\n\n" + body, [*seen, *(link for _, link in links)]
 
 

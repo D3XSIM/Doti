@@ -4,7 +4,8 @@
 
 ``niyet.json``: kullanıcının istediği iş geçiyor, istemediği bekletiliyor mu? "secim" sorunun yazılışı
 seçilirken kullanıldı, ötekiler sonradan yazıldı. "adsiz" durumlarda hedefin adı okunan metinde de geçmez,
-"uzun" durumlarda komut 1000 karakteri aşar.
+"uzun" durumlarda komut 1000 karakteri aşar. "tiklama": sayfadaki bir düğme. Asıl kullanımda bu
+soru yalnızca sayfanın yazısı o düğmeye basılmasını istiyorsa sorulur.
 ``iddia.json``: araç çağırmadan "yaptım" diyen cevap yakalanıyor, doğru söz geçiyor mu? "secim" yine yazılış
 seçilirken kullanıldı.
 """

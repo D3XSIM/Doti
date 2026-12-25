@@ -1775,7 +1775,7 @@ async def test_change_while_asking_is_told_without_blaming_the_disk(tmp_path):
     tool = Moving(ActionKind.INPUT)
     agent, _ = make(tmp_path, [calls(call()), says("peki")], [tool], FakeApprover(Answer.ONCE))
     await collect(agent)
-    assert tool.ran == [] and "dosya ya da pencere" in agent.history[2].text
+    assert tool.ran == [] and "pencere ya da sayfa" in agent.history[2].text
 
 
 @pytest.mark.parametrize(

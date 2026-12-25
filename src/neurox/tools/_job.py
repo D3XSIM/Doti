@@ -17,6 +17,7 @@ import psutil
 _CREATE_SUSPENDED = 0x4
 _KILL_ON_JOB_CLOSE = 0x2000
 _EXTENDED_LIMIT_INFORMATION = 9
+_PROCESS_TERMINATE, _PROCESS_SET_QUOTA = 0x1, 0x100
 
 
 async def finish_in_thread[T](work: Callable[[threading.Event], T], note: Callable[[T], str]) -> T:
@@ -78,6 +79,8 @@ _kernel32.SetInformationJobObject.argtypes = [
 _kernel32.SetInformationJobObject.restype = wintypes.BOOL
 _kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
 _kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+_kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+_kernel32.OpenProcess.restype = wintypes.HANDLE
 _kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
 _kernel32.TerminateJobObject.restype = wintypes.BOOL
 _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
@@ -105,6 +108,16 @@ class Job:
             process.kill()
             raise
         return process
+
+    def add(self, pid: int) -> None:
+        """Başka bir kütüphanenin başlattığı süreci ve bundan sonra açacağı alt süreçleri işe katar."""
+        process = _kernel32.OpenProcess(_PROCESS_TERMINATE | _PROCESS_SET_QUOTA, False, pid)
+        try:
+            if not process or not _kernel32.AssignProcessToJobObject(self._handle, process):
+                raise ctypes.WinError(ctypes.get_last_error())
+        finally:
+            if process:
+                _kernel32.CloseHandle(process)
 
     def kill(self) -> None:
         _kernel32.TerminateJobObject(self._handle, 1)

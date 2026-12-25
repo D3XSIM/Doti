@@ -534,6 +534,13 @@ EXPLORER = window(1, "Belgeler", "explorer.exe")
         ("CVV", "123"),
         ("IBAN", "TR"),
         ("Terminal 1, powershell", "dir"),
+        ("SMS ile gönderilen kod", "482913"),
+        ("Telefonunuza gönderdiğimiz kod", "482913"),
+        ("Kart PIN'i", "1234"),
+        ("Kodu girin", "482913"),
+        ("One-time code", "482913"),
+        ("Enter the 6-digit code", "482913"),
+        ("2FA kodu", "482913"),
     ],
 )
 def test_secret_and_command_fields_are_refused(field, text):
@@ -541,8 +548,28 @@ def test_secret_and_command_fields_are_refused(field, text):
         refuse_secret(text, field, FORM)
 
 
-def test_card_number_is_refused_when_the_field_is_unknown():
-    card = "4242 4242 4242 4242"  # ödeme servislerinin herkese açık deneme numarası
+@pytest.mark.parametrize(
+    "field",
+    [
+        "İndirim kodunu girin",
+        "Posta kodu girin",
+        "Davet kodu",
+        "Gönderilen ürün kodu",
+        "Enter promo code",
+        "5-digit ZIP code",
+        "Login name",
+        "Ülke kodu",
+    ],
+)
+def test_other_codes_are_written(field):
+    refuse_secret("34000", field, FORM)
+
+
+@pytest.mark.parametrize(
+    "card",  # ödeme servislerinin herkese açık deneme numaraları
+    ["4242 4242 4242 4242", "9792 0303 9444 0796", "3782 822463 10005"],
+)
+def test_card_number_is_refused_when_the_field_is_unknown(card):
     with pytest.raises(ToolError, match="ödeme"):
         refuse_secret(card, "", FORM, known=False)
     refuse_secret("4242 4242 4242 4241", "", FORM, known=False)  # denetim basamağı tutmuyor
@@ -598,10 +625,17 @@ def test_only_fields_can_be_written_to():
         ("ÖDEME YAP", True, True),
         ("Öde", True, True),
         ("Buy now", True, True),
+        ("Üyeliği başlat", True, True),
+        ("Bilet al", True, True),
+        ("Start free trial", True, True),
+        ("Hesabımı kapat", True, False),
+        ("Rezervasyonu iptal et", True, False),
         ("Sil", True, False),
         ("Gönder", True, False),
         ("Kaydetme", True, False),
         ("Kaydet", False, False),
+        ("Üyelik koşulları", False, False),
+        ("Pencereyi kapat", False, False),
         ("Modeli seç", False, False),
         ("Yedi", False, False),
         ("Silindir çiz", False, False),

@@ -953,3 +953,14 @@ def test_guessed_name_is_still_followed_to_its_real_place(ctx: ToolContext, tmp_
     for name, field in (("klasor_listele", "yol"), ("dosya_ara", "klasor")):
         tool, args = parse(name, {field: "sirket"} | ({"ad": "*"} if name == "dosya_ara" else {}))
         assert Path(tool.describe(args, ctx)[0].target) == private.resolve()
+
+
+@pytest.mark.parametrize(
+    ("name", "is_site"),
+    [("havam.com", True), ("e-devlet.gov.tr", True), ("a.txt", False), ("maas.xls", False), ("a.py", False)],
+)
+async def test_site_name_searched_as_a_file_is_explained(ctx: ToolContext, name: str, is_site: bool) -> None:
+    with pytest.raises(ToolError) as error:
+        await run(ctx, "dosya_oku", yol=name)
+    found = await run(ctx, "dosya_ara", ad=name)
+    assert ("sayfa_oku ile aç" in str(error.value), "sayfa_oku ile aç" in found) == (is_site, is_site)

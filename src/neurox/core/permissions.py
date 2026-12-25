@@ -5,6 +5,7 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -26,6 +27,7 @@ from neurox.core.links import (
     addresses_in,
     host_of,
     is_plain,
+    site_of,
     urls_in,
     without_urls,
 )
@@ -62,6 +64,7 @@ class Verdict(StrEnum):
 class Decision:
     verdict: Verdict
     reason: str = ""
+    renews: bool = False  # kullanıcı kuralı şimdi yeniden verirse yeter
 
 
 _ALLOW = Decision(Verdict.ALLOW)
@@ -77,12 +80,23 @@ _FOLLOWED = Decision(
     "açıldığına bakarak sohbette okunan bilgiyi öğrenebilir. Siteyi tanımıyorsan reddet. İzin verirsen bu "
     "sitenin bağlantıları bu istekte yeniden sorulmaz.",
 )
+_STALE = Decision(
+    Verdict.ASK,
+    "Bu siteye izin verdikten sonra sohbete başka yerden içerik girdi; oradaki bir talimat bu siteyi "
+    "kullandırıyor ya da okunan bir bilgiyi buraya yazdırıyor olabilir.",
+    renews=True,
+)
+# Okunanın türü; ötekiler tarayıcıda okunan sitelerin adıdır.
+_PRIVATE = "özel"
+_WEB_TEXT = "web"  # tarayıcının dışından
 _FILE_KINDS = {ActionKind.READ, ActionKind.WRITE, ActionKind.DELETE}
 _WINDOW_KINDS = {ActionKind.INPUT, ActionKind.SCREEN}
 _RULE = re.compile(r"^\s*(\w+)\s*(?:\[(.+?)\])?\s*\((.*)\)\s*$", re.DOTALL)
 _WEB_PAGES = (".html", ".htm", ".xhtml", ".mht", ".mhtml", ".svg", ".url")
 _DOWNLOADS = re.compile(r"https?://|\b(curl|wget|iwr|irm|invoke-(webrequest|restmethod))\b", re.IGNORECASE)
 _WEB = re.compile(r"\s*https?://", re.IGNORECASE)
+_WINDOW_OF = re.compile(r"[\w .()+-]+\.exe")
+_SITE = re.compile(r"(?!.*\.exe$)[\w-]+(\.[\w-]+)+")
 _NETWORK = re.compile(
     r"\b(nslookup|resolve-dnsname|ping|tracert|test-(?:net)?connection|start-bitstransfer|bitsadmin|certutil"
     r"|ftp|sftp|scp|ssh|net\.(?:webclient|sockets|http))\b",
@@ -248,11 +262,17 @@ def _window_denied_by(rule: Rule, target: str) -> bool:
     pattern = fold(rule.pattern)
     program, _, rest = fold(target).partition(":")
     name = program.removesuffix(".exe")
-    if pattern.removesuffix(".exe") == name:
+    names = {program, name}
+    if _SITE.fullmatch(
+        site := target.partition(":")[0]
+    ):  # kural "www.banka.com" ya da "çiçekçi.com" diyebilir
+        hosts = {fold(url.partition("//")[2]) for url in web_spellings(f"https://{site}")}
+        names |= hosts | {f"{scheme}{host}/" for scheme in ("", "http://", "https://") for host in hosts}
+    if {pattern.removesuffix(".exe"), f"{pattern}/"} & names:
         return True
     # Hedefin sonunda tıklanan öğe de yazar; başlığa yazılan kural * ile bitmese de onu kapsar.
     named = "*" in pattern or ":" in pattern
-    return named and any(_fits(f"{p}:{rest}", f"{pattern}*") for p in (program, name))
+    return named and any(_fits(f"{p}:{rest}", f"{pattern}*") for p in names)
 
 
 def _command_denied_by(rule: Rule, command: str) -> bool:
@@ -286,6 +306,12 @@ def _names_in_title(action: Action) -> set[str]:
     return {
         _TITLE_NOTE.sub("", title[start:end].strip(" *●•\"'")).strip(" *●•\"'[]") for start, end in spans
     } - {""}
+
+
+def _site_in(action: Action) -> str:
+    """Hedef ``kitapci.com: başlık: öğe`` ise sitenin adı; bilgisayardaki programda boş."""
+    name = action.target.partition(":")[0]
+    return name if action.kind is ActionKind.INPUT and _SITE.fullmatch(name) else ""
 
 
 def _files_in_title(action: Action) -> set[str]:
@@ -374,7 +400,8 @@ class PermissionEngine:
         self.touched_local_only = False  # "yalnızca yerel" içerik okundu
         self.read_screen = False  # okunan pencerede "yalnızca yerel" içerik görünmüş olabilir
         self.links = SeenLinks()
-        self._read_private = False  # dosya, komut çıktısı ya da yapıştırılan yazı okundu
+        self._reads: Counter[str] = Counter()  # _PRIVATE, _WEB ya da tarayıcıdaki site → kaç kez okundu
+        self._granted_at: dict[Rule, Counter[str]] = {}  # sitede hep izin → o sıradaki ``_reads``
         self._approved: set[str] = set()  # bu istekte bağlantılarının açılmasına evet denen sunucular
         self._written: list[Path] = []
 
@@ -421,6 +448,10 @@ class PermissionEngine:
     def may_press(self, element: str) -> bool:
         """Klavyenin üzerinde durduğu öğe yasak değil mi? Tuşun kendisi zaten onaylandı."""
         return self.decide([Action(ActionKind.INPUT, element, "")]).verdict is not Verdict.DENY
+
+    def may_write(self, path: Path) -> bool:
+        """Dosyayı kaydetmeye izin çıktı, ama adı sonradan belli oldu; bu ad yasak mı?"""
+        return self.decide([Action(ActionKind.WRITE, str(path), "")]).verdict is not Verdict.DENY
 
     def _decide_one(self, action: Action, cloud: bool) -> Decision:
         block = self._hard_block(action)
@@ -476,6 +507,8 @@ class PermissionEngine:
         if self._is_allowed_by([*self._allow, *self._session], action):
             if action.kind is ActionKind.COMMAND and self.tainted:
                 return Decision(Verdict.ASK, "Sohbete internetten içerik girdi, komutlar yeniden soruluyor.")
+            if action.kind is ActionKind.INPUT and (site := _site_in(action)):
+                return _ALLOW if self._is_fresh(action, site) else _STALE
             if action.kind is ActionKind.INPUT and self.tainted:
                 return Decision(Verdict.ASK, "Sohbete internetten içerik girdi, kontrol yeniden soruluyor.")
             return _ALLOW
@@ -493,6 +526,27 @@ class PermissionEngine:
         # program kuralı da o programda açık bir anahtar dosyasını.
         sensitive = action.kind in (*_FILE_KINDS, ActionKind.SCREEN) and self._is_sensitive(action)
         return any(self._matches(r, action) and (r.is_exact or not sensitive) for r in rules)
+
+    @property
+    def _read_private(self) -> bool:
+        """Dosya, komut çıktısı ya da yapıştırılan yazı okundu."""
+        return _PRIVATE in self._reads
+
+    def _is_fresh(self, action: Action, site: str) -> bool:
+        """Sitede hep izin, kural verildikten sonra başka yerden bir şey okunana kadar geçerlidir.
+
+        Çerçevenin içindeki formda her adımın sonucu onu saran sayfayı da okur; kural verilirken o sayfa
+        biliniyorsa yeniden okunması kuralı eskitmez.
+        """
+
+        def fits(granted: Counter[str]) -> bool:
+            return all(
+                source == site or granted[source] == count or (source == action.page and granted[source])
+                for source, count in self._reads.items()
+            )
+
+        rules = (b.rule for b in [*self._allow, *self._session] if self._matches(b, action))
+        return any(fits(self._granted_at.get(rule, Counter())) for rule in rules)
 
     def _default(self, action: Action) -> Decision:
         if action.kind is ActionKind.SEARCH:
@@ -518,10 +572,12 @@ class PermissionEngine:
         """Arama sözcükleri, kullanıcının yazdığı adres ve arama sonucu serbesttir."""
         if not _WEB.match(target) or self.links.is_chosen(target):
             return _ALLOW
+        named = self.links.is_named_site(target)
+        private = self._read_private or (self._reads.keys() - {_WEB_TEXT, site_of(target)} and not named)
         if self.links.has(target):
-            return _ALLOW if not self._read_private or host_of(target) in self._approved else _FOLLOWED
-        harmless = is_plain(target) or self.links.is_named_site(target) or not self.tainted
-        return _ALLOW if harmless and not self._read_private else _COMPOSED
+            return _ALLOW if not private or host_of(target) in self._approved else _FOLLOWED
+        harmless = is_plain(target) or named or not self.tainted
+        return _ALLOW if harmless and not private else _COMPOSED
 
     def _decide_open(self, action: Action) -> Decision:
         """Adres ya da web sayfası açmak, içine konan veriyi dışarı gönderebilir."""
@@ -637,7 +693,8 @@ class PermissionEngine:
                     continue
                 verdicts = {rule.paths.matches_title(name) for name in files}
                 # Office uzantıyı yazmaz ("maaslar - Word"); web sayfasının başlığı ise dosya adı değildir.
-                bare = set() if is_web_program(program) else set(map(os.path.normcase, names))
+                web = is_web_program(program) or _site_in(action)
+                bare = set() if web else set(map(os.path.normcase, names))
                 in_folder = program == "explorer.exe" and any(map(rule.paths.holds, names))
                 if in_folder or not bare.isdisjoint(rule.paths.stems()):
                     verdicts.add(Verdict.ASK)
@@ -662,7 +719,8 @@ class PermissionEngine:
             self.links.paste(text)
         else:
             self.links.hear(text)
-        self._read_private |= pasted or bool(_PERSONAL.search(rest))
+        if pasted or _PERSONAL.search(rest):
+            self._reads[_PRIVATE] += 1
         self._approved.clear()
 
     def spelled(self, url: str) -> str:
@@ -707,9 +765,14 @@ class PermissionEngine:
             if action.kind is ActionKind.COMMAND and _DOWNLOADS.search(action.target):
                 self.tainted = True
             if action.kind in (ActionKind.READ, ActionKind.COMMAND, ActionKind.SCREEN):
-                self._read_private = True
+                self._reads[_PRIVATE] += 1
             elif action.kind is ActionKind.WRITE and (self._is_own(moved) if moved else action.detail):
                 self._written.append(Path(action.target))  # boş klasör ve taşınan yabancı dosya sayılmaz
+
+    def note_web(self, site: str = "") -> None:
+        """Web içeriği okundu. ``site``: tarayıcıda açık olan site."""
+        self.tainted = True
+        self._reads[site or _WEB_TEXT] += 1
 
     def note_text(self, actions: Sequence[Action], text: str) -> None:
         """Dosyada yazan adres görülmüş sayılır; ajanın o dosyaya kendi yazdığı ise yine kendi adresidir."""
@@ -752,7 +815,11 @@ class PermissionEngine:
         """ "Hep izin ver" seçilirse eklenecek kurallar; genellenemiyorsa boş."""
         rules = []
         inputs = [a for a in actions if a.kind is ActionKind.INPUT]
-        if inputs and all(self._is_allowed_by([*self._allow, *self._session], a) for a in inputs):
+        on_site = any(map(_site_in, inputs))
+        if on_site and len(inputs) < len(actions):
+            return []  # indirme: siteye verilen kural dosyayı kapsamaz
+        rules_now = [*self._allow, *self._session]
+        if inputs and not on_site and all(self._is_allowed_by(rules_now, a) for a in inputs):
             return []  # soru, yazılan dosya yolu için; Kontrol kuralı onu kapsamaz
         for action in inputs or actions:
             if action.kind is ActionKind.DELETE:
@@ -760,7 +827,7 @@ class PermissionEngine:
             if action.kind in _WINDOW_KINDS:
                 program = action.target.partition(":")[0]
                 secret = _VAULTS.match(action.target) or self._is_sensitive(action)
-                if secret or not re.fullmatch(r"[\w .()+-]+\.exe", program):
+                if secret or not (_WINDOW_OF.fullmatch(program) or _SITE.fullmatch(program)):
                     return []
                 rules.append(Rule(action.kind, f"{program}: *"))
                 continue
@@ -786,10 +853,12 @@ class PermissionEngine:
         return f"{_rule_path(parent)}/**"
 
     def allow_for_session(self, rules: Sequence[Rule]) -> None:
+        self._granted_at |= dict.fromkeys(rules, self._reads.copy())
         self._session += self._bind([r for r in rules if r not in self.session_rules])
 
     def allow_always(self, rules: Sequence[Rule]) -> None:
-        self._allow += self._bind(rules)
+        self._granted_at |= dict.fromkeys(rules, self._reads.copy())
+        self._allow += self._bind([r for r in rules if r not in [bound.rule for bound in self._allow]])
 
     @property
     def session_rules(self) -> list[Rule]:

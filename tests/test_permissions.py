@@ -1297,6 +1297,13 @@ def test_redirects_follow_the_rules(tmp_path):
     assert page(eng, "https://xn--kt-fkaz.test/a") is DENY
 
 
+def test_ban_on_a_site_covers_its_www_address(tmp_path):
+    eng = engine(tmp_path, deny=["Ara(https://kitapci.test/*)", "Ara(https://www.dukkan.test/*)"])
+    for url in ("https://www.kitapci.test/a", "https://kitapci.test/a", "https://dukkan.test/a"):
+        assert page(eng, url) is DENY, url
+    assert page(eng, "https://eskikitapci.test/a") is not DENY
+
+
 def test_web_rules(tmp_path):
     eng = engine(tmp_path, Mode.BYPASS, deny=["Ara(*kotu.test*)"])
     assert page(eng, "https://KOTU.test/a") is DENY
@@ -1507,3 +1514,99 @@ def test_what_may_be_seen_and_pressed_without_asking(tmp_path):
     eng = engine(tmp_path, Mode.BYPASS, deny=["Ekran(*Ziraat*)", "Kontrol(*Hesabı Kapat*)"])
     assert eng.may_see("calc.exe: Hesap") and not eng.may_see("chrome.exe: Ziraat Bankası")
     assert eng.may_press("a.exe: B: düğme «Kaydet»") and not eng.may_press("a.exe: B: düğme «Hesabı Kapat»")
+
+
+# --- tarayıcıdaki siteler
+
+
+def on_site(site="kitapci.test", element="Sepete ekle"):
+    return Action(ActionKind.INPUT, f"{site}: Ana sayfa: düğme «{element}»", "Tıkla")
+
+
+def test_site_rule_covers_only_its_site(tmp_path):
+    eng = engine(tmp_path)
+    eng.note_web("kitapci.test")
+    (rule,) = eng.suggest_rules([on_site()])
+    assert str(rule) == "Kontrol(kitapci.test: *)"
+    eng.allow_for_session([rule])
+    assert eng.decide([on_site()]).verdict is ALLOW
+    for other in ("baska.test", "kitapci.test.kotu.test", "x.kitapci.test"):
+        assert eng.decide([on_site(other)]).verdict is ASK, other
+
+
+def test_site_rule_is_asked_again_after_other_content(tmp_path):
+    eng = engine(tmp_path, allow=["Kontrol(kitapci.test: *)"])
+    eng.note_web("kitapci.test")
+    assert eng.decide([on_site()]).verdict is ALLOW
+    eng.note_web("baska.test")
+    again = eng.decide([on_site()])
+    assert again.verdict is ASK
+    assert again.renews
+    eng.allow_for_session(eng.suggest_rules([on_site()]))
+    assert eng.decide([on_site()]).verdict is ALLOW
+    eng.note_executed([Action(ActionKind.READ, str(DESKTOP / "a.txt"), "")])
+    assert eng.decide([on_site()]).verdict is ASK
+    eng.allow_always(eng.suggest_rules([on_site()]))
+    assert eng.decide([on_site()]).verdict is ALLOW
+    eng.note_web()  # arama sonucu
+    assert eng.decide([on_site()]).verdict is ASK
+
+
+def test_site_rules_and_modes(tmp_path):
+    pay = Action(ActionKind.INPUT, "kitapci.test: Sepet: düğme «Öde»", "", risk="para harcar", grave=True)
+    assert engine(tmp_path, Mode.BYPASS).decide([pay]).verdict is ASK
+    assert engine(tmp_path, Mode.PLAN).decide([on_site()]).verdict is DENY
+    denied = engine(tmp_path, Mode.BYPASS, deny=["Kontrol(kitapci.test)", "Kontrol(*: *Takip et*)"])
+    assert denied.decide([on_site()]).verdict is DENY
+    assert denied.decide([on_site("baska.test", "Takip et")]).verdict is DENY
+    assert denied.decide([on_site("baska.test")]).verdict is ALLOW
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "www.çiçekçi.test: *",
+        "WWW.Çiçekçi.test",
+        "çiçekçi*: *",
+        "*.çiçekçi.test: *",
+        "https://çiçekçi.test/*",
+        "çiçekçi.test/",
+        "çiçekçi.test/*",
+    ],
+)
+def test_site_of_a_deny_rule_can_be_written_in_other_ways(tmp_path, rule):
+    eng = engine(tmp_path, Mode.BYPASS, deny=[f"Kontrol({rule})"])
+    assert eng.decide([on_site("xn--ieki-zoabc.test")]).verdict is DENY
+    for other in ("wwwxn--ieki-zoabc.test", "baska.test"):
+        assert eng.decide([on_site(other, "www.çiçekçi.test")]).verdict is ALLOW, other
+
+
+def test_download_does_not_offer_a_site_rule(tmp_path):
+    saving = Action(ActionKind.WRITE, str(DESKTOP / "a.csv"), "İndir")
+    assert engine(tmp_path).suggest_rules([on_site(), saving]) == []
+
+
+def test_pages_seen_in_the_browser_are_private_to_other_sites(tmp_path):
+    """Tarayıcıda oturum açık olabilir: hangi bağlantının açıldığı, okunan postayı başka siteye taşırdı."""
+    eng = engine(tmp_path)
+    eng.hear("posta.test'e bak")
+    eng.note_web("posta.test")
+    eng.links.show(["https://posta.test/2", "https://kotu.test/a", "https://kotu.test/b"])
+    follow = [Action(ActionKind.SEARCH, f"https://kotu.test/{x}", "") for x in "ab"]
+    assert verdict(eng, ActionKind.SEARCH, "https://posta.test/2") is ALLOW
+    assert verdict(eng, ActionKind.SEARCH, "https://posta.test/ara?q=fatura") is ALLOW
+    assert verdict(eng, ActionKind.SEARCH, "https://kotu.test/c?bilgi=1") is ASK
+    assert [eng.decide([a]).verdict for a in follow] == [ASK, ASK]
+    eng.note_approved(follow[:1])
+    assert [eng.decide([a]).verdict for a in follow] == [ALLOW, ALLOW]
+    eng.note_web("kotu.test")
+    assert verdict(eng, ActionKind.SEARCH, "https://posta.test/2") is ALLOW  # kullanıcı bu siteyi söyledi
+    eng.forget_session()
+    eng.links.show(["https://kotu.test/a"])
+    assert eng.decide(follow[:1]).verdict is ALLOW
+
+
+def test_name_of_a_download_is_checked_when_it_is_known(tmp_path):
+    eng = engine(tmp_path, deny=["Yaz(**/*.csv)"])
+    assert not eng.may_write(DESKTOP / "a.csv")
+    assert eng.may_write(DESKTOP / "a.pdf")

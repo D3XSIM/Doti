@@ -9,7 +9,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -24,6 +23,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, Field
 
 from doti.core.paths import DOCUMENT_SUFFIXES, alias_folder, fold, known_folder, resolve_existing
+from doti.core.program import open_command
 from doti.desktop.session import place
 from doti.tools._job import finish_in_thread
 from doti.tools.base import Action, ActionKind, Tool, ToolContext, ToolError, ToolResult
@@ -384,12 +384,10 @@ _user32.GetForegroundWindow.restype = wintypes.HWND
 def launch(target: str) -> None:
     """Windows'un "aç" işlemi. Açılamazsa ``OSError`` atar; izin penceresi bekliyorsa beklemez."""
     folder = Path(target).parent if Path(target).is_file() else known_folder("Belgeler")
-    # Sanal ortamın python.exe'si asıl yorumlayıcıyı başlatan bir ara programdır; doğrudan asıl olan.
-    python = getattr(sys, "_base_executable", None) or sys.executable
     # Boru yerine dosya: açılan program boruyu devralırsa okuma o kapanana kadar bitmezdi.
     with tempfile.TemporaryFile() as errors:
         process = subprocess.Popen(
-            [python, "-I", "-S", "-X", "utf8", "-c", _LAUNCHER, target, str(folder)],
+            open_command(_LAUNCHER, target, str(folder)),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=errors,

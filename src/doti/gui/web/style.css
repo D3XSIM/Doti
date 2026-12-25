@@ -310,7 +310,10 @@ th { border-top: 0; font-weight: 600; background: var(--softer); }
 
 #welcome { display: none; }
 [data-view="start"] #welcome { display: grid; }
-[data-view="start"] #log { display: none; }
+[data-view="start"] #log { gap: .5rem; }
+[data-view="start"] #log:empty { display: none; }
+[data-view="start"] #log .note { justify-self: center; margin-left: 0; }
+[data-view="start"] #welcome:has(+ #log > *) { min-height: calc(100% - 4rem); padding-bottom: 2rem; }
 #welcome { justify-items: center; align-content: center; gap: .5rem; min-height: 100%; padding-bottom: 6vh; text-align: center; }
 #welcome .logo { width: 5.5rem; height: 5.0625rem; margin-bottom: 1.125rem; animation: born 1.1s var(--ease) backwards; }
 @keyframes born { from { opacity: 0; scale: .8; filter: blur(14px); } }

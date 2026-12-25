@@ -393,7 +393,8 @@ def _stored_key(name: str) -> str:
         raise ToolError(str(error)) from None
     if not key:
         raise ToolError(
-            f"mcp:{name} anahtarı kayıtlı değil. Kullanıcı eklemeli: doti anahtar ekle mcp:{name}"
+            f"mcp:{name} anahtarı kayıtlı değil. Kullanıcı Ayarlar'dan "
+            f"ya da `doti anahtar ekle mcp:{name}` ile eklemeli."
         )
     return key
 

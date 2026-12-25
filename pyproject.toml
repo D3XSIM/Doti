@@ -1,6 +1,6 @@
 [project]
 name = "doti"
-version = "3.0.0.dev0"
+dynamic = ["version"]
 description = "Bilgisayarında çalışan, sana ait yapay zekâ ajanı"
 readme = "README.md"
 license = "MIT"
@@ -20,6 +20,7 @@ dependencies = [
     "pydantic>=2.14",
     "pypdf>=7.4.2",
     "pywebview>=6.2",
+    "pywin32-ctypes>=0.2.3",
     "rich>=15.0",
     "send2trash>=2.2",
     "trafilatura>=2.4.0",
@@ -40,10 +41,16 @@ doti-pencere = "doti.gui.app:main"
 
 [dependency-groups]
 dev = ["pytest>=9.2", "pytest-asyncio>=1.0", "ruff>=0.17"]
+paket = [
+    "pyinstaller>=6.22.3",
+]
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/doti/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/doti"]

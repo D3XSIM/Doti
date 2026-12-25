@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from pydantic import ValidationError
 
 from doti.app.backend import server_of
 from doti.app.errors import AppError
+from doti.core import schedule
 from doti.core.config import McpServer, Settings
+from doti.core.store import Store, store_path
 from doti.providers import keys
 from doti.providers.cloud import CLOUD_SERVICES
 
@@ -55,6 +57,37 @@ def add_server(settings: Settings, name: str, target: str, args: Sequence[str] =
         why = "Ad küçük İngiliz harfi, rakam, - ve _ içerebilir." if wrong_name else first["msg"]
         raise AppError(f"Eklenmedi: {why}") from None
     settings.save()
+
+
+def forget_windows_records(*, with_keys: bool) -> None:
+    """Doti kaldırılırken: veri klasörünün dışında, Windows'ta kalan kayıtları siler.
+
+    Silinemeyen bir kayıt ötekileri durdurmaz; sonda bildirilir.
+    """
+    failed: list[Exception] = []
+
+    def attempt(work: Callable[..., None], *args: str) -> None:
+        try:
+            work(*args)
+        except Exception as error:
+            failed.append(error)
+
+    def forget_keys() -> None:
+        for name in keys.saved_names():
+            attempt(keys.delete_key, name)
+
+    def forget_jobs() -> None:
+        store = Store()
+        for job in store.jobs():
+            store.delete_job(job.number)
+
+    attempt(schedule.unregister_all)
+    if with_keys:
+        attempt(forget_keys)
+    elif store_path().exists():
+        attempt(forget_jobs)  # veriler kalıyor: yeniden kurulunca çalışmayan görev görünmesin
+    if failed:
+        raise ExceptionGroup("Bazı kayıtlar silinemedi.", failed)
 
 
 def remove_server(settings: Settings, name: str) -> None:

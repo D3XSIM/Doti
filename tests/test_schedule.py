@@ -1,9 +1,11 @@
 import xml.etree.ElementTree as ElementTree
 from datetime import datetime
+from types import SimpleNamespace
 
 import pytest
 from fakes import FakeApprover, FakeProvider, calls, says
 
+from doti.app import manage
 from doti.core import schedule
 from doti.core.agent import Agent
 from doti.core.config import PermissionRules
@@ -13,6 +15,7 @@ from doti.core.permissions import Mode, PermissionEngine
 from doti.core.schedule import REPEATS, ScheduleError, describe_job, first_run, task_xml
 from doti.core.store import Job, Store, StoreError
 from doti.core.undo import UndoStore
+from doti.providers import keys
 from doti.tools.base import ToolContext, ToolRegistry
 from doti.tools.schedule import create_job, delete_job, schedule_set
 
@@ -189,3 +192,76 @@ async def test_list_and_delete(tmp_path, store, windows):
     listed, deleted, again = await results(agent)
     assert "1. 05.01.2099" in listed.text and "iptal edildi" in deleted.text and again.is_error
     assert store.jobs() == [] and not windows
+
+
+class FakeFolder:
+    """Görev Zamanlayıcı'daki bir klasör."""
+
+    def __init__(self, *names, folders=()):
+        self.names, self.folders = list(names), dict(folders)
+
+    def GetTasks(self, _):
+        return Counted(SimpleNamespace(Name=name) for name in self.names)
+
+    def GetFolders(self, _):
+        return Counted(self.folders)
+
+    def GetFolder(self, name):
+        if name not in self.folders:
+            raise OSError(name)
+        return self.folders[name]
+
+    def DeleteTask(self, name, _):
+        self.names.remove(name)
+
+    def DeleteFolder(self, name, _):
+        del self.folders[name]
+
+
+class Counted(list):
+    Count = property(len)
+
+
+def test_uninstall_removes_only_the_tasks_of_this_data(tmp_path, monkeypatch):
+    ours = [schedule._task_name(1), schedule._task_name(12)]
+    other = "gorev-1-abcdef"  # başka bir veri klasörünün (geliştirme sürümünün) görevi
+    root = FakeFolder(folders={"Doti": FakeFolder(*ours, other)})
+    monkeypatch.setattr(schedule, "_with_scheduler", lambda work: work(root))
+    schedule.unregister_all()
+    assert root.folders["Doti"].names == [other]
+    root.folders["Doti"].names = list(ours)
+    schedule.unregister_all()
+    assert not root.folders  # boş klasör de kalmaz
+    schedule.unregister_all()
+
+
+@pytest.mark.parametrize("with_keys", [True, False])
+def test_uninstall_forgets_jobs_and_keys(tmp_path, monkeypatch, with_keys):
+    monkeypatch.setenv("DOTI_HOME", str(tmp_path))
+    monkeypatch.setattr(schedule, "unregister_all", lambda: None)
+    monkeypatch.setattr(keys, "saved_names", lambda: ["mcp:eski", "openai"])
+    deleted = []
+    monkeypatch.setattr(keys, "delete_key", deleted.append)
+    manage.forget_windows_records(with_keys=with_keys)
+    assert not any(tmp_path.iterdir())  # hiç açılmamış Doti'yi kaldırmak veri klasörü oluşturmaz
+    store = Store()
+    store.add_job(job(tmp_path))
+    manage.forget_windows_records(with_keys=with_keys)
+    # veriler kalıp Doti yeniden kurulunca çalışmayacak görev görünmesin; silineceklerse fark etmez
+    assert bool(store.jobs()) is with_keys
+    assert deleted == (["mcp:eski", "openai"] * 2 if with_keys else [])
+
+
+def test_uninstall_deletes_keys_even_if_the_rest_fails(tmp_path, monkeypatch):
+    def refuse(*_):
+        raise schedule.ScheduleError("erişim yok")
+
+    deleted = []
+    monkeypatch.setenv("DOTI_HOME", str(tmp_path))
+    (tmp_path / "doti.db").write_bytes(b"bozuk" * 200)
+    monkeypatch.setattr(schedule, "unregister_all", refuse)
+    monkeypatch.setattr(keys, "saved_names", lambda: ["ilk", "openai"])
+    monkeypatch.setattr(keys, "delete_key", lambda name: refuse() if name == "ilk" else deleted.append(name))
+    with pytest.raises(ExceptionGroup) as failed:
+        manage.forget_windows_records(with_keys=True)
+    assert deleted == ["openai"] and len(failed.value.exceptions) == 2

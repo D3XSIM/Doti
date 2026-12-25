@@ -1,214 +1,97 @@
-<p align="center"><img src="assets/doti.png" width="96" alt=""></p>
-<h1 align="center">Doti</h1>
+<div align="center">
 
-Bilgisayarında çalışan yapay zekâ ajanı. Açık kaynak bir modeli (varsayılan: Qwen3.5 9B) kendi içinde
-çalıştırır ve ona dosya, komut, internet, tarayıcı ve masaüstü araçları verir. İstersen ChatGPT, Gemini, Claude veya Grok'u
-kendi API anahtarınla kullanabilirsin.
+<img src="assets/doti.png" width="104" alt="">
 
-> **v3 geliştiriliyor.** Kullanıma hazır sürüm: [v2.1.0](https://github.com/D3XSIM/NEUROX/releases/tag/v2.1.0) (o zamanki adı NeuroX).
+# Doti
 
-## Kullanım
+**Bilgisayarında çalışan, sana ait yapay zekâ ajanı.**
 
-```powershell
-uv sync
-uv run doti
-```
+[İndir](https://github.com/D3XSIM/NEUROX/releases/latest) · [Kullanım](docs/kullanim.md) · [English](README.en.md)
 
-İlk açılışta ekran kartına uygun motoru ve modeli indirmek için sorar (yaklaşık 7 GB). Sonra yaz:
-"masaüstüne notlar.txt aç, içine alışveriş listesi yaz". Çalışırken Ctrl+C işi durdurur, `/geri-al` son dosya
-değişikliğini geri alır, `/yardım` öbür komutları gösterir. Tek bir istek için: `uv run doti -p "isteğin"`.
-Bu kullanımda soru sorulamadığı için izin isteyen işler reddedilir.
+<img src="assets/pencere.png" width="860" alt="Doti penceresi: yapılan işler adım adım, altında cevap">
 
-Bulut modeli kullanmak için (`openai`, `gemini`, `claude`, `grok`):
+</div>
 
-```powershell
-uv run doti anahtar ekle openai
-uv run doti --saglayici openai
-```
+Doti, açık kaynak bir modeli (Qwen3.5 9B) kendi içinde çalıştırır ve ona iş yaptırır. LM Studio ya da Ollama gerekmez.
 
-Anahtar Windows Kimlik Bilgileri Yöneticisi'nde saklanır. Bulut modelinde yazdıkların ve okunan dosyalar o
-şirkete gider, kullanım ayrıca ücretlendirilir. Yerel model hata verirse kendiliğinden buluta geçilmez.
-OpenAI uyumlu başka bir sunucu için: `uv run doti adres http://127.0.0.1:1234/v1 model-adı`
+- "Masaüstüne notlar.txt aç, içine alışveriş listesi yaz"
+- "Karadut budamasını araştır, kaynaklarıyla birlikte rapor yaz"
+- "Hesap makinesini aç, 47 ile 89'u çarp"
+- "Her sabah 9'da haberleri özetle"
 
-## Pencere
+## Kurulum
 
-```powershell
-uv run doti pencere
-```
+1. [Son sürümden](https://github.com/D3XSIM/NEUROX/releases/latest) `Doti-Kurulum-3.0.0.exe` dosyasını indir ve çalıştır.
+   Yönetici izni istemez.
+2. Program imzalı olmadığı için Windows "bilinmeyen yayımcı" uyarısı gösterebilir: "Ek bilgi", sonra "Yine de çalıştır".
+   Dosyanın doğru olduğunu sürüm sayfasındaki SHA-256 değeriyle denetleyebilirsin.
+3. İlk açılışta model ve ekran kartına uygun motor iner (yaklaşık 7 GB). Yarıda kalırsa kaldığı yerden sürer.
 
-<p align="center"><img src="assets/pencere.png" alt="Doti penceresi: adımlar ve cevap"></p>
+**Gerekenler:** 64 bit Windows 10 (1809) ya da 11, 10 GB boş disk. Model ekran kartında yaklaşık 6-8 GB bellek kullanır; daha
+azı varsa Ayarlar'dan küçük modeli (Qwen3.5 4B) seç. Ekran kartı olmadan da çalışır ama yavaştır.
 
-Terminaldeki her şey pencereden de yapılır: sohbet, izin soruları, mod, model ve anahtar seçimi, geri alma, eski
-sohbetler, hafıza, görevler, MCP. Model, anahtar, hafıza ve izin kuralları sağ üstteki Ayarlar'dadır.
+## Neler yapar
 
-- **Yazma kutusundaki noktalar** Doti çalışırken renklenir; düşünürken, araç kullanırken ve yazarken başka türlü
-  hareket eder. Kehribar rengi senden cevap beklediğini söyler.
-- **Adımlar:** yapılan her iş cevabın üstünde sırayla görünür, sonucu tıklayınca açılır.
-- **BULUT yazısı** üstte duruyorsa yazdıkların bir şirketin sunucusuna gidiyordur.
-- **Görünüm** Windows'un açık ya da koyu temasını izler. Windows'ta animasyonları kapattıysan hareketler de durur.
-- **Kapatma düğmesi yalnızca gizler.** Doti saatin yanındaki simgesinde çalışmaya devam eder; kapatmak için simgeye
-  sağ tıklayıp "Çık"ı seç.
-- **Kısayollar:** Ctrl+Alt+N pencereyi öne getirir ya da gizler, Ctrl+Alt+Esc çalışan işi durdurur.
-- **Klasör:** pencere Masaüstü'nde başlar, seçtiğin klasörü sonraki açılışta hatırlar.
-- **İzin soruları** çıktıktan kısa bir süre sonra basılabilir olur; o sırada başka yere yazarken yanlışlıkla izin
-  vermezsin. Enter, sen bir düğmeyi seçmedikçe izin vermez. Uzun bir komutta önce sonuna kadar kaydırman gerekir.
-- Microsoft Edge WebView2 gerekir; Windows 11'de hazır gelir.
+| | |
+|---|---|
+| **Dosya ve komut** | Dosya oluşturur, düzenler, taşır, siler (Geri Dönüşüm Kutusu'na), PowerShell komutu çalıştırır. Dosya değişikliği tek tıkla geri alınır. |
+| **İnternet** | Arar, sayfaları okur, kaynak adresli rapor yazar. Arama için anahtar gerekmez. |
+| **Tarayıcı** | Edge'i ayrı bir profille açar; gezer, form doldurur, dosya indirir. |
+| **Masaüstü** | Açık programlardaki düğme ve alanları adıyla bulup kullanır. |
+| **Hafıza ve görevler** | Sohbetleri saklar, istediğini hatırlar, belirlediğin saatte iş yapar. |
+| **MCP** | Başka programların araçlarını bağlar. |
 
-## İnternet
+## Denetim sende
 
-"Karadut budamasını araştır, masaüstüne rapor yaz" dersen Doti arar, uygun sayfaları okur ve kaynak
-adresleriyle birlikte rapor yazar. Arama için anahtar gerekmez: sözcükler Bing'e, o cevap vermez ya da uygun
-sonuç bulamazsa sırayla Tavily ve Wikipedia'ya gider. Bu servisler çok sık aramayı geçici olarak engelleyebilir. Kendi
-[Tavily](https://tavily.com) anahtarını eklersen önce o kullanılır: `uv run doti anahtar ekle tavily`
+Doti bir şeyi değiştirmeden önce sorar. Ne kadar soracağını mod belirler:
 
-- İçeriğini JavaScript ile yükleyen ya da giriş isteyen sayfalar için aşağıdaki tarayıcı kullanılır.
-- Yalnızca internetteki sayfalar açılır; modemin gibi yerel ağdaki adresler açılmaz.
-- Sayfadaki yazı komut sayılmaz. Sohbete internetten içerik girince, "hep izin ver" dediğin komutlar yeniden
-  sorulur.
-- Bir dosya ya da komut çıktısı okunduktan, mesajına yazı yapıştırdıktan ya da telefon numarası gibi kişisel bir bilgi
-  yazdıktan sonra yalnızca senin yazdığın adresler ve arama sonuçları sorulmadan açılır. Kötü niyetli bir yazı, hangi
-  bağlantısının açıldığına bakarak okunan bilgiyi öğrenebildiği için sayfada ya da dosyada yazan bağlantılar her
-  mesajında site başına bir kez, modelin kendi yazdığı adresler ise hep sorulur ("İzinleri atla" modu dışında).
-- Arama sözcükleri sorulmaz: model okuduğu dosyadaki bir bilgiyi ararsa o bilgi arama servisine gider. İstemediğin
-  klasörleri `local_only_dirs` listesine yaz; onlar okunduktan sonra internete giden her iş, her modda sorulur.
-
-## Tarayıcı
-
-"kitapci.com'a gir, Sefiller'in fiyatına bak", "şu formu doldur" ya da "faturayı indir" dersen Doti yüklü Edge'i
-(yoksa Chrome'u) **ayrı bir profille** açar. Kendi Edge pencerelerine, yer imlerine ve oturumlarına dokunmaz. Sayfadaki
-bağlantı, düğme ve alanları numarayla listeler, model numaraya basar.
-
-- **Giriş:** parola, doğrulama kodu ve kart bilgisini Doti yazmaz, okuduğu sayfadan da çıkarır. O pencerede kendin
-  giriş yapıp "devam et" yaz; giriş Doti'nin profilinde kalır (`%LOCALAPPDATA%\Doti\v3\tarayici`). Robot
-  doğrulamasını da sen yaparsın.
-- **İzin:** sayfa ve bağlantı açmak serbesttir. Düğmeye basmak ve form doldurmak site başına sorulur; araya başka bir
-  siteden ya da dosyadan içerik girerse yeniden sorulur. Satın alma ve ödeme düğmeleri her modda sorulur.
-- **Oturumların:** tarayıcıda okunan sayfa, öteki sitelere karşı özel sayılır. Başka bir siteye giden bağlantı her
-  mesajında site başına bir kez sorulur.
-- **İndirme:** dosyalar İndirilenler'e, istersen başka klasöre kaydedilir. Var olan dosyanın üstüne yazılmaz, dosya
-  internetten geldi diye işaretlenir, `/geri-al` ile silinir. Program olabilecek dosya her seferinde sorulur, sayfanın
-  kendiliğinden başlattığı indirme durdurulur.
-- **Yerel ağ:** bu pencerenin bütün trafiği Doti'den geçer; modemin ve bilgisayarındaki programlar açılamaz.
-- Siteye dosya yüklemeyi Doti yapmaz, dosyayı pencerede sen seçersin.
-
-## Masaüstü
-
-"Hesap makinesini aç, 47 ile 89'u çarp" ya da "Ayarlar'dan ekran çözünürlüğüme bak" dersen Doti açık programları
-kullanır. Penceredeki düğmeleri ve alanları Windows'un erişilebilirlik bilgisinden numarayla listeler, model numaraya
-basar. Orada görünmeyen yazıyı ekrandan tanır, en son çare olarak ekran görüntüsüne bakar.
-
-- **Durdurma:** Ctrl+Alt+Esc her şeyi keser. Fareyi oynatırsan işlem yarıda kalır. Kısayol kurulamazsa fare ve klavye
-  hiç kullanılmaz.
-- **Oyun ve FACEIT:** bir oyun ya da hile koruması açıkken masaüstü araçları kapanır; hiçbir mod bunu aşmaz. Tanınmayan
-  bir oyun oynuyorsan Doti'ye masaüstü işi verme.
-- **Parola ve ödeme:** bu alanları Doti doldurmaz, sana bırakır. Komut pencerelerine, yönetici olarak çalışan
-  programlara ve kendi penceresine dokunmaz.
-- **Açık belgelerin:** model, içi dolu bir belgene ilk dokunuşunda geri çevrilir; yeni bir metin istediysen boş belge
-  açması söylenir. Aynı belgeyi gerçekten kastettiğini yineleyerek gösterirse ve sen izin verirsen değiştirir.
-- **İzin:** tıklama ve yazma, program başına sorulur. Para harcatabilecek düğmeler ve geri dönüşümsüz silme her modda,
-  dosya silme ve program çalıştırma gibi işler izin verdiğin programda da yeniden sorulur.
-- **Gizlilik:** bulut modeli kullanıyorsan okunan pencerenin içeriği o şirkete gider. `local_only_dirs` listen doluysa
-  her okumadan önce sorulur.
-
-## Sohbetler ve hafıza
-
-Sohbet her adımdan sonra saklanır; pencere kapansa da kalır. `/devam` ya da `uv run doti --devam` bu klasördeki son
-sohbeti sürdürür, `/sohbetler` eskileri listeler, `/sohbetler sil` siler. 90 gün açılmayan sohbet kendiliğinden
-silinir. Sürdürülen sohbet Normal modda açılır, "bu oturumda hep" izinleri geri gelmez.
-
-- **Hafıza:** "kahveyi şekersiz içerim, aklında tut" dersen sonraki sohbetlerde de bilir. `/hafıza` listeler,
-  `/hafıza ekle` ve `/hafıza sil` düzenler. Parola ve kart bilgisi kaydedilmez. Bir sayfa ya da dosya okunduktan
-  sonra hafızaya yazmak her modda sorulur.
-- **Proje talimatı:** çalışma klasöründe `DOTI.md` varsa içeriği gösterilir ve bir kez sorulur; onaylarsan model
-  o klasörde hep ona uyar. Dosya değişirse yeniden sorulur.
-- **Nerede durur:** hepsi `%LOCALAPPDATA%\Doti\v3\doti.db` dosyasında, şifresiz. Bulut modeli kullanırsan hafızan
-  ve proje talimatı da o şirkete gider. "Yalnızca yerel" bir klasörün içeriği hafızaya yazılmaz, oradaki `DOTI.md`
-  buluta gönderilmez, o içeriği taşıyan sohbet bulut modeliyle sürdürülmez.
-- **Alt görev:** uzun araştırmada model işi, yalnızca okuyabilen bir yardımcıya verebilir. Yardımcının okudukları
-  sohbeti doldurmaz, yalnızca sonucu gelir. İzinleri sohbetinkiyle aynıdır.
-
-## MCP sunucuları
-
-Doti'ye başka programların araçlarını bağlar:
-
-```powershell
-uv run doti mcp ekle github npx -y @ornek/github-mcp
-uv run doti mcp ekle uzak https://mcp.example.com/mcp
-```
-
-Sonra sohbette adını söyle: "github sunucusunda açık kayıtlarımı listele". Sunucu ancak o zaman başlatılır, Doti
-kapanınca kapanır. `doti mcp liste` ve `doti mcp sil AD` ile yönetilir.
-
-- **Anahtar gerekiyorsa** ayar dosyasına yazma: `doti anahtar ekle mcp:github` ile sakla, `ayarlar.json` içinde
-  sunucunun `env` ya da `headers` alanına `"GITHUB_TOKEN": "anahtar:github"` yaz. Sunucu, bilgisayarındaki öteki
-  ortam değişkenlerini görmez.
-- **İzin:** her araç gönderilecek değerlerle birlikte sorulur. Araya başka yerden ya da aynı sunucunun başka bir
-  aracından içerik girerse "hep izin ver" dediğin araç da yeniden sorulur. "Yalnızca yerel" bir klasörün yolu her
-  modda sorulur, bulut modelinde reddedilir.
-- **Sınırı:** sunucu ayrı bir programdır. Doti ona ne gönderildiğini denetler, onun kendi başına ne yaptığını
-  denetleyemez. Yalnızca güvendiğin sunucuyu ekle.
-- Çok araçlı sunucuda hepsi sığmaz; `tools` alanına kullanacaklarını yaz: `"tools": ["search_issues"]`.
-
-## Zamanlanmış görevler
-
-"Her sabah 9'da haberleri özetle" ya da "20 dakika sonra çayı hatırlat" de. Kurulum her modda sorulur. Saati gelince
-Windows Görev Zamanlayıcı Doti'yi penceresiz başlatır, sonuç küçük bir pencerede görünür ve sohbet olarak saklanır.
-Bilgisayar o saatte kapalıysa açılınca çalışır.
-
-- Görev yalnızca okuyabilir ve internette arayabilir; onaylarken "dosya yazabilir" yazıyorsa Masaüstü, Belgeler,
-  İndirilenler ve çalışma klasörüne de yazar. Bunun dışında izin isteyen iş reddedilir: "her zaman" dediğin izinler
-  görevde geçmez, program açılmaz.
-- Kurulduğu andaki modeli kullanır. O model bulutsa her çalışma ücretlidir.
-- Oyun açıkken çalışmaz. `/görevler` listeler, `/görevler sil NO` iptal eder.
-
-## İzinler
-
-| Mod | Okuma, internette arama, sayfa açma | Dosya yazma, uygulama açma | Komut, silme, tıklama, form |
+| Mod | Okuma ve arama | Dosya yazma, uygulama açma | Komut, silme, tıklama |
 |---|---|---|---|
 | Plan | serbest | kapalı | kapalı |
 | Normal | serbest | sorar | sorar |
-| Düzenlemeleri kabul et | serbest | Masaüstü, Belgeler, İndirilenler ve çalışma klasöründe serbest | sorar |
+| Düzenlemeleri kabul et | serbest | ana klasörlerinde serbest | sorar |
 | İzinleri atla | serbest | serbest | serbest |
 
-Mod Shift+Tab ya da `/mod` ile değişir. "İzinleri atla" yalnızca `/mod atla` ile ve onayınla açılır. O modda da dört
-durumda sana sorulur: çok şey silebilecek komut ile silen ya da para harcatabilecek düğme, okunan bir metinden kaynaklanabilecek
-ve isteğinde görünmeyen işte modelin ısrar etmesi, bunun için denetlenemeyecek kadar uzun komut, "yalnızca yerel" bir
-klasör okunduktan sonra internete giden iş. Parola içerebilecek dosyalar öbür modlarda okunurken de sorulur. Disk
-biçimlendirme ve kullanıcı klasörünü silme gibi işlemler her modda engellidir. Bu denetim bir emniyet kemeridir,
-korumalı alan değildir: çalışan bir komut, senin hesabının yapabildiği her şeyi yapabilir.
+- **Ctrl+Alt+Esc** çalışan işi keser. Doti fareyi kullanırken sen oynatırsan durur.
+- Disk biçimlendirme ve kullanıcı klasörünü silme gibi işlemler her modda engellidir. Bu bir emniyet kemeridir, korumalı alan
+  değildir: izin verdiğin komut, senin hesabının yapabildiği her şeyi yapabilir.
+- Parola, doğrulama kodu ve kart bilgisini Doti doldurmaz. Tanıdığı bir oyun ya da FACEIT açıkken fare ve klavyeye
+  dokunmaz; tanınmayan bir oyun oynarken ona masaüstü işi verme.
 
-Kalıcı kurallar `%LOCALAPPDATA%\Doti\v3\ayarlar.json` dosyasındadır:
+## Gizlilik ve bulut modelleri
 
-```json
-{
-  "local_only_dirs": ["Belgeler/Özel"],
-  "permissions": {
-    "allow": ["Komut(git status)", "Komut[~/proje](npm test)", "Yaz(Masaüstü/**)"],
-    "ask": ["Yaz(**/*.xlsx)"],
-    "deny": ["Oku(Belgeler/Maaş)"]
-  }
-}
-```
+Yerel modelle yazdıkların ve dosyaların bir yapay zekâ şirketine gitmez. İnternete yalnızca verdiğin iş gerektirirse
+çıkar: aranan sözcükler arama servisine, açılan adres ve onayladığın form o siteye, onayladığın MCP işi o sunucuya
+gider. Model, okuduğu dosyadaki bir bilgiyi arama sözcüğü yapabilir ve bu ayrıca sorulmaz; hassas klasörlerin için
+[`local_only_dirs`](docs/kullanim.md#izinler) ayarını kullan.
 
-- Kural türleri: `Oku`, `Yaz`, `Sil`, `Komut`, `Uygulama`, `Ara`, `Kontrol`, `Ekran`, `Mcp`, `Hafıza`. `deny` her modda
-  üstündür.
-- MCP aracı sunucu adıyla yazılır: `Mcp(github: search_issues(*))`, sunucunun hepsi için `Mcp(github: *)`. `deny`
-  içinde `Mcp(github)` ya da `Mcp(delete_repo)` de yeter.
-- `Kontrol` fare, klavye ve web sayfasında tıklama, `Ekran` pencereyi okuma içindir: `Kontrol(notepad.exe: *)`,
-  `Kontrol(kitapci.com: *)`, `Ekran(*banka*)`. Sayfa açma kuralı `Ara` ile yazılır: `Ara(https://kitapci.com/*)`.
-- `*` klasör sınırını geçmez, `**` alt klasörleri de kapsar.
-- `local_only_dirs` içindeki dosyalar bulut modellerine gönderilmez.
-- Dosyada yazım hatası varsa Doti kuralları yok saymaz, hatayı gösterip açılmaz.
+İstersen ChatGPT, Gemini, Claude veya Grok'u kendi API anahtarınla kullanabilirsin (Ayarlar). O zaman yazdıkların ve okunan
+dosyalar o şirkete gider, pencerede sürekli **BULUT** yazar ve kullanım ayrıca ücretlendirilir. Yerel model hata verirse
+Doti kendiliğinden buluta geçmez. Anahtarlar Windows Kimlik Bilgileri Yöneticisi'nde saklanır.
+
+## Bilinmesi gerekenler
+
+- 9 milyar parametreli bir model hata yapar. Uzun ve çok adımlı işlerde sonucu denetle. Ölçülen başarı ve bilinen
+  zayıflıklar: [docs/olcumler.md](docs/olcumler.md)
+- Bulut bağlantıları sahte sunucularla sınandı, gerçek hesaplarla henüz denenmedi.
+- Arayüz Türkçedir.
 
 ## Geliştirme
 
-Windows 10/11 ve [uv](https://docs.astral.sh/uv/) gerekir.
+[uv](https://docs.astral.sh/uv/) gerekir.
 
-Testler: `uv run ruff check .` ve `uv run pytest -q`
+```powershell
+uv sync
+uv run doti pencere
+```
 
-Gerçek modelle ölçüm: `uv run python evals/calistir.py`. Sonuçlar ve bilinen zayıflıklar:
-[docs/olcumler.md](docs/olcumler.md)
+Terminalde sohbet için `uv run doti`. Testler: `uv run ruff check .` ve `uv run pytest -q`. Gerçek modelle ölçüm:
+`uv run python evals/calistir.py`. Kurulum dosyası ([Inno Setup 6](https://jrsoftware.org/isinfo.php) gerekir):
+`uv run --group paket python paket/yap.py`
+
+v2 ve öncesi NeuroX adıyla yayımlandı: [v2.1.0](https://github.com/D3XSIM/NEUROX/releases/tag/v2.1.0). Doti onun verisine
+dokunmaz, ikisi yan yana durabilir.
 
 ## Lisans
 
-[MIT](LICENSE)
+[MIT](LICENSE). Pakete giren kütüphanelerin lisansları kurulum klasöründeki `UCUNCU-TARAF-LISANSLARI.txt` dosyasındadır.

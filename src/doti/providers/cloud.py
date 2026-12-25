@@ -285,7 +285,10 @@ def _explain(service: CloudService, kind: ErrorKind, failure: Failure, api_key: 
                 f"{name} anahtarının bu modele ya da işleme izni yok. Başka model seç "
                 f"veya anahtarın yetkilerini denetle: {service.key_url}"
             )
-        return f"{name} API anahtarı geçersiz. `doti anahtar ekle {service.id}` ile yenile."
+        return (
+            f"{name} API anahtarı geçersiz. Yenisini Ayarlar'dan "
+            f"ya da `doti anahtar ekle {service.id}` ile kaydet."
+        )
     if kind is ErrorKind.QUOTA:
         return (
             f"{name} hesabının kredisi bitti ya da harcama sınırı doldu. "

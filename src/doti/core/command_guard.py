@@ -15,6 +15,9 @@ from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from doti.core.program import CONSOLE, WINDOW, installed
+from doti.core.readonly import only_reads
+
 _ALWAYS_BLOCKED: list[tuple[re.Pattern[str], str]] = [
     (re.compile(p, re.IGNORECASE), why)
     for p, why in [
@@ -39,14 +42,14 @@ _ALWAYS_BLOCKED: list[tuple[re.Pattern[str], str]] = [
         ),
         (r"\bFromBase64String\b", "içeriği gizlenmiş (kodlanmış) komut"),
         (
-            r"\b(Stop-Process|spps|taskkill|uninstall|kill\s+[-(])[^;|&\n]*[\s\"']doti(\.exe)?(?![\w-])",
+            r"\b(Stop-Process|spps|taskkill|uninstall|kill\s+[-(])[^;|&\n]*[\s\"']doti(-pencere)?(\.exe)?(?![\w-])",
             "Doti'yi kapatma ya da kaldırma",
         ),
     ]
 ]
 _STATEMENT = re.compile(r"(?:[^;\n|]|\|(?:\s*\n)?)+")
 _LISTS_PROCESSES = re.compile(r"(\bGet-Process|\bgps|(?<!\w )\bps)\b", re.IGNORECASE)
-_DOTI = re.compile(r"\bdoti(\.exe)?(?![\w-])", re.IGNORECASE)
+_DOTI = re.compile(r"\bdoti(-pencere)?(\.exe)?(?![\w-])", re.IGNORECASE)
 _KILLS = re.compile(
     r"\b(Stop-Process|spps|taskkill|kill)(?![\w-])"
     r"(?!(\s+(-Force|/f))?\s+(-Name|-Id|/im|/pid)\s+[\"']?\w)",  # adı yazılı başka bir program
@@ -181,6 +184,8 @@ def _worst(blocks: Iterable[Block]) -> Block | None:
 
 _MOVES = re.compile(r"(?<![\w-])(?:move-item|mi|move|mv|rename-item|rni|ren|rename)(?![\w-])", re.I)
 
+_OWN_CODE = "Doti'nin kendi programını değiştirme"
+
 
 class ProtectedPaths:
     """Toplu silinemeyecek klasörler: sürücü kökü, Windows, kullanıcı klasörü ve ana klasörleri."""
@@ -235,14 +240,17 @@ class ProtectedPaths:
         p = _norm(path)
         if self.touches_own_data(p):
             return "Doti'nin kendi ayarlarını değiştirme"
-        if self.own_code and _is_within(p, self.own_code):
-            return "Doti'nin kendi programını değiştirme"
+        if self.touches_own_code(p):
+            return _OWN_CODE
         if _is_within(p, self.system[0]):
             return "Windows klasörünü değiştirme"
         return None
 
     def touches_own_data(self, path: Path | str) -> bool:
         return _is_within(_norm(path), self.own_data)
+
+    def touches_own_code(self, path: Path | str) -> bool:
+        return self.own_code is not None and _is_within(_norm(path), self.own_code)
 
     def holds_own_data(self, path: Path | str) -> bool:
         """``%LOCALAPPDATA%\\Doti``: taşınırsa ya da adı değişirse kayıtlı izin kuralları da gider."""
@@ -811,7 +819,7 @@ def _runs_doti(command: str) -> bool:
             return True
         while words and (words[0][:1] in ("", "-", "/") or _verb(words[0]) in _LAUNCHERS):
             words = words[2 if _VALUE_OPTION.fullmatch(words[0]) else 1 :]
-        if len(words) > 1 and _verb(words[0]) == "doti":
+        if len(words) > 1 and _verb(words[0]).partition(".")[0] in (CONSOLE, WINDOW):
             return True
     return False
 
@@ -844,6 +852,9 @@ def check_command(command: str, cwd: Path, paths: ProtectedPaths, _depth: int = 
         _MOVES.search(unescaped) and any(map(paths.holds_own_data, mentioned))
     ):
         return Block("Doti'nin kendi verisine dokunma")
+    # Kaynaktan çalışırken değil: Doti'yi geliştiren, kendi deposunda komut çalıştırabilsin.
+    if installed() and any(map(paths.touches_own_code, (cwd, *mentioned))) and not only_reads(command):
+        return Block(_OWN_CODE)
     if (block := check.check_code(unescaped)) and block.hard:
         return block
     found = found or block

@@ -127,6 +127,7 @@ def _nvidia_gpus() -> list[Gpu]:
     try:
         result = subprocess.run(
             command,
+            stdin=subprocess.DEVNULL,  # pencereli programın girdisi geçersiz olabilir, süreç hiç açılmazdı
             capture_output=True,
             text=True,
             encoding="utf-8",

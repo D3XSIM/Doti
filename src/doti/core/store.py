@@ -72,11 +72,15 @@ class Job:
     outcome: str = ""
 
 
+def store_path() -> Path:
+    return home_dir() / "doti.db"
+
+
 class Store:
     """Her işlem dosyayı kendisi açıp kapatır: ikinci bir Doti de açık olabilir."""
 
     def __init__(self, path: Path | None = None) -> None:
-        self.path = path or home_dir() / "doti.db"
+        self.path = path or store_path()
         with self._open() as db:
             version = db.execute("pragma user_version").fetchone()[0]
             if version > _VERSION:

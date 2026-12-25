@@ -1,3 +1,3 @@
 """Doti: bilgisayarında çalışan yapay zekâ ajanı."""
 
-__version__ = "3.0.0.dev0"
+__version__ = "3.0.0"

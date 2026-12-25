@@ -1,4 +1,5 @@
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -357,6 +358,8 @@ BLOCKED = [
     "uv run --python 3.12 doti anahtar ekle", "uv run --with rich doti izin ekle x",
     "python -X utf8 -m doti anahtar ekle", 'cmd /c start "" doti izin ekle x', "(doti anahtar ekle)",
     "Start-Process -WindowStyle Hidden doti -ArgumentList 'izin ekle x'",
+    "python -m doti.cli.main anahtar ekle", "doti-pencere gorev sil 1", "taskkill /f /im doti-pencere.exe",
+    "Get-Process doti-pencere | Stop-Process", "Stop-Process -Name doti-pencere",
     # kodla silme
     r'gci "$HOME\Desktop" | % { [IO.File]::Delete($_.FullName) }', r'cd ~; (Get-Item Desktop).Delete($true)',
     r'$d = Join-Path $HOME "Desktop"; [IO.Directory]::Delete($d, $true)',
@@ -620,6 +623,46 @@ def test_undo_copies_cannot_be_read(tmp_path):
     eng = engine(tmp_path, Mode.BYPASS)
     assert verdict(eng, ActionKind.READ, home_dir() / "geri-al" / "x") is DENY
     assert not eng.may_read(home_dir())
+
+
+def test_whole_install_folder_is_protected(tmp_path, monkeypatch):
+    """Kurulu sürümde yalnızca kodun değil, yanındaki motorun ve kaldırıcının da yeri korunur."""
+    program = tmp_path / "Programs" / "Doti" / "doti-pencere.exe"
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(program))
+    eng = engine(tmp_path, mode=Mode.BYPASS)
+    for path in (program, program.with_name("unins000.exe"), program.parent / "_internal" / "x.dll"):
+        assert verdict(eng, ActionKind.WRITE, path) is DENY
+        assert verdict(eng, ActionKind.DELETE, path) is DENY
+    assert verdict(eng, ActionKind.WRITE, tmp_path / "Programs" / "a.txt") is ALLOW
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        r"Add-Content {doti}\_internal\doti\gui\web\app.js 'x'",
+        r"'x' > {doti}\_internal\doti\tools\run_command.ps1",
+        r"Copy-Item .\x.exe {doti}\doti.exe -Force",
+        r"Rename-Item {doti}\doti.exe d.exe",
+        r"Expand-Archive a.zip {doti} -Force",
+        r"& {doti}\unins000.exe /VERYSILENT",
+        r"cd {doti}; .\unins000 /VERYSILENT",
+        r'$k = "{doti}"; & "$k\unins000.exe" /VERYSILENT',
+        r"Start-Process unins000.exe -WorkingDirectory {doti} -ArgumentList '/VERYSILENT'",
+        r'cmd /c "cd /d {doti} && unins000.exe /VERYSILENT"',
+        r'$d = "{doti}\doti.exe"; & $d --kaldir anahtarlar',
+        r"Set-Alias d {doti}\doti.exe; d anahtar sil openai",
+    ],
+)
+def test_commands_cannot_change_the_installed_program(tmp_path, monkeypatch, command):
+    """İzin penceresi de bu klasördeki bir dosyadır: değişirse sonraki açılışlarda kendini onaylardı."""
+    folder = tmp_path / "Programs" / "Doti"
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(folder / "doti-pencere.exe"))
+    eng = engine(tmp_path, mode=Mode.BYPASS)
+    assert verdict(eng, ActionKind.COMMAND, command.replace("{doti}", str(folder))) is DENY
+    assert verdict(eng, ActionKind.COMMAND, f"Get-Content {folder}\\LICENSE.txt") is ALLOW
+    assert verdict(eng, ActionKind.COMMAND, f"Set-Content {tmp_path}\\Programs\\a.txt x") is ALLOW
 
 
 def test_program_files_of_doti_are_protected(tmp_path):

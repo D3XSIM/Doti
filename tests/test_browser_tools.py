@@ -1195,10 +1195,18 @@ def test_paid_download_button_is_grave(web):
     assert pressing.grave
 
 
+def is_emptied(folder):
+    """Silinen dosya, Edge ya da virüs koruyucu onu bırakana kadar kısa süre listede kalabilir."""
+    until = time.monotonic() + 10
+    while list(folder.iterdir()) and time.monotonic() < until:
+        time.sleep(0.1)
+    return not list(folder.iterdir())
+
+
 def test_too_big_file_is_not_kept(web, monkeypatch):
     monkeypatch.setattr("doti.browser.session.MAX_FILE_BYTES", 1_000_000)
     assert "durduruldu" in web.fails("indir", adres="http://kitapci.test/kayit.txt")
-    assert not list(web.browser._inbox.iterdir())
+    assert is_emptied(web.browser._inbox)
 
 
 @pytest.mark.parametrize(
@@ -1242,7 +1250,7 @@ def test_forbidden_file_is_not_saved(web):
     error = web.fails("indir", no=no, klasor=str(web.folder))
     assert "reddetme kuralı" in error
     assert "rapor" not in error  # adı site yazdı
-    assert not list(web.browser._inbox.iterdir())
+    assert is_emptied(web.browser._inbox)
 
 
 # --- nereye gidilebilir

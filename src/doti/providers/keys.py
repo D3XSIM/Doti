@@ -59,6 +59,18 @@ def delete_key(provider: str) -> bool:
     return True
 
 
+def saved_names() -> list[str]:
+    """Doti'nin bütün kayıtları, silinmiş bir MCP sunucusundan kalan anahtar da."""
+    from win32ctypes.pywin32 import pywintypes, win32cred
+
+    try:
+        entries = win32cred.CredEnumerate(None, 0)
+    except pywintypes.error:  # hiç kayıt yok
+        return []
+    # keyring ikinci ve sonraki kayıtları "ad@Doti" diye saklar.
+    return sorted({e["UserName"] for e in entries if e["TargetName"].rpartition("@")[2] == _SERVICE})
+
+
 def has_key(provider: str) -> bool:
     try:
         return get_key(provider) is not None

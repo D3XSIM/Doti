@@ -87,7 +87,8 @@ const isAtBottom = () => {
   return box.scrollHeight - box.scrollTop - box.clientHeight < 40;
 };
 const scrollToBottom = () => {
-  if (document.body.dataset.view === "start") return; // karşılamanın başı görünsün
+  // Karşılamada en alta inilmez, başı görünsün; yalnızca gelen not görünene kadar kayılır.
+  if (document.body.dataset.view === "start") return log.lastElementChild?.scrollIntoView({ block: "nearest" });
   $("scroller").scrollTop = $("scroller").scrollHeight;
 };
 
@@ -323,9 +324,9 @@ function showHistory(items) {
   sweep($("sweep").firstElementChild, $("scroller"));
 }
 
-/** Konuşma başlayınca karşılama yazısı gider, arkadaki ışık kısılır. */
+/** Konuşma başlayınca karşılama yazısı gider, arkadaki ışık kısılır. Notlar konuşma sayılmaz. */
 function showView() {
-  const view = log.childElementCount ? "chat" : "start";
+  const view = log.querySelector(":scope > :not(.note)") ? "chat" : "start";
   if (document.body.dataset.view !== view) document.body.dataset.view = view;
 }
 
@@ -665,7 +666,9 @@ function showState(next) {
   document.title = `${next.title || "Yeni sohbet"} - Doti`;
   $("title").textContent = next.title || "Yeni sohbet";
   $("cloud").hidden = !next.is_cloud;
-  const model = next.model ? `${next.provider_name}: ${next.model}` : "Model seçilmedi";
+  const missing = next.provider === "yok" && !next.busy; // açılırken ya da inerken henüz "yok"tur
+  const none = missing ? "Model seçilmedi" : "Model hazırlanıyor";
+  const model = next.model ? `${next.provider_name}: ${next.model}` : none;
   const maker = make("span", { className: "maker" }, `${next.provider_name}: `);
   $("model-name").replaceChildren(...(next.model ? [maker, next.model] : [model]));
   $("model-pill").title = `${model} (değiştirmek için tıkla)`;
@@ -677,8 +680,8 @@ function showState(next) {
   $("undo").disabled = !next.can_undo;
   $("version").textContent = `Doti ${next.version}`;
   $("where").textContent = whereItRuns(next);
-  $("choose-model").hidden = next.provider !== "yok";
-  $("ideas").hidden = next.provider === "yok";
+  $("choose-model").hidden = !missing;
+  $("ideas").hidden = missing;
   showHint(next);
   fillSelect($("mode"), next.modes);
   showChosen();
@@ -693,7 +696,8 @@ function showState(next) {
   showBusy();
 }
 
-function whereItRuns({ provider, provider_name, is_cloud }) {
+function whereItRuns({ busy, provider, provider_name, is_cloud }) {
+  if (provider === "yok" && busy) return "Model hazırlanıyor. İsteğini şimdiden yazabilirsin.";
   if (provider === "yok") return "Başlamak için bir model gerekiyor.";
   return is_cloud
     ? `Yazdıkların ve okunan dosyalar ${provider_name} sunucusuna gider.`
@@ -728,9 +732,17 @@ function showBusy() {
   $("act").classList.toggle("busy", isBusy);
   if (!isBusy && document.activeElement === $("stop")) $("prompt").focus();
   $("stop").hidden = !isBusy;
-  if (!isBusy) settle();
+  if (!isBusy) {
+    settle();
+    dropPassing();
+  }
   showTime();
   showActivity();
+}
+
+/** "Model yükleniyor…" gibi süren bir işi bildiren not, iş bitince yanlış olur. */
+function dropPassing() {
+  for (const note of log.querySelectorAll(".note.bilgi")) if (note.textContent.endsWith("yükleniyor…")) note.remove();
 }
 
 function chooseProvider(id) {
@@ -899,7 +911,8 @@ function handle(event) {
 }
 
 host.addEventListener("message", ({ data: events }) => {
-  const follows = isAtBottom() || events.some(({ type }) => type === "said" || type === "history");
+  const brings = ["said", "history", ...(document.body.dataset.view === "start" ? ["note"] : [])];
+  const follows = isAtBottom() || events.some(({ type }) => brings.includes(type));
   events.forEach(handle);
   showView();
   if (follows) scrollToBottom();

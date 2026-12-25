@@ -667,6 +667,37 @@ def test_stop_fits_next_to_the_longest_mode(window, width):
 
 
 @pytest.mark.parametrize("size", [(1084, 721), (404, 441)])
+def test_welcome_stays_until_the_talk_starts(window, size):
+    """Model her açılışta yüklenir; o not karşılamayı ve örnek istekleri kapatsaydı hiç görülmezlerdi."""
+    page = window.page
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    welcome, notes = page.locator("#welcome"), page.locator(".note")
+    in_view = """note => {
+        const inner = note.getBoundingClientRect();
+        const outer = document.getElementById("scroller").getBoundingClientRect();
+        return inner.top >= outer.top && inner.bottom <= outer.bottom + 1;
+    }"""
+    opening = replace(STATE, busy="Model açılıyor", provider="yok", provider_name="", model="")
+    window.push(opening, p.Note("Model yükleniyor…", "bilgi"))
+    assert welcome.is_visible() and notes.evaluate(in_view)
+    assert page.locator("#choose-model").is_hidden()  # model zaten açılıyor, seç demesin
+    assert "hazırlanıyor" in page.locator("#where").inner_text()
+    window.push(replace(opening, busy=""))
+    assert page.locator("#choose-model").is_visible()
+    window.push(opening, p.Note("Model yükleniyor…", "bilgi"))
+    window.push(p.Note("Bellek az", "uyarı"), STATE)
+    assert notes.all_inner_texts() == ["Uyarı: Bellek az"]  # yükleme bitti, notu da gitti
+    assert welcome.is_visible() and notes.evaluate(in_view)
+    for number in range(8):
+        window.push(p.Note(f"{number}. görev: Çay vakti…", "bilgi"))
+        assert notes.last.evaluate(in_view)  # biriken notların sonuncusu görünür
+    window.push(replace(STATE, busy="Hazırlanıyor"), STATE)
+    assert notes.count() == 9  # sonu üç nokta olan her not geçici değildir
+    window.push(p.Said("selam"))
+    assert not welcome.is_visible() and notes.first.is_visible()
+
+
+@pytest.mark.parametrize("size", [(1084, 721), (404, 441)])
 def test_downloads_do_not_scroll_the_welcome(window, size):
     page = window.page
     page.set_viewport_size({"width": size[0], "height": size[1]})

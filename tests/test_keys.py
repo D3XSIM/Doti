@@ -125,3 +125,17 @@ def test_store_failure_does_not_leak_key(monkeypatch, store):
 def test_mask():
     assert keys.mask(SECRET) == "sk-…cdef"
     assert keys.mask("kisa") == "…"
+
+
+def test_all_records_of_doti_are_found(monkeypatch):
+    from win32ctypes.pywin32 import win32cred
+
+    entries = [
+        ("Doti", "openai"),
+        ("mcp:eski@Doti", "mcp:eski"),
+        ("git:https://x", "a"),
+        ("a@BaskaDoti", "a"),
+    ]
+    listed = [{"TargetName": target, "UserName": user} for target, user in entries]
+    monkeypatch.setattr(win32cred, "CredEnumerate", lambda *_: listed)
+    assert keys.saved_names() == ["mcp:eski", "openai"]

@@ -9,13 +9,12 @@ import ctypes
 import hashlib
 import os
 import subprocess
-import sys
 from ctypes import wintypes
 from datetime import date, datetime, timedelta
-from pathlib import Path
 from xml.sax.saxutils import escape
 
 from doti.core.config import home_dir
+from doti.core.program import job_command
 from doti.core.store import Job
 
 ONCE, DAILY, WORKDAYS, WEEKLY = REPEATS = ("bir kez", "her gün", "hafta içi", "her hafta")
@@ -110,9 +109,7 @@ def task_xml(job: Job) -> str:
 
 
 def run_command(number: int) -> list[str]:
-    """Penceresiz Python. ``-I``: çalışma klasöründeki bir .py dosyası Doti'nin modülü sanılmaz."""
-    program = Path(sys.executable).with_name("pythonw.exe")
-    command = [str(program), "-I", "-m", "doti.cli.main", "gorev", "calistir", str(number)]
+    command = job_command(number)
     return [*command, "--veri", str(home_dir())] if os.environ.get("DOTI_HOME") else command
 
 
@@ -133,6 +130,23 @@ def unregister(number: int) -> None:
         folder = _our_folder(root, create=False)
         if folder is not None and any(task.Name == _task_name(number) for task in folder.GetTasks(1)):
             folder.DeleteTask(_task_name(number), 0)
+
+    _with_scheduler(remove)
+
+
+def unregister_all() -> None:
+    """Bu veri klasörünün Windows'taki bütün görevlerini siler; kayıtları okunamasa bile."""
+    ours = _task_name(0).rpartition("-")[2]
+
+    def remove(root) -> None:
+        folder = _our_folder(root, create=False)
+        if folder is None:
+            return
+        for name in [task.Name for task in folder.GetTasks(1)]:
+            if name.endswith(f"-{ours}"):
+                folder.DeleteTask(name, 0)
+        if not folder.GetTasks(1).Count and not folder.GetFolders(0).Count:
+            root.DeleteFolder(_FOLDER, 0)
 
     _with_scheduler(remove)
 

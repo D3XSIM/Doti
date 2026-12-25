@@ -12,7 +12,6 @@ from enum import StrEnum
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-import doti
 from doti.core.command_guard import (
     Block,
     ProtectedPaths,
@@ -34,6 +33,7 @@ from doti.core.links import (
 )
 from doti.core.links import spellings as web_spellings
 from doti.core.paths import display_path, fold, resolve_path
+from doti.core.program import own_folder
 from doti.core.readonly import only_reads
 from doti.desktop.rules import is_web_program
 from doti.tools.base import Action, ActionKind, ToolError
@@ -384,8 +384,7 @@ class PermissionEngine:
         self._home = home = Path.home()
         self._main_dirs = [resolve_path(n, cwd) for n in ("Masaüstü", "Belgeler", "İndirilenler")]
         others = [resolve_path(n, cwd) for n in ("Resimler", "Müzik", "Videolar")]
-        own_code = Path(doti.__file__).resolve().parent
-        self.protected = ProtectedPaths(home_dir(), [*self._main_dirs, *others], own_code)
+        self.protected = ProtectedPaths(home_dir(), [*self._main_dirs, *others], own_folder())
         try:
             self._local_only = [resolve_path(d, cwd) for d in local_only_dirs]
         except ToolError as error:

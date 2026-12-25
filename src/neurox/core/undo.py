@@ -257,6 +257,9 @@ class UndoStore:
 
     # --- geri alma ---
 
+    def has_changes(self, session_id: str) -> bool:
+        return bool(self._manifests(session_id))
+
     def undo_last(self, session_id: str) -> str:
         """Son araç çağrısını geri alır ve ne yapıldığını söyler.
 

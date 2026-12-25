@@ -1,0 +1,76 @@
+/* Geçici, tasarlanmamış sayfa: yalnızca okunur ve taşmaz olsun diye. */
+/* Zemin yazıyla aynı temadan gelir; pencere açıkken Windows'un teması değişince yazı kaybolmasın. */
+:root { color-scheme: light dark; background: Canvas; font: 1rem/1.45 system-ui, sans-serif; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+:focus-visible { outline: 3px solid Highlight; outline-offset: 1px; }
+
+body {
+  display: grid; height: 100dvh; margin: 0;
+  grid: "header header" auto "side main" minmax(0, 1fr) "footer footer" auto / auto minmax(0, 1fr);
+}
+header { grid-area: header; border-bottom: 1px solid GrayText; }
+aside { grid-area: side; width: 20rem; overflow-y: auto; border-right: 1px solid GrayText; }
+main { grid-area: main; overflow-y: auto; }
+footer { grid-area: footer; border-top: 1px solid GrayText; max-height: 60dvh; overflow-y: auto; }
+header, aside, main, footer { padding: .5rem .75rem; }
+
+h1, h2, p, ul { margin: 0; }
+h1, h2 { font-size: 1rem; }
+ul { padding: 0; list-style: none; }
+button, input, select, textarea { font: inherit; max-width: 100%; }
+pre { margin: .25rem 0; font: .875rem/1.4 ui-monospace, Consolas, monospace; }
+header, aside, footer, .entry, dialog { overflow-wrap: anywhere; }
+
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem; }
+.row + .row { margin-top: .25rem; }
+#cloud { padding: 0 .5rem; background: #b00020; color: #fff; }
+#folder { overflow-wrap: anywhere; text-align: start; }
+
+aside details { padding: .25rem 0; border-bottom: 1px solid GrayText; }
+aside li { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; padding: .25rem 0; }
+aside li > :first-child { flex: 1 1 8rem; text-align: start; }
+aside [aria-current] { font-weight: bold; }
+aside form { display: grid; gap: .5rem; padding: .5rem 0; }
+aside form :is(input, select, textarea) { display: block; width: 100%; }
+
+.entry { margin-bottom: .75rem; }
+.entry .text, .entry li { white-space: pre-wrap; }
+.entry pre { padding: .5rem; border: 1px solid GrayText; overflow-x: auto; }
+.entry details pre { max-height: 20rem; overflow: auto; white-space: pre-wrap; }
+.user { padding-left: .5rem; border-left: 4px solid GrayText; }
+.who { font-weight: bold; }
+.link {
+  padding: 0; border: 0; background: none; color: LinkText; text-align: start; text-decoration: underline;
+  cursor: pointer; user-select: text; unicode-bidi: isolate; overflow-wrap: anywhere;
+}
+
+#progress label { display: flex; flex-wrap: wrap; gap: 0 .5rem; }
+#plan { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .25rem 0; }
+#composer { display: flex; flex-wrap: wrap; align-items: end; gap: .25rem .5rem; }
+#composer label { flex-basis: 100%; }
+#composer textarea { flex: 1; min-width: 0; resize: vertical; }
+#hint { font-size: .875rem; }
+
+/* Üstte boşluk kalır: soru sorulurken de BULUT yazısı görünür. */
+dialog { width: min(48rem, 100vw - 1rem); max-width: none; margin: 3rem auto auto; padding: 0; }
+dialog > div { display: flex; flex-direction: column; max-height: calc(100dvh - 4rem); }
+dialog > div > * { padding: .5rem .75rem; }
+.body:not(:empty) { flex: 1 1 auto; min-height: 6rem; overflow-y: auto; border-block: 1px solid GrayText; }
+.body section { padding: .5rem 0; }
+/* Uzun boşluklar satırın sonunu ekrandan dışarı itip gizleyemesin. */
+.exact, .body pre { white-space: break-spaces; overflow-wrap: anywhere; }
+.body pre { padding: .5rem; border: 1px solid GrayText; }
+.body section pre { max-height: 20rem; overflow-y: auto; }
+.end { height: 1px; }
+.done { visibility: hidden; }
+.warning { padding: .25rem .5rem; border-left: 6px solid #b36b00; font-weight: bold; white-space: pre-wrap; }
+.rules { max-height: 5rem; overflow-y: auto; }
+.answers { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; }
+.answers fieldset { display: contents; }
+
+@media (max-width: 700px) {
+  aside { grid-column: 1 / -1; width: auto; border-right: 0; }
+  main { grid-column: 1 / -1; }
+  aside:not([hidden]) + main { display: none; }
+}

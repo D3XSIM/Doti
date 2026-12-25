@@ -115,6 +115,11 @@ create("uzaktaki", style=POPUP | VISIBLE, box=(900, 600, 50, 50))
 cover = lambda area: [windows.window(each).title for each in windows.covering(below, area)]
 result["covered"] = [cover(area), cover(windows.Box(300, 300, 350, 350))]
 
+# form bizimki olsaydı: kendi sayfamızın açtığı listeler de başka süreçtendir, sahipleri penceremizdir.
+windows._host_pids = lambda: {_form.pid}
+opened = create("başka süreçten", form)
+result["own"] += [opened in windows.own_windows(), main in windows.own_windows()]
+
 result["hung"] = [windows.is_hung(form), windows.is_hung(main), windows.is_hung(999_999)]
 import psutil
 program = psutil.Process(_form.pid)
@@ -180,7 +185,7 @@ def test_frozen_program_is_noticed_quickly(seen: dict) -> None:
 def test_own_windows_are_those_of_the_process_and_its_hosts(
     seen: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert seen["own"] == [True, False]
+    assert seen["own"] == [True, False, True, False]
     chain = ["python.exe", "pwsh.exe", "WindowsTerminal.exe", "explorer.exe", "winlogon.exe"]
     parents = [SimpleNamespace(pid=pid, name=lambda name=name: name) for pid, name in enumerate(chain, 1)]
     monkeypatch.setattr(psutil.Process, "parents", lambda self: parents)

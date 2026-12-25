@@ -5,21 +5,19 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from neurox.cli.view import View, clean
+from neurox.app.front import Front
 from neurox.core.agent import Agent
 from neurox.core.events import AgentEvent, Notice, ToolFinished, TurnFinished
 from neurox.core.store import SavedChat, Store, StoreError
-
-_SHOWN_CHARS = 600
 
 
 class ChatLog:
     """Her adımdan sonra saklar: pencere kapatılsa bile en son biten araca kadar olan kalır."""
 
-    def __init__(self, agent: Agent, store: Store, view: View) -> None:
+    def __init__(self, agent: Agent, store: Store, front: Front) -> None:
         self.agent = agent
         self.store = store
-        self.view = view
+        self.front = front
         self.chat_id = uuid.uuid4().hex
         self._saved_at = 0.0
         self._warned = False
@@ -39,7 +37,7 @@ class ChatLog:
             self._saved_at = self.store.save_chat(self.chat_id, self.agent.title, cwd, state)
         except StoreError as error:
             if not self._warned:
-                self.view.show(Notice(f"Sohbet saklanamıyor. {error}", "uyarı"))
+                self.front.show(Notice(f"Sohbet saklanamıyor. {error}", "uyarı"))
             self._warned = True
 
     def start_new(self) -> None:
@@ -56,12 +54,7 @@ class ChatLog:
         saved_at = self.store.saved_at(chat.id)
         self.agent.restore(self.store.load_chat(chat.id))
         self.chat_id, self._saved_at = chat.id, saved_at
-        self.view.show(Notice(f"Sohbet sürdürülüyor: {chat.title}"))
-        for message in self.agent.history[-6:]:
-            if message.role in ("user", "assistant") and (text := message.text.strip()):
-                cut = " …" if len(text) > _SHOWN_CHARS else ""
-                who = "› " if message.role == "user" else ""
-                self.view.show(Notice(f"{who}{clean(text[:_SHOWN_CHARS])}{cut}"))
+        self.front.show_history(chat.title, self.agent.history)
 
 
 def chat_line(chat: SavedChat) -> str:

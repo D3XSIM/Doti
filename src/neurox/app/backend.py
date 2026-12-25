@@ -4,19 +4,19 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
-from rich.progress import BarColumn, DownloadColumn, Progress, TextColumn, TransferSpeedColumn
-
-from neurox.cli.view import View
+from neurox.app.errors import AppError
+from neurox.app.front import Front
 from neurox.core.config import Settings
 from neurox.core.events import Notice
 from neurox.engine import setup
-from neurox.engine.catalog import LOCAL_MODELS, format_size
-from neurox.engine.download import Progress as FileProgress
+from neurox.engine.catalog import LOCAL_MODELS
 from neurox.engine.server import LlamaServer
 from neurox.providers import keys
 from neurox.providers.base import Provider
 from neurox.providers.cloud import CLOUD_SERVICES, create_cloud_provider, default_model
 from neurox.providers.local import ChatCompletionsProvider
+
+PROVIDERS = ["yerel", *CLOUD_SERVICES, "uyumlu"]
 
 
 def server_of(url: str) -> str:
@@ -25,14 +25,14 @@ def server_of(url: str) -> str:
     return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}".casefold()
 
 
-class BackendError(Exception):
+class BackendError(AppError):
     """Kullanıcının düzeltebileceği bir açılış sorunu."""
 
 
 class Backend:
-    def __init__(self, settings: Settings, view: View) -> None:
+    def __init__(self, settings: Settings, front: Front) -> None:
         self.settings = settings
-        self.view = view
+        self.front = front
         self._server: LlamaServer | None = None
         self._local_model = ""
 
@@ -42,6 +42,24 @@ class Backend:
         if provider_id == "uyumlu":
             return await self._open_compatible(model)
         return await self._open_cloud(provider_id, model, interactive)
+
+    async def list_models(self, provider_id: str) -> list[str]:
+        """Seçilebilecek modeller. Hiçbir şey indirilmez; buluta anahtardan başka bir şey gitmez."""
+        if provider_id == "yerel":
+            return list(LOCAL_MODELS)
+        if provider_id == "uyumlu":
+            saved = Settings.load()
+            if not saved.compat_base_url:
+                raise BackendError("Önce sunucunun adresini ve modelini kaydet.")
+            probe: Provider = ChatCompletionsProvider.for_url(
+                saved.compat_base_url, saved.models.get("uyumlu", ""), keys.get_key("uyumlu") or ""
+            )
+        else:
+            probe = create_cloud_provider(provider_id, "", self._key(provider_id))
+        try:
+            return [model.id for model in await probe.list_models()]
+        finally:
+            await probe.close()
 
     async def close(self) -> None:
         if self._server:
@@ -58,7 +76,7 @@ class Backend:
             server = await self._install(wanted, interactive)
             if self._server:
                 await self._server.stop()  # ikisi birden ekran kartına sığmaz
-            self.view.show(Notice("Model yükleniyor…"))
+            self.front.show(Notice("Model yükleniyor…"))
             try:
                 await server.ensure_running()
             except BaseException:
@@ -70,40 +88,26 @@ class Backend:
 
     async def _install(self, settings: Settings, interactive: bool) -> LlamaServer:
         """Eksik dosyaları kullanıcıya sorup indirir. Çalışan sunucuya dokunmaz."""
-        with self._progress() as (_, report):
+        with self.front.progress() as report:
             plan = await setup.prepare(settings, report)
-        if plan.downloads:
-            names = "\n".join(f"  {d.file.name}  {format_size(d.remaining)}" for d in plan.downloads)
-            self.view.console.print(f"İndirilmesi gerekenler:\n{names}", markup=False, highlight=False)
-            question = f"Toplam {format_size(plan.remaining_bytes)} indirilsin mi?"
-            if not interactive or not await self.view.confirm(question):
-                raise BackendError("Yerel model kurulu değil. Kurmak için `neurox kur` çalıştır.")
+        if plan.downloads and not (interactive and await self.front.offer_download(plan)):
+            raise BackendError("Yerel model kurulu değil.", "Kurmak için `neurox kur` çalıştır.")
         if not plan.is_ready:
-            with self._progress() as (_, report):
+            with self.front.progress() as report:
                 await setup.install(plan, report)
         # Görüntü dosyası yaklaşık 1 GB bellek ister; ilk gerektiğinde yüklenir.
         return setup.create_server(
             plan.installation,
             settings,
             vision=False,
-            on_notice=lambda text: self.view.show(Notice(text)),
+            on_notice=lambda text: self.front.show(Notice(text)),
         )
-
-    def _progress(self) -> _ProgressBars:
-        return _ProgressBars(self.view)
 
     # --- bulut ------------------------------------------------------------------------------
 
     async def _open_cloud(self, provider_id: str, model: str, interactive: bool) -> Provider:
-        service = CLOUD_SERVICES.get(provider_id)
-        if service is None:
-            raise BackendError(f"{provider_id} adında sağlayıcı yok.")
-        key = keys.get_key(provider_id)
-        if not key:
-            raise BackendError(
-                f"{service.name} için API anahtarı yok. `neurox anahtar ekle {provider_id}` ile ekle.\n"
-                f"Anahtar buradan alınır: {service.key_url}"
-            )
+        key = self._key(provider_id)
+        service = CLOUD_SERVICES[provider_id]
         await self._warn_once(provider_id, service.name, interactive)
         model = model or self.settings.models.get(provider_id, "")
         if not model:
@@ -116,13 +120,27 @@ class Backend:
                 raise BackendError(f"{service.name} hesabında kullanılabilir sohbet modeli bulunamadı.")
         return create_cloud_provider(provider_id, model, key)
 
+    def _key(self, provider_id: str) -> str:
+        service = CLOUD_SERVICES.get(provider_id)
+        if service is None:
+            raise BackendError(f"{provider_id} adında sağlayıcı yok.")
+        key = keys.get_key(provider_id)
+        if not key:
+            raise BackendError(
+                f"{service.name} için API anahtarı yok. Anahtar buradan alınır: {service.key_url}",
+                f"\nEklemek için: `neurox anahtar ekle {provider_id}`",
+            )
+        return key
+
     async def _open_compatible(self, model: str) -> Provider:
         # Adres başka bir pencerede değişmiş olabilir; ortak depodaki yeni anahtar eski adrese gitmesin.
         saved = Settings.load()
         url = saved.compat_base_url
         model = model or saved.models.get("uyumlu", "")
         if not url or not model:
-            raise BackendError("Önce adresi ve modeli ayarla: `neurox adres http://127.0.0.1:1234/v1 MODEL`")
+            raise BackendError(
+                "Önce sunucunun adresini ve modelini kaydet.", "`neurox adres http://127.0.0.1:1234/v1 MODEL`"
+            )
         provider = ChatCompletionsProvider.for_url(url, model, keys.get_key("uyumlu") or "")
         if provider.is_cloud:
             await self._warn_once(f"uyumlu {server_of(url)}", server_of(url), True)
@@ -131,42 +149,13 @@ class Backend:
     async def _warn_once(self, provider_id: str, name: str, interactive: bool) -> None:
         if provider_id in self.settings.cloud_accepted:
             return
-        self.view.show(
-            Notice(
-                f"{name} bir bulut servisi. Yazdıkların, ajanın okuduğu dosyalar ve komut çıktıları bu "
-                "servise gönderilir; kullanım API hesabından ücretlendirilir.",
-                "uyarı",
-            )
+        about = (
+            f"{name} bir bulut servisi. Yazdıkların, ajanın okuduğu dosyalar ve komut çıktıları bu "
+            "servise gönderilir; kullanım API hesabından ücretlendirilir."
         )
-        if not interactive or not await self.view.confirm("Bunu kabul ediyor musun?"):
+        if not interactive:
+            raise BackendError(f"{about}\nBulut kullanımı henüz onaylanmadı; onaylamak için sohbeti aç.")
+        if not await self.front.confirm("Bunu kabul ediyor musun?", about):
             raise BackendError("Bulut kullanımı onaylanmadı.")
         self.settings.cloud_accepted.append(provider_id)
         self.settings.save()
-
-
-class _ProgressBars:
-    """Dosya başına bir ilerleme çubuğu."""
-
-    def __init__(self, view: View) -> None:
-        self._bars = Progress(
-            TextColumn("{task.description}"),
-            BarColumn(),
-            DownloadColumn(),
-            TransferSpeedColumn(),
-            console=view.console,
-        )
-        self._tasks: dict[tuple[str, str], int] = {}
-
-    def __enter__(self):
-        self._bars.start()
-        return self._bars, self._report
-
-    def __exit__(self, *_) -> None:
-        self._bars.stop()
-
-    def _report(self, progress: FileProgress) -> None:
-        key = (progress.name, str(progress.phase))
-        if key not in self._tasks:
-            label = f"{progress.phase} {progress.name}"
-            self._tasks[key] = self._bars.add_task(label, total=progress.total or None)
-        self._bars.update(self._tasks[key], completed=progress.done)

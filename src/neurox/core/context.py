@@ -12,6 +12,7 @@ _TOKENS_PER_IMAGE = 1500
 _KEEP_IMAGES = 2
 _KEEP_FULL_RESULTS = 3
 _SHORT_RESULT = 400
+SUMMARY_TITLE = "Önceki konuşmanın özeti:"
 _SHORTENED = "\n… (ortası kısaltıldı; gerekirse yalnızca o bölümü iste) …\n"
 
 _SUMMARY_PROMPT = """Aşağıda kullanıcı ile bir yapay zekâ ajanının konuşması var. Ajanın işe kaldığı yerden \
@@ -121,7 +122,7 @@ def compacted(
     summary = shorten(summary, max(max_chars // 3, min(spare, max_chars * 2 // 3)))
     room = max_chars - len(summary)
     request = shorten(request, max(room // 2, room - needed))
-    parts = [f"Önceki konuşmanın özeti:\n{summary}", f"Son isteğim şuydu:\n{request}"]
+    parts = [f"{SUMMARY_TITLE}\n{summary}", f"Son isteğim şuydu:\n{request}"]
     if fresh:
         each = _even_limit([len(m.text) for m in fresh], room - len(request))
         outputs = "\n\n".join(f"[{m.tool_name}]\n{shorten(m.text, each)}" for m in fresh)

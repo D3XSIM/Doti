@@ -7,7 +7,7 @@ import pytest
 from fakes import FakeApprover, FakeProvider, FakeTool, calls, says
 from rich.console import Console
 
-from neurox.cli.log import ChatLog, ago
+from neurox.app.log import ChatLog, ago
 from neurox.cli.view import View
 from neurox.core.agent import Agent, AgentConfig, LocalOnlyError
 from neurox.core.config import PermissionRules
@@ -71,7 +71,7 @@ async def test_chat_goes_on_after_closing(tmp_path, store):
     assert chat.title == "a.txt dosyasını oku"
     log.resume(chat)
     assert second.history == first.history and second.context.session_id == "geri-al-1"
-    assert "okudum" in log.view.console.file.getvalue()
+    assert "okudum" in log.front.console.file.getvalue()
     await run(second, "hangi dosyaydı?", log)
     assert [m.role for m in second.provider.requests[0]][:2] == ["system", "user"]
     assert len(store.chats()) == 1 and log.recent() == []
@@ -170,7 +170,7 @@ def test_unwritable_store_is_told_once(tmp_path, store):
     store.path.write_bytes(b"bozuk" * 1000)
     log.save()
     log.save()
-    assert log.view.console.file.getvalue().count("saklanamıyor") == 1
+    assert log.front.console.file.getvalue().count("saklanamıyor") == 1
 
 
 def test_ago():

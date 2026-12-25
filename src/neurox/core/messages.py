@@ -66,6 +66,7 @@ class Message:
     tool_call_id: str = ""  # yalnızca tool
     tool_name: str = ""  # yalnızca tool
     is_error: bool = False  # yalnızca tool
+    is_note: bool = False  # yalnızca user: NeuroX'in modele notu, kullanıcıya gösterilmez
     provider_state: ProviderState | None = None  # yalnızca assistant
 
 

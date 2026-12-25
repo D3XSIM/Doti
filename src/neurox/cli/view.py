@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-import re
-import unicodedata
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator, Sequence
+from contextlib import contextmanager
+from typing import TYPE_CHECKING
 
-import httpx
 from rich.console import Console
 from rich.panel import Panel
+from rich.progress import BarColumn, DownloadColumn, Progress, TaskID, TextColumn, TransferSpeedColumn
 from rich.syntax import Syntax
 from rich.text import Text
 
+from neurox.app.display import FINISH_NOTES, cards, clean, spoken, token_question, visible, warnings
 from neurox.core.events import (
     AgentEvent,
     Answer,
@@ -24,59 +25,18 @@ from neurox.core.events import (
     TurnFinished,
     UsageUpdated,
 )
+from neurox.core.messages import Message
+from neurox.engine.catalog import format_size
 from neurox.providers.base import TextDelta, ThinkingDelta, ToolCallStarted
-from neurox.tools.base import ActionKind
+
+if TYPE_CHECKING:
+    from neurox.engine import download
+    from neurox.engine.setup import SetupPlan
 
 Ask = Callable[[str], Awaitable[str]]
 
-# Model ya da bir dosya, ekrana sahte onay penceresi çizebilecek terminal kodları yazamasın.
-_CONTROL = re.compile(
-    r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|[\x00-\x08\x0b-\x1f\x7f-\x9f]"
-)
-_BIDI = re.compile("[\u202a-\u202e\u2066-\u2069]")
-
-# Harf ya da işaret sayılan ama ekranda görünmeyen karakterler. U+FE0F emojilerin parçasıdır, orada kalır.
-_BLANK = re.compile(
-    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0e\uffa0\U000e0100-\U000e01ef]"
-    "|(?<=[\x00-\x7f\\w\ufe0f])(?<!\u2139)\ufe0f(?!\u20e3)"  # ℹ harf sayılır ama emojidir
-)
-_HIDDEN = ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp")
-
-_FINISH = {
-    "adım_sınırı": "Adım sınırına ulaşıldı. Devam etmek için “devam et” yaz.",
-    "döngü": "Model aynı yerde döndüğü için durduruldu.",
-    "bütçe": "Bulut token sınırında duruldu.",
-}
 _LEVEL_STYLE = {"bilgi": "dim", "uyarı": "yellow", "hata": "red"}
-
-
-def clean(text: str) -> str:
-    return _BIDI.sub("", _CONTROL.sub("", text.replace("\r\n", "\n")))
-
-
-def visible(text: str) -> str:
-    """Onay penceresi için: hiçbir karakter silinmez, görünmeyenler ``\\x1b`` gibi yazılır.
-
-    ``clean`` burada kullanılamaz; sildiği parça yine de çalışırdı.
-    """
-    lines = text.replace("\r\n", "\n").replace("\r", "␍\n")
-    blanks = {match.start() for match in _BLANK.finditer(lines)}
-    return "".join(
-        c if c in "\n\t" or (unicodedata.category(c) not in _HIDDEN and i not in blanks)
-        else c.encode("unicode_escape", "surrogatepass").decode("ascii")
-        for i, c in enumerate(lines)
-    )  # fmt: skip
-
-
-def real_host(target: str) -> str:
-    """Site adında başka alfabeden, benzer görünen harf olabilir; o zaman gerçekte bağlanılacak ad."""
-    if not re.match("https?://", target, re.IGNORECASE):
-        return ""
-    try:
-        host = httpx.URL(target).raw_host.decode("ascii")
-    except (httpx.InvalidURL, UnicodeError):
-        return ""
-    return host if "xn--" in host else ""
+_SHOWN_CHARS = 600  # sürdürülen sohbetin her mesajından
 
 
 class View:
@@ -132,13 +92,12 @@ class View:
             case UsageUpdated():
                 pass
             case TurnFinished(reason):
-                if note := _FINISH.get(reason):
+                if note := FINISH_NOTES.get(reason):
                     self._line(note, "yellow")
                 self._line("")
                 self._thinking = False
 
     def show_side(self, event: AgentEvent) -> None:
-        """Yardımcının (``alt_gorev``) yaptıkları; cevabı yazılmaz, onu asıl ajan kullanır."""
         match event:
             case ToolStarted(_, actions):
                 for summary in list(dict.fromkeys(a.summary for a in actions))[:3]:
@@ -146,9 +105,34 @@ class View:
             case Notice():
                 self.show(event)
 
-    def show_text(self, title: str, text: str) -> None:
-        self._line("")
-        self.console.print(Panel(Text(visible(text)), title=title, border_style="yellow", title_align="left"))
+    def show_history(self, title: str, history: Sequence[Message]) -> None:
+        self.show(Notice(f"Sohbet sürdürülüyor: {title}"))
+        for message in history[-6:]:
+            if message.role in ("user", "assistant") and (text := spoken(message)):
+                cut = " …" if len(text) > _SHOWN_CHARS else ""
+                who = "› " if message.role == "user" else ""
+                self.show(Notice(f"{who}{text[:_SHOWN_CHARS]}{cut}"))
+
+    @contextmanager
+    def progress(self) -> Iterator[download.ProgressCallback]:
+        """Dosya başına bir ilerleme çubuğu."""
+        bars = Progress(
+            TextColumn("{task.description}"),
+            BarColumn(),
+            DownloadColumn(),
+            TransferSpeedColumn(),
+            console=self.console,
+        )
+        tasks: dict[str, TaskID] = {}
+
+        def report(progress: download.Progress) -> None:
+            label = f"{progress.phase} {progress.name}"
+            if label not in tasks:
+                tasks[label] = bars.add_task(label, total=progress.total or None)
+            bars.update(tasks[label], completed=progress.done)
+
+        with bars:
+            yield report
 
     # --- onay -------------------------------------------------------------------------------
 
@@ -174,45 +158,47 @@ class View:
 
     def _show_request(self, request: ApprovalRequest) -> None:
         self._line("")
-        # Taşıma gibi tek bir iş birkaç etki bildirir; hepsi aynı kutuda gösterilir.
-        for summary in dict.fromkeys(a.summary for a in request.actions):
-            actions = [a for a in request.actions if a.summary == summary]
-            title = "İzin gerekiyor: " + ", ".join(dict.fromkeys(a.kind.value for a in actions))
-            targets = "\n".join(dict.fromkeys(visible(a.target) for a in actions))
-            body = Text.assemble(visible(summary), "\n", (targets, "dim"))
-            for beside in dict.fromkeys(a.beside for a in actions if a.beside):
-                body.append(f"\nYanında yazan: {visible(beside)}")
-            if folder := next((a.cwd for a in actions if a.kind is ActionKind.COMMAND and a.cwd), None):
-                body.append(f"\nKlasör: {visible(str(folder))}", "dim")
-            for host in dict.fromkeys(filter(None, (real_host(a.target) for a in actions))):
+        for card in cards(request):
+            body = Text.assemble(card.summary, "\n", ("\n".join(card.targets), "dim"))
+            for beside in card.beside:
+                body.append(f"\nYanında yazan: {beside}")
+            if card.folder:
+                body.append(f"\nKlasör: {card.folder}", "dim")
+            for host in card.hosts:
                 body.append(
                     f"\nBağlanılacak site: {host} (adında İngiliz alfabesinde olmayan harf var)", "yellow"
                 )
+            title = f"İzin gerekiyor: {', '.join(card.kinds)}"
             self.console.print(Panel(body, title=title, border_style="yellow", title_align="left"))
-            for action in actions:
-                if action.detail and action.kind is not ActionKind.COMMAND:
-                    lexer = "diff" if action.detail.startswith(("---", "@@")) else "text"
-                    self.console.print(
-                        Syntax(visible(action.detail), lexer, word_wrap=True, background_color="default")
-                    )
-        if request.reason:
-            self._line(clean(request.reason), "yellow")
-        if request.foreign:
-            self._line(
-                f"Dikkat: «{visible(request.foreign)}» senin mesajlarında yok, okunan bir metinde geçiyor.",
-                "yellow",
-            )
-        elif request.unasked:
-            self._line("Dikkat: bu iş isteğinde görünmüyor, model yine de yapmak istiyor.", "yellow")
+            for detail in card.details:
+                lexer = "diff" if detail.startswith(("---", "@@")) else "text"
+                self.console.print(Syntax(detail, lexer, word_wrap=True, background_color="default"))
+        for warning in warnings(request):
+            self._line(warning, "yellow")
 
     async def exceed_budget(self, used_tokens: int, limit: int) -> bool:
-        self._line(
-            f"Bu oturumda buluta {used_tokens:,} token gitti (sınır {limit:,}).".replace(",", "."), "yellow"
-        )
-        return await self.confirm("Devam edilsin mi?")
+        return await self.confirm("Devam edilsin mi?", token_question(used_tokens, limit))
 
-    async def confirm(self, question: str) -> bool:
+    async def confirm(self, question: str, about: str = "") -> bool:
+        if about:
+            self._line(clean(about), "yellow")
         return (await self.ask(f"{question} [e/H] ")).strip().casefold() in ("e", "evet")
+
+    async def confirm_text(self, title: str, text: str, question: str, about: str = "") -> bool | None:
+        self._line("")
+        self.console.print(Panel(Text(visible(text)), title=title, border_style="yellow", title_align="left"))
+        if about:
+            self._line(about, "yellow")
+        try:
+            reply = (await self.ask(f"{question} [e/H] ")).strip().casefold()
+        except EOFError:
+            return None
+        return reply in ("e", "evet") if reply else None
+
+    async def offer_download(self, plan: SetupPlan) -> bool:
+        names = "\n".join(f"  {d.file.name}  {format_size(d.remaining)}" for d in plan.downloads)
+        self._line(f"İndirilmesi gerekenler:\n{names}")
+        return await self.confirm(f"Toplam {format_size(plan.remaining_bytes)} indirilsin mi?")
 
     async def choose(self, question: str, options: list[str]) -> int | None:
         for number, option in enumerate(options, 1):

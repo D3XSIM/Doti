@@ -290,6 +290,7 @@ def test_press_releases_in_reverse() -> None:
         ("ctrl+alt+sil", "kabul etmez"),
         ("alt+ctrl+esc", "acil durdurma"),
         ("altgr+esc", "acil durdurma"),
+        ("ctrl+alt+n", "NeuroX'in penceresi"),
         ("ctrl+shift+alt+delete", "kabul etmez"),
     ],
 )

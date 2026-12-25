@@ -5,31 +5,25 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import signal
-from collections.abc import Awaitable, Callable, Coroutine, Sequence
+from collections.abc import Awaitable, Callable, Coroutine
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.formatted_text import StyleAndTextTuples
 from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.key_binding import KeyBindings
 
-from neurox.cli.backend import Backend, BackendError
-from neurox.cli.log import ChatLog, chat_line
-from neurox.cli.view import View, clean
-from neurox.core.agent import Agent, LocalOnlyError
-from neurox.core.config import Settings, SettingsError
-from neurox.core.events import Notice, TurnFinished
+from neurox.app.backend import PROVIDERS
+from neurox.app.display import BYPASS_WARNING, clean
+from neurox.app.log import chat_line
+from neurox.app.session import EXPECTED, Session
+from neurox.cli.view import View
+from neurox.core.events import Notice
 from neurox.core.paths import fold
 from neurox.core.permissions import Mode
-from neurox.core.schedule import ScheduleError
 from neurox.core.store import StoreError
-from neurox.core.undo import UndoError
 from neurox.desktop.guard import EmergencyStop
-from neurox.engine.catalog import LOCAL_MODELS, EngineError
-from neurox.providers.base import ProviderError
+from neurox.engine.catalog import LOCAL_MODELS
 from neurox.providers.cloud import CLOUD_SERVICES
-from neurox.providers.keys import KeyStoreError
-from neurox.tools._job import finish_in_thread
-from neurox.tools.mcp import Connection
 from neurox.tools.schedule import delete_job, job_line
 
 # "İzinleri atla" yanlışlıkla açılmasın diye tuşla geçişte yok; /mod atla ile açılır.
@@ -47,11 +41,6 @@ _MODE_NAMES = {
     "duzenleme": Mode.EDITS,
     "atla": Mode.BYPASS,
 }
-_PROVIDERS = ["yerel", *CLOUD_SERVICES, "uyumlu"]
-_EXPECTED = (
-    BackendError, EngineError, KeyStoreError, LocalOnlyError, ProviderError, ScheduleError, SettingsError,
-    StoreError, UndoError
-)  # fmt: skip
 
 HELP = """/model [sağlayıcı] [model]   modeli değiştir (yerel, openai, gemini, claude, grok, uyumlu)
 /mod [plan|normal|düzenleme|atla]   izin modu (Shift+Tab ile de geçilir)
@@ -70,22 +59,11 @@ kontrolü sürerken fareyi oynatman da onu durdurur."""
 
 
 class Chat:
-    def __init__(
-        self,
-        agent: Agent,
-        backend: Backend,
-        view: View,
-        settings: Settings,
-        log: ChatLog,
-        servers: Sequence[Connection] = (),
-    ) -> None:
-        self.agent = agent
-        self.log = log
-        self.store = log.store
-        self.servers = servers
-        self.backend = backend
+    def __init__(self, session: Session, view: View) -> None:
+        self.session = session
         self.view = view
-        self.settings = settings
+        self.agent, self.log, self.store = session.agent, session.log, session.store
+        self.settings = session.settings
         self._bypass_accepted = False
         self._job: asyncio.Task[None] | None = None
         self._prompt: PromptSession[str] = PromptSession(
@@ -205,7 +183,7 @@ class Chat:
                 await asyncio.gather(self._job, return_exceptions=True)
                 raise
             self._say(stopped, "uyarı")
-        except _EXPECTED as error:
+        except EXPECTED as error:
             self._say(str(error), "hata")
         except Exception as error:  # sohbet beklenmedik bir hatayla kaybolmasın
             self._say(f"Beklenmeyen hata: {type(error).__name__}: {error}", "hata")
@@ -226,16 +204,11 @@ class Chat:
     async def _stream(self, text: str) -> str:
         reason = "durduruldu"
 
-        async def consume() -> None:
+        async def work() -> None:
             nonlocal reason
-            async for event in self.agent.run(text):
-                self.view.show(event)
-                self.log.follow(event)
-                if isinstance(event, TurnFinished):
-                    reason = event.reason
+            reason = await self.session.turn(text)
 
-        await self._guard(consume(), "Durduruldu.")
-        self.log.save()  # durdurulan tur bitiş olayı göndermez
+        await self._guard(work(), "Durduruldu.")
         return reason
 
     async def _offer_plan(self) -> None:
@@ -309,28 +282,19 @@ class Chat:
             self._say("\n".join(map(job_line, self.store.jobs())) or "Zamanlanmış görev yok.")
 
     async def _mcp(self, _: str) -> None:
-        for connection in self.servers:
+        for connection in self.session.servers:
             where = connection.server.url or connection.server.command
             self._say(
                 f"{connection.name}: {where} ({'bağlı' if connection.is_open else 'gerekince bağlanır'})"
             )
-        if not self.servers:
+        if not self.session.servers:
             self._say("Bağlı MCP sunucusu yok. Eklemek için: neurox mcp ekle AD KOMUT")
 
     async def _undo(self, _: str) -> None:
-        context = self.agent.context
-        try:
-            done = await finish_in_thread(lambda _stop: context.undo.undo_last(context.session_id), str)
-        except asyncio.CancelledError as cancelled:
-            # Başlayan geri alma yarıda kesilmez; "Vazgeçildi" demek yanlış olurdu.
-            done = " ".join(getattr(cancelled, "__notes__", []))
-        self._say(done)
+        self._say(await self.session.undo())
 
     async def _thinking(self, _: str) -> None:
-        self.agent.config.thinking = self.agent.config.thinking is False  # ayarsızken açıktır
-        self.settings.thinking = self.agent.config.thinking
-        self.settings.save()
-        self._say(f"Düşünme {'açık' if self.agent.config.thinking else 'kapalı'}.")
+        self._say(f"Düşünme {'açık' if self.session.flip_thinking() else 'kapalı'}.")
 
     async def _rules(self, _: str) -> None:
         rules = self.settings.permissions
@@ -353,14 +317,7 @@ class Chat:
             self._say("Modlar: plan, normal, düzenleme, atla", "uyarı")
             return
         if mode is Mode.BYPASS and not self._bypass_accepted:
-            self._say(
-                "Bu modda dosya silme ve komut çalıştırma dahil işler sorulmadan yapılır; yalnızca çok "
-                "riskli ya da isteğinde görünmeyen birkaç durumda sorulur. "
-                "Küçük modeller hata yapabilir. Reddetme kuralların geçerli kalır ama bir komut, "
-                "yasakladığın dosyaya başka bir yazımla yine de ulaşabilir.",
-                "uyarı",
-            )
-            if not await self.view.confirm("Açılsın mı?"):
+            if not await self.view.confirm("Açılsın mı?", BYPASS_WARNING):
                 return
             self._bypass_accepted = True
         self.agent.permissions.mode = mode
@@ -370,36 +327,32 @@ class Chat:
         provider_id, _, model = rest.partition(" ")
         if not provider_id:
             choice = await self.view.choose(
-                "Sağlayıcı: ", [CLOUD_SERVICES[p].name if p in CLOUD_SERVICES else p for p in _PROVIDERS]
+                "Sağlayıcı: ", [CLOUD_SERVICES[p].name if p in CLOUD_SERVICES else p for p in PROVIDERS]
             )
             if choice is None:
                 return
-            provider_id = _PROVIDERS[choice]
-        if provider_id not in _PROVIDERS:
-            self._say(f"Sağlayıcılar: {', '.join(_PROVIDERS)}", "uyarı")
+            provider_id = PROVIDERS[choice]
+        if provider_id not in PROVIDERS:
+            self._say(f"Sağlayıcılar: {', '.join(PROVIDERS)}", "uyarı")
             return
         model = model.strip()
         if provider_id == "yerel" and not model:
             # Listeden önce varsayılanı açmak, kurulu değilse onu indirmeyi dayatırdı.
             model = await self._choose_model(self.settings.local_model, list(LOCAL_MODELS))
-        provider = await self.backend.open(provider_id, model)
-        try:
-            if not rest and provider_id != "yerel":
+        backend = self.session.backend
+        provider = await backend.open(provider_id, model)
+        if not rest and provider_id != "yerel":
+            try:
                 chosen = await self._choose_model(
                     provider.model, [m.id for m in await provider.list_models()]
                 )
-                if chosen != provider.model:
-                    await provider.close()
-                    provider = await self.backend.open(provider_id, chosen)
-            old = self.agent.provider
-            self.agent.set_provider(provider)
-        except BaseException:
-            await provider.close()
-            raise
-        await old.close()
-        self.settings.provider = provider_id  # type: ignore[assignment]
-        self.settings.models[provider_id] = provider.model
-        self.settings.save()
+            except BaseException:
+                await provider.close()
+                raise
+            if chosen != provider.model:
+                await provider.close()
+                provider = await backend.open(provider_id, chosen)
+        await self.session.use(provider_id, provider)
         self._say(f"Model: {provider.model}")
 
     async def _choose_model(self, current: str, models: list[str]) -> str:

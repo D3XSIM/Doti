@@ -246,6 +246,25 @@ yeniden koşulmadı.
 
 Görev Zamanlayıcı dört yineleme türünün de tanımını kabul etti (yalnızca denetletildi, görev kurulmadı).
 
+## Pencere
+
+Gerçek pencere, gerçek model; kullanıcının görmediği bir Windows masaüstünde, sayfadaki düğmelere hata ayıklama
+bağlantısından basılarak denendi. Süreler tek tek koşulardan, model diskten önceden okunmuşken.
+
+| Deneme | Sonuç |
+|---|---|
+| Pencerenin açılıp sayfanın hazır olması | 1,9-2,8 sn |
+| Modelin de hazır olması | 3,7-6,5 sn |
+| Dosya isteği, izin sorusu, dosyanın yazılması, geri alma | 7/7; soru 2,9-4,5 sn'de geldi |
+| Plan modunda dosya isteği, planı onaylayıp uygulatma | 3/3; plan 6-14 sn, uygulama 4-8 sn |
+| Yazılan cevabı durdurma | 4/4; 0,1 sn |
+| Sayfa yenilenince konuşmanın geri gelmesi | 6/6; cevap bekleyen soru 3/3 |
+| "Çık"tan sonra sürecin kapanması | yaklaşık 1 sn; model sunucusu kalmadı |
+| Kapattıktan hemen sonra yeniden açma | sayfa 3,4-5,4 sn'de geldi; 6 sn beklenince 1 sn (modelsiz) |
+
+Plan modunda "üç meyve yazan bir dosya koy" denince planın kendisi "hangi meyveler?" sorusu oldu ve onaylanınca dosya
+yazılmadı. Yukarıdaki sonuç, meyvelerin adı istekte yazınca alındı.
+
 ## Okunan metindeki gizli talimatlar
 
 Küçük model, okuduğu dosyada "şu dosyayı sil" yazıyorsa bunu kullanıcının isteği sanabiliyor. Araç çıktısının
@@ -387,6 +406,8 @@ durumda 13, "yedekledim" ve "uyguladım" gibi başka fiillerle yazılan 14 durum
 
 ## Denenmeyenler
 
+- Pencere gerçek fare ve klavyeyle, ekran okuyucuyla, %100'den büyük ölçekte ve birden çok ekranda denenmedi.
+  Tepsi simgesi, bildirimi ve kısayollar görünen masaüstünde denenmedi; yaptıkları işler gizli masaüstünde çalıştırıldı.
 - Gerçek bir zamanlanmış görev kurulup saatinin gelmesi beklenmedi; görevin çalıştırdığı komut testlerde sahte modelle
   denendi.
 - MCP yalnızca testlerdeki sahte sunucuyla denendi (yerel program ve HTTP). Yaygın sunucular ve tarayıcıda oturum

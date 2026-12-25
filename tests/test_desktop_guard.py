@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import queue
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -11,7 +12,7 @@ import psutil
 import pytest
 
 from neurox.desktop import guard
-from neurox.desktop.guard import EmergencyStop, UserWatch
+from neurox.desktop.guard import EmergencyStop, Hotkey, UserWatch
 from neurox.desktop.types import Halted
 
 STEAM = r"C:\Program Files (x86)\Steam\steam.exe"
@@ -160,7 +161,7 @@ def stops(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[EmergencyStop]]:
     assert not [thread for thread in threading.enumerate() if thread.name == "neurox-acil-durdurma"]
 
 
-def press_hotkey(stop: EmergencyStop) -> None:
+def press_hotkey(stop: Hotkey) -> None:
     """Tuşa basmak yerine Windows'un yollayacağı iletiyi yollar."""
     assert guard._user32.PostThreadMessageW(stop._thread_id, guard._WM_HOTKEY, guard._HOTKEY_ID, 0)
 
@@ -190,6 +191,19 @@ def test_taken_hotkey_is_reported_and_released_on_close(stops: list[EmergencySto
     assert time.monotonic() - began < 1
     assert second.start(lambda: None)
     assert second.start(lambda: None)  # yeniden başlatmak öncekini kapatır
+
+
+def test_another_shortcut_works_beside_it(stops: list[EmergencyStop]) -> None:
+    called: queue.Queue[str] = queue.Queue()
+    show = Hotkey(0x86, "neurox-deneme")  # Ctrl+Alt+F23
+    try:
+        assert stops[0].start(lambda: called.put("dur"))
+        assert show.start(lambda: called.put("göster"))
+        for hotkey, expected in ((show, "göster"), (stops[0], "dur")):
+            press_hotkey(hotkey)
+            assert called.get(timeout=5) == expected
+    finally:
+        show.close()
 
 
 def test_can_be_closed_by_the_callback(stops: list[EmergencyStop]) -> None:

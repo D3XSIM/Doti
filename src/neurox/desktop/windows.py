@@ -255,9 +255,12 @@ def is_hung(handle: int) -> bool:
 
 
 def own_windows() -> set[int]:
-    """NeuroX'in çalıştığı konsol ve onu taşıyan terminalin ya da düzenleyicinin bütün pencereleri."""
+    """NeuroX'in penceresi, konsolu ve onu taşıyan terminalin ya da düzenleyicinin bütün pencereleri."""
     pids = _host_pids()
-    own = {handle for handle in _top_handles() if _pid(handle) in pids}
+    # Sayfamızdan açılan listeler ve ipuçları msedgewebview2.exe sürecinindir, ama sahipleri penceremizdir.
+    own = {
+        handle for handle in _top_handles() if any(_pid(each) in pids for each in (handle, *_owners(handle)))
+    }
     if console := _kernel32.GetConsoleWindow():
         # Windows Terminal üst süreç olmayabilir, ama görünmeyen konsol penceresinin sahibidir.
         own |= {console, _user32.GetAncestor(console, _GA_ROOTOWNER) or console}
@@ -307,11 +310,7 @@ def _belongs(other: int, handle: int, pids: set[int]) -> bool:
     class_name = _text(_user32.GetClassNameW, other)
     if class_name == _TOOLTIP_CLASS:
         return False
-    owners = []
-    owner = _user32.GetWindow(other, _GW_OWNER)
-    while owner:
-        owners.append(owner)
-        owner = _user32.GetWindow(owner, _GW_OWNER)
+    owners = _owners(other)
     if handle in owners:
         return True
     # Görünen bir sahibi varsa aynı programın başka penceresinindir.
@@ -320,6 +319,14 @@ def _belongs(other: int, handle: int, pids: set[int]) -> bool:
         and _pid(other) in pids
         and not any(_user32.IsWindowVisible(owner) for owner in owners)
     )
+
+
+def _owners(handle: int) -> list[int]:
+    """Sahibi, onun sahibi... ``GA_ROOTOWNER`` yalnızca ``WS_POPUP`` pencerelerin sahibine bakar."""
+    owners: list[int] = []
+    while handle := _user32.GetWindow(handle, _GW_OWNER):
+        owners.append(handle)
+    return owners
 
 
 def _box(handle: int) -> Box:

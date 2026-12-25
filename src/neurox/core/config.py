@@ -91,6 +91,7 @@ class Settings(BaseModel):
     cloud_token_limit: int = 500_000  # oturum başına; aşılınca sorulur
     cloud_accepted: list[str] = Field(default_factory=list)  # gizlilik uyarısı onaylananlar
     local_only_dirs: list[str] = Field(default_factory=list)
+    window_folder: str = ""  # pencerede en son seçilen çalışma klasörü; boşsa Masaüstü
     permissions: PermissionRules = Field(default_factory=PermissionRules)
     mcp_servers: dict[Annotated[str, Field(pattern=r"^[a-z0-9_-]{1,24}$")], McpServer] = Field(
         default_factory=dict

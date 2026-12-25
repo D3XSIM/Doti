@@ -204,7 +204,7 @@ def _notification_state() -> int:
     return state.value
 
 
-# --- acil durdurma --------------------------------------------------------------------------
+# --- her pencerede çalışan kısayollar -------------------------------------------------------
 
 _MOD_ALT, _MOD_CONTROL, _MOD_NOREPEAT = 0x1, 0x2, 0x4000
 _STOP_KEY = 0x1B  # Esc
@@ -219,23 +219,24 @@ _user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.W
 _user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
 
 
-class EmergencyStop:
-    """Hangi pencere önde olursa olsun çalışan Ctrl+Alt+Esc kısayolu."""
+class Hotkey:
+    """Hangi pencere önde olursa olsun çalışan Ctrl+Alt+``key`` kısayolu."""
 
-    def __init__(self) -> None:
+    def __init__(self, key: int, thread_name: str) -> None:
+        self._key, self._thread_name = key, thread_name
         self._thread: threading.Thread | None = None
         self._thread_id = 0
         self._registered = False
 
-    def start(self, on_stop: Callable[[], None]) -> bool:
+    def start(self, on_press: Callable[[], None]) -> bool:
         """Kısayolu başka bir program almışsa ``False``.
 
-        ``on_stop`` ayrı bir iş parçacığından çağrılır; kısa sürmeli ve hata atmamalıdır.
+        ``on_press`` ayrı bir iş parçacığından çağrılır; kısa sürmeli ve hata atmamalıdır.
         """
         self.close()
         ready = threading.Event()
         self._thread = threading.Thread(
-            target=self._listen, args=(on_stop, ready), name="neurox-acil-durdurma", daemon=True
+            target=self._listen, args=(on_press, ready), name=self._thread_name, daemon=True
         )
         self._thread.start()
         ready.wait()
@@ -249,11 +250,11 @@ class EmergencyStop:
         if thread is not threading.current_thread():
             thread.join(_CLOSE_SECONDS)
 
-    def _listen(self, on_stop: Callable[[], None], ready: threading.Event) -> None:
+    def _listen(self, on_press: Callable[[], None], ready: threading.Event) -> None:
         self._thread_id = _kernel32.GetCurrentThreadId()
         modifiers = _MOD_CONTROL | _MOD_ALT | _MOD_NOREPEAT
         # İleti kuyruğunu da bu çağrı oluşturur; close() ondan önce ileti yollayamaz.
-        self._registered = bool(_user32.RegisterHotKey(None, _HOTKEY_ID, modifiers, _STOP_KEY))
+        self._registered = bool(_user32.RegisterHotKey(None, _HOTKEY_ID, modifiers, self._key))
         ready.set()
         if not self._registered:
             return
@@ -261,9 +262,16 @@ class EmergencyStop:
         try:
             while _user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
                 if message.message == _WM_HOTKEY:
-                    on_stop()
+                    on_press()
         finally:
             _user32.UnregisterHotKey(None, _HOTKEY_ID)
+
+
+class EmergencyStop(Hotkey):
+    """Çalışan işi durduran Ctrl+Alt+Esc."""
+
+    def __init__(self) -> None:
+        super().__init__(_STOP_KEY, "neurox-acil-durdurma")
 
 
 # --- kullanıcının faresi --------------------------------------------------------------------

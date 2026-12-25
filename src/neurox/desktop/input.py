@@ -194,6 +194,7 @@ _FORBIDDEN = (
     ({0x5B, ord("L")}, "Win+L kullanılamaz: ekranı kilitler."),
     ({0x11, 0x12, 0x2E}, "Ctrl+Alt+Delete kullanılamaz: Windows bunu programlardan kabul etmez."),
     ({0x11, 0x12, 0x1B}, "Ctrl+Alt+Esc kullanılamaz: kullanıcının acil durdurma kısayolu."),
+    ({0x11, 0x12, ord("N")}, "Ctrl+Alt+N kullanılamaz: NeuroX'in penceresini gizler."),
 )
 
 

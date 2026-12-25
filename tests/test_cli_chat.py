@@ -11,8 +11,9 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from rich.console import Console
 
+from neurox.app.log import ChatLog
+from neurox.app.session import Session
 from neurox.cli.chat import Chat
-from neurox.cli.log import ChatLog
 from neurox.cli.view import View
 from neurox.core.agent import Agent
 from neurox.core.config import PermissionRules, Settings
@@ -48,7 +49,7 @@ def make(tmp_path, script, answers=(), tools=(), mode=Mode.NORMAL, cloud=False):
         FakeApprover(),
     )
     log = ChatLog(agent, Store(tmp_path / "neurox.db"), view)
-    return Chat(agent, None, view, Settings(), log), view.console.file
+    return Chat(Session(agent, None, view, Settings(), log), view), view.console.file
 
 
 async def until(condition):
@@ -209,9 +210,9 @@ class FakeBackend:
 
 async def test_local_models_are_listed_before_loading_one(tmp_path, terminal):
     chat, _ = make(tmp_path, [], answers=["2"])
-    chat.backend = FakeBackend(FakeProvider([]))
+    chat.session.backend = FakeBackend(FakeProvider([]))
     await chat._run_command("model", "yerel")
-    assert chat.backend.opened == [("yerel", list(LOCAL_MODELS)[1])]
+    assert chat.session.backend.opened == [("yerel", list(LOCAL_MODELS)[1])]
 
 
 async def test_failed_model_switch_keeps_the_old_one(tmp_path, terminal):
@@ -223,7 +224,7 @@ async def test_failed_model_switch_keeps_the_old_one(tmp_path, terminal):
         raise ProviderError(ErrorKind.NETWORK, "bağlantı yok")
 
     new.list_models = broken
-    chat.backend = FakeBackend(new)
+    chat.session.backend = FakeBackend(new)
     await chat._run_command("model", "")
     assert new.closed and chat.agent.provider is old
     assert "bağlantı yok" in out.getvalue()
@@ -235,7 +236,7 @@ async def test_private_chat_does_not_leave_an_open_cloud_client(tmp_path, termin
     chat.agent.history.append(says("maaşın 100").message)
     chat.agent.permissions.touched_local_only = True
     new = FakeProvider([], cloud=True)
-    chat.backend = FakeBackend(new)
+    chat.session.backend = FakeBackend(new)
     await chat._run_command("model", "openai m")
     assert new.closed and not chat.agent.provider.is_cloud
 

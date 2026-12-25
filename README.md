@@ -30,6 +30,23 @@ Anahtar Windows Kimlik Bilgileri Yöneticisi'nde saklanır. Bulut modelinde yazd
 şirkete gider, kullanım ayrıca ücretlendirilir. Yerel model hata verirse kendiliğinden buluta geçilmez.
 OpenAI uyumlu başka bir sunucu için: `uv run neurox adres http://127.0.0.1:1234/v1 model-adı`
 
+## Pencere
+
+```powershell
+uv run neurox pencere
+```
+
+Terminaldeki her şey pencereden de yapılır: sohbet, izin soruları, mod, model ve anahtar seçimi, geri alma, eski
+sohbetler, hafıza, görevler, MCP. Görünümü henüz geçici, tasarımı ayrıca yapılacak.
+
+- **Kapatma düğmesi yalnızca gizler.** NeuroX saatin yanındaki simgesinde çalışmaya devam eder; kapatmak için simgeye
+  sağ tıklayıp "Çık"ı seç.
+- **Kısayollar:** Ctrl+Alt+N pencereyi öne getirir ya da gizler, Ctrl+Alt+Esc çalışan işi durdurur.
+- **Klasör:** pencere Masaüstü'nde başlar, seçtiğin klasörü sonraki açılışta hatırlar.
+- **İzin soruları** çıktıktan kısa bir süre sonra basılabilir olur; o sırada başka yere yazarken yanlışlıkla izin
+  vermezsin. Enter, sen bir düğmeyi seçmedikçe izin vermez. Uzun bir komutta önce sonuna kadar kaydırman gerekir.
+- Microsoft Edge WebView2 gerekir; Windows 11'de hazır gelir.
+
 ## İnternet
 
 "Karadut budamasını araştır, masaüstüne rapor yaz" dersen NeuroX arar, uygun sayfaları okur ve kaynak

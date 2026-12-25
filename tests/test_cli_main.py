@@ -5,10 +5,10 @@ from datetime import datetime
 import pytest
 from fakes import FakeProvider, FakeTool, calls, says
 
+from neurox.app.backend import Backend, server_of
 from neurox.cli import main as cli
-from neurox.cli.backend import Backend, server_of
 from neurox.core import schedule
-from neurox.core.config import Settings, logs_dir
+from neurox.core.config import Settings, home_dir, logs_dir
 from neurox.core.instructions import read_instructions
 from neurox.core.messages import ToolCall
 from neurox.core.store import Job, Store
@@ -51,6 +51,17 @@ def test_address_is_kept_when_the_old_key_cannot_be_removed(monkeypatch, store):
     monkeypatch.setattr(keys, "delete_key", fail)
     assert run(monkeypatch, "adres", "https://b.example/v1", "m") == 1
     assert Settings.load().compat_base_url == "https://a.example/v1"
+
+
+def test_model_can_be_installed_without_the_chat_file(monkeypatch, capsys):
+    async def install(self, provider_id, model="", *, interactive=True):
+        assert provider_id == "yerel" and interactive
+
+    monkeypatch.setattr(Backend, "open", install)
+    home_dir().mkdir(exist_ok=True)
+    (home_dir() / "neurox.db").mkdir()  # açılamaz
+    assert run(monkeypatch, "kur") == 0
+    assert "hazır" in capsys.readouterr().out
 
 
 def test_search_key_is_managed_like_the_others(monkeypatch, store, capsys):

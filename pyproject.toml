@@ -19,6 +19,7 @@ dependencies = [
     "psutil>=7.2",
     "pydantic>=2.14",
     "pypdf>=7.4.2",
+    "pywebview>=6.2",
     "rich>=15.0",
     "send2trash>=2.2",
     "trafilatura>=2.4.0",
@@ -33,6 +34,9 @@ dependencies = [
 
 [project.scripts]
 neurox = "neurox.cli.main:main"
+
+[project.gui-scripts]
+neurox-pencere = "neurox.gui.app:main"
 
 [dependency-groups]
 dev = ["pytest>=9.2", "pytest-asyncio>=1.0", "ruff>=0.17"]

@@ -331,6 +331,11 @@ class Agent:
     def _system_text(self) -> str:
         return system_prompt(self.context.cwd, self._notes(self.provider.is_cloud))
 
+    def keep_spending(self, other: Agent) -> None:
+        """Aynı oturumda ``other``in yerine geçer: bulut token sınırı baştan başlamaz."""
+        self.session_usage = other.session_usage
+        self._cloud_tokens, self._cloud_limit = other._cloud_tokens, other._cloud_limit
+
     def set_provider(self, provider: Provider) -> None:
         if not self.history:
             self.permissions.touched_local_only = False  # oradaki proje talimatı sayılmıştı, henüz gitmedi
@@ -419,7 +424,7 @@ class Agent:
             last = looping or step == self.config.max_steps
             if last:
                 # Yalnızca yasaklamak yetmiyor: küçük model çağrıyı bu kez düz metin olarak yazıyor.
-                self.history.append(Message("user", _NO_MORE_TOOLS))
+                self.history.append(Message("user", _NO_MORE_TOOLS, is_note=True))
             completed: Completed | None = None
             for tries in range(1, _MAX_FIT_TRIES + 1):
                 window, answer_limit = self.provider.context_length, self._max_tokens()
@@ -476,7 +481,7 @@ class Agent:
                     if warning is _CLAIM_RETRIED:
                         turn.corrected = True
                         self._provenance.forget_last()
-                        self.history.append(Message("user", _NOTHING_DONE))
+                        self.history.append(Message("user", _NOTHING_DONE, is_note=True))
                         continue
                 yield TurnFinished("döngü" if looping else "adım_sınırı" if last else "tamam")
                 return

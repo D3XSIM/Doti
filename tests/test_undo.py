@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import itertools
 import os
 import stat
+import subprocess
+import sys
 import threading
 import time
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -290,6 +294,141 @@ def test_atomic_write_leaves_no_temp_on_failure(tmp_path: Path) -> None:
     assert [p.name for p in tmp_path.iterdir()] == ["a"]
     assert path.read_bytes() == b"eski"
     path.chmod(0o666)
+
+
+def test_writer_killed_at_any_step_leaves_a_whole_file_and_nothing_else(tmp_path: Path) -> None:
+    path = tmp_path / "a.txt"
+    path.write_bytes(b"eski")
+    code = (
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "from doti.core.undo import atomic_write\n"
+        "left = int(sys.argv[2])\n"
+        "def step(frame, event, _):\n"
+        "    global left\n"
+        "    left -= event == 'line'\n"
+        "    return step if left else os._exit(9)\n"
+        "sys.settrace(lambda frame, *_: step if frame.f_code is atomic_write.__code__ else None)\n"
+        "atomic_write(Path(sys.argv[1]), b'yeni')"
+    )
+    for steps in itertools.count(1):
+        done = subprocess.run([sys.executable, "-c", code, str(path), str(steps)], check=False)
+        assert [p.name for p in tmp_path.iterdir()] == ["a.txt"], steps
+        assert path.read_bytes() in (b"eski", b"yeni")
+        if done.returncode == 0:
+            break
+        assert done.returncode == 9
+    assert steps > 10
+    assert path.read_bytes() == b"yeni"
+
+
+def test_change_made_at_the_last_moment_is_not_overwritten(store: UndoStore, tmp_path: Path) -> None:
+    changed, deleted = tmp_path / "a", tmp_path / "b"
+    for path in (changed, deleted):
+        path.write_bytes(b"eski")
+    write(store, changed, b"ajan", "degisen")
+    with store.deleting("silinen", deleted):
+        deleted.unlink()
+    # Kullanıcının kaydı, yeni içerik diske yazıldıktan sonra ve yerine konmadan önce gelir.
+    for session, path in (("degisen", changed), ("silinen", deleted)):
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(undo.os, "fsync", lambda _, path=path: path.write_bytes(b"kullanici"))
+            with pytest.raises(UndoError, match=r"sonradan değişmiş|başka bir öğe var"):
+                store.undo_last(session)
+        assert path.read_bytes() == b"kullanici"
+
+
+def test_name_never_disappears_while_the_file_is_replaced(tmp_path: Path) -> None:
+    """Süreç tam o anda öldürülseydi dosya o adla bulunamazdı."""
+    path, done, missing = tmp_path / "a.txt", threading.Event(), []
+    path.write_bytes(b"0")
+
+    def watch() -> None:
+        while not done.is_set():
+            if not os.path.lexists(path):
+                missing.append(time.perf_counter())
+
+    watcher = threading.Thread(target=watch)
+    watcher.start()
+    try:
+        for number in range(200):
+            atomic_write(path, str(number).encode())
+    finally:
+        done.set()
+        watcher.join()
+    assert missing == []
+    assert path.read_bytes() == b"199"
+
+
+@pytest.fixture(params=["ntfs", "bağsız", "ağ"])
+def drive(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sabit bağ kurulamayan sürücü ve sonradan vazgeçilen silmeyi de tanımayan ağ sürücüsü."""
+    refused = {"ntfs": (), "bağsız": ("_HARD_LINK",), "ağ": ("_HARD_LINK", "_RENAME", "_DISPOSITION_INFO_EX")}
+    kinds = [getattr(undo, name) for name in refused[request.param]]
+    for name in ("_set_info", "_take_name") if kinds else ():
+        real = getattr(undo, name)
+        monkeypatch.setattr(
+            undo, name, lambda *args, real=real: not any(kind in args for kind in kinds) and real(*args)
+        )
+
+
+@pytest.mark.usefixtures("drive")
+def test_replaced_file_keeps_its_date_rights_and_marks(tmp_path: Path) -> None:
+    path = tmp_path / "a.txt"
+    path.write_bytes(b"eski")
+    streams = {"Zone.Identifier": b"[ZoneTransfer]\r\nZoneId=3\r\n", "not": "ğ".encode()}
+    for name, content in streams.items():
+        Path(f"{path}:{name}").write_bytes(content)
+    everyone, me = "*S-1-1-0:(R)", f"{os.environ['USERNAME']}:(F)"
+    for command in (
+        ["icacls", str(path), "/inheritance:r", "/grant:r", everyone, me],
+        ["powershell", "-NoProfile", "-Command", f"(gi '{path}').CreationTime = '2001-02-03 04:05'"],
+        ["compact", "/c", str(path)],
+        ["attrib", "+h", "+i", str(path)],
+    ):
+        subprocess.run(command, check=True, capture_output=True)
+
+    def identity() -> tuple[object, ...]:
+        rights = subprocess.run(["icacls", str(path)], check=True, capture_output=True).stdout
+        info = path.stat()
+        return rights, info.st_birthtime_ns, info.st_file_attributes
+
+    before = identity()
+    atomic_write(path, b"yeni")
+    assert path.read_bytes() == b"yeni"
+    assert identity() == before
+    assert {name: Path(f"{path}:{name}").read_bytes() for name in streams} == streams
+    assert [p.name for p in tmp_path.iterdir()] == ["a.txt"]
+
+
+@pytest.mark.usefixtures("drive")
+def test_file_whose_rights_forbid_deleting_leaves_no_temp(tmp_path: Path) -> None:
+    """``C:\\ProgramData`` böyledir: dosya eklenir, başkasının dosyası okunur ama silinemez."""
+    folder, icacls = tmp_path / "veri", partial(subprocess.run, check=True, capture_output=True)
+    folder.mkdir()
+    path = folder / "a.txt"
+    path.write_bytes(b"eski")
+    icacls(["icacls", str(path), "/inheritance:r", "/grant:r", "*S-1-1-0:(RX)"])
+    rights = ["*S-1-1-0:(OI)(CI)(RX)", "*S-1-1-0:(WD)", "*S-1-3-0:(OI)(CI)(IO)(F)"]
+    icacls(["icacls", str(folder), "/inheritance:r", "/grant:r", *rights])
+    try:
+        with pytest.raises(PermissionError):
+            atomic_write(path, b"yeni")
+        assert [p.name for p in folder.iterdir()] == ["a.txt"]
+        assert path.read_bytes() == b"eski"
+    finally:
+        icacls(["icacls", str(folder), "/reset", "/T"])
+
+
+@pytest.mark.usefixtures("drive")
+def test_file_another_program_is_reading_can_be_replaced(tmp_path: Path) -> None:
+    """Arama dizini ve virüs tarayıcı dosyayı böyle, silinmesine izin vererek açar."""
+    path = tmp_path / "a.txt"
+    path.write_bytes(b"eski")
+    with os.fdopen(os.open(path, os.O_RDWR | os.O_BINARY | os.O_TEMPORARY), "rb") as reader:
+        atomic_write(path, b"yeni")
+        assert reader.read() == b"eski"
+        assert path.read_bytes() == b"yeni"
 
 
 def test_saved_download_is_removed_on_undo(tmp_path):

@@ -23,7 +23,9 @@ _BARE = re.compile(rf"(?<![\w@./\\-])(?:[\w-]+\.)+[^\W\d_]{{2,}}(?::\d+(?=/))?(?
 _ENDINGS = ".,;:!?*_…"
 _OPENING = {")": "(", "]": "[", "}": "{"}
 _PRINTABLE = "".join(map(chr, range(33, 127)))
-_WWW = ("//", "//www.")
+_STARTS = ("http://", "http://www.", "https://", "https://www.")
+# Sunucunun adı; ardından yazılan varsayılan kapı bir şeyi değiştirmez.
+_SERVER = re.compile(r"https?://(?:[^/?#\\@]*@)?([^/?#\\:]+)(?::(?:80|443)?(?![^/?#\\]))?/?")
 _DOTS = str.maketrans("\u3002\uff0e\uff61", "...")  # sunucu adında nokta yerine geçerler
 
 
@@ -112,15 +114,21 @@ def page_key(url: str) -> str:
 
 
 def spellings(url: str) -> set[str]:
-    """Reddetme kuralı ``kötü.test`` derken adres ``www.xn--kt-fkaz.test`` diye yazılmış olabilir."""
-    url = url.casefold()
+    """Reddetme kuralı ``https://kötü.test/*`` derken adres ``http://www.xn--kt-fkaz.test:80`` olabilir."""
+    url = url.strip().casefold()
     forms = {url, unquote(url)}
-    written = host_of(url).rpartition("@")[2].partition(":")[0]
-    host = written.translate(_DOTS)
-    for change in (str, lambda name: name.encode("idna").decode(), lambda name: name.encode().decode("idna")):
-        with contextlib.suppress(UnicodeError):
-            forms.add(url.replace(written, change(host), 1))
-    return forms | {re.sub(r"//(?:www\.)?", start, form, count=1) for form in forms for start in _WWW}
+    for server, form in [(m, form) for form in forms if (m := _SERVER.match(form))]:
+        host, rest = server[1].translate(_DOTS).rstrip("."), form[server.end() :]
+        rest = rest if rest.startswith(":") else f"/{rest}"
+        for change in (
+            str,
+            lambda name: name.encode("idna").decode(),
+            lambda name: name.encode().decode("idna"),
+        ):
+            with contextlib.suppress(UnicodeError):
+                forms.add(f"https://{change(host)}{rest}")
+    forms |= {form.removesuffix("/") for form in forms}
+    return forms | {re.sub(r"^https?://(?:www\.)?", start, form) for form in forms for start in _STARTS}
 
 
 class SeenLinks:

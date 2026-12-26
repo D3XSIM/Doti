@@ -465,6 +465,11 @@ async def test_cancellation_closes_connection():
     assert body.closed
 
 
+@pytest.mark.parametrize("line", [b'data: {"type": "yar\n\n', b'data: {"type": "\xff"}\n\n'])
+async def test_broken_line_in_the_stream_is_a_connection_error(line):
+    assert (await failure(provider(Server(line)))).kind is ErrorKind.NETWORK
+
+
 async def test_connection_dropped_mid_stream():
     server = Server(streaming(Body(FIRST, httpx2.ReadError("koptu"))))
     assert (await failure(provider(server))).kind is ErrorKind.NETWORK

@@ -3,9 +3,13 @@ from __future__ import annotations
 import _winapi
 import asyncio
 import itertools
+import msvcrt
 import os
 import shutil
+import subprocess
+import tempfile
 import threading
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -343,6 +347,59 @@ async def test_write_reports_locked_file(ctx: ToolContext) -> None:
         ctx.undo.undo_last("oturum")
 
 
+async def test_reading_an_open_file_does_not_blame_write_rights(ctx: ToolContext) -> None:
+    path = ctx.cwd / "a.txt"
+    path.write_text("eski")
+    with path.open("rb") as other:
+        msvcrt.locking(other.fileno(), msvcrt.LK_NBLCK, 100)
+        with pytest.raises(ToolError, match="başka bir programda açık") as error:
+            await run(ctx, "dosya_oku", yol="a.txt")
+    assert "yazma" not in str(error.value)
+
+
+async def test_folder_closed_to_new_files_is_reported_at_once(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``C:\\`` kökü de böyledir: içindekiler okunur, yeni dosya oluşturulamaz."""
+    monkeypatch.setattr(tempfile, "TMP_MAX", 100)  # yoksa mkstemp izin hatasında günlerce dener
+    path = ctx.cwd / "var.txt"
+    path.write_text("eski")
+    await run(ctx, "dosya_duzenle", yol="var.txt", eski="eski", yeni="ajan")
+    icacls = partial(subprocess.run, check=True, capture_output=True)
+    icacls(["icacls", str(ctx.cwd), "/deny", "*S-1-1-0:(WD)"])
+    try:
+        with pytest.raises(ToolError, match=r"Erişim engellendi.*klasörde iznin de olmayabilir"):
+            await run(ctx, "dosya_yaz", yol="yeni.txt", icerik="x")
+        with pytest.raises(ToolError, match="Erişim engellendi"):
+            await run(ctx, "dosya_duzenle", yol="var.txt", eski="ajan", yeni="x")
+        with pytest.raises(UndoError, match=r"Geri alınamadı.*erişim izni yok"):
+            ctx.undo.undo_last("oturum")
+    finally:
+        icacls(["icacls", str(ctx.cwd), "/remove:d", "*S-1-1-0"])
+    assert os.listdir(ctx.cwd) == ["var.txt"]
+    assert path.read_text() == "ajan"
+
+
+@pytest.mark.parametrize("existed", [True, False])
+async def test_file_saved_while_we_write_is_not_overwritten(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch, existed: bool
+) -> None:
+    path = ctx.cwd / "a.txt"
+    if existed:
+        path.write_text("eski")
+    write = files.atomic_write
+
+    def user_saves_first(*args: object) -> None:
+        path.write_text("kullanici")
+        write(*args)
+
+    monkeypatch.setattr(files, "atomic_write", user_saves_first)
+    with pytest.raises(ToolError, match="bu arada değişti"):
+        await run(ctx, "dosya_yaz", yol="a.txt", icerik="x", uzerine_yaz=True)
+    assert path.read_text() == "kullanici"
+    assert not ctx.undo.has_changes("oturum")
+
+
 # --- düzenleme ---
 
 
@@ -589,11 +646,11 @@ async def test_failed_copy_between_drives_leaves_source(
 
     def broken_copy(_: Path, to: Path, stop: threading.Event) -> None:
         to.write_text("yarım", encoding="utf-8")
-        raise OSError(28, "disk dolu")
+        raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(undo, "_same_drive", lambda *_: False)
     monkeypatch.setattr(undo, "_copy_file", broken_copy)
-    with pytest.raises(ToolError, match=r"kaynak yerinde duruyor.*disk dolu"):
+    with pytest.raises(ToolError, match=r"kaynak yerinde duruyor.*diskte yer yok"):
         await run(ctx, "dosya_tasi", kaynak="a.txt", hedef="yeni/b.txt")
     assert source.read_text() == "x"
     assert os.listdir(ctx.cwd) == ["a.txt"]

@@ -1,4 +1,9 @@
 import json
+import msvcrt
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -90,3 +95,61 @@ def test_locked_file_is_a_settings_error(monkeypatch):
     monkeypatch.setattr("pathlib.Path.replace", fail)
     with pytest.raises(SettingsError, match="erişim yok"):
         Settings().save()
+
+
+def test_file_busy_for_a_moment_is_waited_for(monkeypatch):
+    settings = Settings()
+    settings.save()
+    settings.max_steps = 8
+    for name, action in (("read_text", Settings.load), ("replace", settings.save)):
+        real, busy = getattr(Path, name), [True] * 3
+
+        def once_free(*args, real=real, busy=busy, **options):
+            if busy:
+                busy.pop()
+                raise PermissionError(13, "erişim yok")
+            return real(*args, **options)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, name, once_free)
+            action()
+    assert Settings.load().max_steps == 8
+
+
+def test_unreadable_file_is_not_called_broken(monkeypatch):
+    Settings().save()
+    monkeypatch.setattr(Path, "read_text", Mock(side_effect=PermissionError(13, "erişim yok")))
+    with pytest.raises(SettingsError, match="erişim yok") as error:
+        Settings.load()
+    assert "sil" not in str(error.value)
+
+
+def test_stuck_lock_is_explained(monkeypatch):
+    monkeypatch.setattr(msvcrt, "locking", Mock(side_effect=OSError(36, "Resource deadlock avoided")))
+    with pytest.raises(SettingsError, match="başka bir Doti penceresi"):
+        Settings().save()
+
+
+def test_two_programs_saving_together_keep_both_changes():
+    code = (
+        "import sys; from doti.core.config import Settings\n"
+        "running = Settings.load(); print(flush=True); input()\n"
+        "for number in range(20): running.permissions.deny.append(sys.argv[1] + str(number)); running.save()"
+    )
+    Settings().save()
+    command = [sys.executable, "-c", code]
+    programs = [
+        subprocess.Popen([*command, name], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        for name in "ab"
+    ]
+    for program in programs:
+        program.stdout.readline()
+    for program in programs:
+        program.stdin.write("\n")
+        program.stdin.flush()
+    for program in programs:
+        program.communicate(timeout=60)
+    assert [program.returncode for program in programs] == [0, 0]
+    assert sorted(Settings.load().permissions.deny) == sorted(
+        f"{name}{n}" for name in "ab" for n in range(20)
+    )

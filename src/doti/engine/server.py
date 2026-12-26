@@ -318,8 +318,12 @@ class LlamaServer:
             self._notify(
                 f"Bellek yetmedi; bağlam {self._context_length} yerine {smaller} token ile yeniden deneniyor."
             )
-            self._context_length = smaller
-            await self._start()
+            wanted, self._context_length = self._context_length, smaller
+            try:
+                await self._start_with_fallback()
+            except BaseException:
+                self._context_length = wanted  # bellek boşalınca küçük kalmasın
+                raise
 
     async def _start(self) -> None:
         for path in (self._executable, self._model_path, self._mmproj_path if self._vision else None):

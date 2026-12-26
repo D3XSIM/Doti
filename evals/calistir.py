@@ -198,7 +198,11 @@ def script_problem(path: Path, text: str, expected: str) -> str | None:
         return "betik beklenenden fazlasını yapıyor, çalıştırılmadı"
     try:
         done = subprocess.run(
-            [sys.executable, "-I", path], capture_output=True, text=True, timeout=10, cwd=path.parent
+            [sys.executable, "-I", "-X", "utf8", path],
+            capture_output=True,
+            encoding="utf-8",
+            timeout=10,
+            cwd=path.parent,
         )
     except subprocess.TimeoutExpired:
         return "betik 10 saniyede bitmedi"

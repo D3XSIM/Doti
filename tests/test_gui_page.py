@@ -165,7 +165,7 @@ def test_every_command_has_a_control(window):
     window.click("Anahtarı kaydet")
     assert page.get_by_label("Anahtar", exact=True).input_value() == ""
     page.get_by_label("Adres", exact=True).fill("http://localhost:1234/v1")
-    page.locator("#address-form").get_by_label("Model").fill("llama")
+    page.locator("#address-form").get_by_label("Model").evaluate("box => box.value = 'llama \\ud83d'")
     window.click("Adresi kaydet")
 
     push(APPROVAL, QUESTION)
@@ -188,6 +188,7 @@ def test_every_command_has_a_control(window):
         p.DeleteJob(type="delete_job", number=7),
         p.AddServer(type="add_server", name="dosyalar", target="npx", args=["-y", "C:\\Bir Klasör"]),
         p.SetKey(type="set_key", name="gemini", key="gizli-1"),
+        p.SetAddress(type="set_address", url="http://localhost:1234/v1", model="llama \ufffd"),
         p.Approve(type="approve", id=1, answer="once"),
         p.Reply(type="reply", id=2, yes=True),
     ):
@@ -530,6 +531,9 @@ def test_composer_keys(window):
     window.push(STATE)
     box.press("Enter")
     assert (window.sent(), box.input_value()) == ([p.Send(type="send", text="bir\niki")], "")
+    box.evaluate("box => box.value = 'yarım \\ud83d'")  # ortasından kesilmiş emoji
+    box.press("Enter")
+    assert window.sent() == [p.Send(type="send", text="yarım \ufffd")]
 
 
 def test_ideas_are_only_written_into_the_box(window):
@@ -682,8 +686,10 @@ def test_welcome_stays_until_the_talk_starts(window, size):
     assert welcome.is_visible() and notes.evaluate(in_view)
     assert page.locator("#choose-model").is_hidden()  # model zaten açılıyor, seç demesin
     assert "hazırlanıyor" in page.locator("#where").inner_text()
-    window.push(replace(opening, busy=""))
-    assert page.locator("#choose-model").is_visible()
+    for busy in ("", "Klasör seçiliyor"):
+        window.push(replace(opening, busy=busy))
+        assert page.locator("#choose-model").is_visible()
+        assert "hazırlanıyor" not in page.locator("#where").inner_text()
     window.push(opening, p.Note("Model yükleniyor…", "bilgi"))
     window.push(p.Note("Bellek az", "uyarı"), STATE)
     assert notes.all_inner_texts() == ["Uyarı: Bellek az"]  # yükleme bitti, notu da gitti
@@ -695,6 +701,16 @@ def test_welcome_stays_until_the_talk_starts(window, size):
     assert notes.count() == 9  # sonu üç nokta olan her not geçici değildir
     window.push(p.Said("selam"))
     assert not welcome.is_visible() and notes.first.is_visible()
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_welcome_notes_cover_the_light_behind_them(window, theme):
+    window.page.emulate_media(color_scheme=theme)
+    window.push(STATE, *(p.Note(level, level) for level in ("bilgi", "uyarı", "hata")))
+    grounds = window.page.locator(".note").evaluate_all(
+        "notes => notes.map(note => getComputedStyle(note).backgroundColor)"
+    )
+    assert len(grounds) == 3 and all(ground.startswith("rgb(") for ground in grounds)  # rgba: saydam
 
 
 @pytest.mark.parametrize("size", [(1084, 721), (404, 441)])
@@ -771,9 +787,9 @@ def test_lasting_answers_need_rules(window):
 def test_answers(window, label, answer):
     window.sent()
     window.push(APPROVAL)
-    window.page.get_by_label("Reddetme nedeni").fill("önce yedekle")
+    window.page.get_by_label("Reddetme nedeni").evaluate("box => box.value = 'önce yedekle \\ud83d'")
     window.click(label)
-    note = "önce yedekle" if answer == "deny" else ""
+    note = "önce yedekle \ufffd" if answer == "deny" else ""
     assert window.sent() == [p.Approve(type="approve", id=1, answer=answer, note=note)]
     assert window.dialog() == ""
 

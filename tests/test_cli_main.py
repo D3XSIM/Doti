@@ -1,3 +1,4 @@
+import subprocess
 import sys
 import threading
 from datetime import datetime
@@ -42,6 +43,11 @@ def test_key_does_not_follow_to_another_server(monkeypatch, store):
     assert Settings.load().compat_base_url == "https://b.example/v1"
 
 
+def test_broken_address_is_refused(monkeypatch, store, capsys):
+    assert run(monkeypatch, "adres", "http://[SUNUCU-IP]:1234/v1", "m") == 1
+    assert "geçersiz" in capsys.readouterr().out and not Settings.load().compat_base_url
+
+
 def test_address_is_kept_when_the_old_key_cannot_be_removed(monkeypatch, store):
     run(monkeypatch, "adres", "https://a.example/v1", "m")
 
@@ -66,12 +72,21 @@ def test_model_can_be_installed_without_the_chat_file(monkeypatch, capsys):
 
 def test_search_key_is_managed_like_the_others(monkeypatch, store, capsys):
     monkeypatch.setattr(keys, "set_key", store.__setitem__)
-    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(cli, "_has_keyboard", lambda: True)
     monkeypatch.setattr("getpass.getpass", lambda *_: "tvly-gizli")
     assert run(monkeypatch, "anahtar", "ekle", "tavily") == 0
     assert store["tavily"] == "tvly-gizli"
     assert run(monkeypatch, "anahtar", "sil", "tavily") == 0
     assert "tavily" not in store and "tvly-gizli" not in capsys.readouterr().out
+
+
+def test_key_is_not_waited_for_when_nobody_can_type_it():
+    """``doti anahtar ekle openai < NUL``"""
+    command = [sys.executable, "-m", "doti.cli.main", "anahtar", "ekle", "openai"]
+    done = subprocess.run(
+        command, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=60, check=False
+    )
+    assert done.returncode == 2 and "yalnızca klavyeden" in done.stdout
 
 
 def test_server_of_ignores_path_and_login():
@@ -80,9 +95,17 @@ def test_server_of_ignores_path_and_login():
 
 
 def test_chat_without_a_console_explains_itself(monkeypatch, capsys):
-    monkeypatch.setattr(sys.stdin, "isatty", lambda: False, raising=False)
+    monkeypatch.setattr(cli, "_has_keyboard", lambda: False)
     assert run(monkeypatch) == 1
     assert "PowerShell" in capsys.readouterr().out
+
+
+def test_nobody_is_asked_when_the_input_is_nul(monkeypatch):
+    """``doti < NUL`` konsoldan açılınca ilk soruda sonsuza dek beklerdi."""
+    monkeypatch.setattr("prompt_toolkit.PromptSession", object)
+    with open("NUL") as nul:
+        monkeypatch.setattr(sys, "stdin", nul)
+        assert nul.isatty() and cli._open_prompt() is None
 
 
 @pytest.fixture

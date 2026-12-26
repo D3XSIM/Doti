@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 import re
 import shutil
-import tempfile
 import threading
 import time
 import zipfile
@@ -15,9 +15,11 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path, PureWindowsPath
 from typing import BinaryIO
+from uuid import uuid4
 
 import httpx
 
+from doti.core.paths import disk_error
 from doti.engine.catalog import EngineError, RemoteFile, format_size
 
 _CHUNK = 1024 * 1024
@@ -96,7 +98,7 @@ async def download(
             )
         await asyncio.to_thread(replace_with_retry, part, target)
     except OSError as error:
-        raise DownloadError(f"{file.name} diske yazılamadı: {error.strerror or error}") from error
+        raise DownloadError(f"{file.name} diske yazılamadı: {disk_error(error)}") from error
 
 
 async def _fetch_all(
@@ -115,9 +117,10 @@ async def _fetch_all(
             # İlerleme olduysa bağlantı çalışıyor demektir; sayaç baştan başlar.
             failures = 1 if _file_size(part) > start else failures + 1
             if failures >= _MAX_ATTEMPTS:
+                kept = "; inen kısım duruyor, kaldığı yerden sürer" if _file_size(part) else ""
                 raise DownloadError(
-                    f"{file.name} indirilemedi: {_describe(error)} İnternetini kontrol edip yeniden dene; "
-                    "inen kısım duruyor, kaldığı yerden sürer."
+                    f"{file.name} indirilemedi: {_describe(error)} "
+                    f"İnternetini kontrol edip yeniden dene{kept}."
                 ) from error
             await asyncio.sleep(min(backoff * 2 ** (failures - 1), _MAX_WAIT))
 
@@ -151,12 +154,19 @@ async def _write_body(
     done: int,
     progress: ProgressCallback | None,
 ) -> None:
-    async for chunk in response.aiter_raw(_CHUNK):
-        done += len(chunk)
-        if done > file.size:
-            raise DownloadError(f"{file.name} beklenenden büyük geliyor, indirme durduruldu.")
-        await asyncio.to_thread(output.write, chunk)
-        _report(progress, file.name, Phase.DOWNLOADING, done, file.size)
+    waiting = bytearray()  # şifreli bağlantıda 16 KB'lık gelen parçaları tek tek yazmak hızı yarıya indiriyor
+    try:
+        async for chunk in response.aiter_raw():
+            done += len(chunk)
+            if done > file.size:
+                raise DownloadError(f"{file.name} beklenenden büyük geliyor, indirme durduruldu.")
+            waiting += chunk
+            if len(waiting) >= _CHUNK or done == file.size:
+                block, waiting = waiting, bytearray()  # iptalde aynı parça iki kez yazılmasın
+                await asyncio.to_thread(output.write, block)
+                _report(progress, file.name, Phase.DOWNLOADING, done, file.size)
+    finally:
+        output.write(waiting)  # bağlantı koptuysa inen kısım boşa gitmesin
     if done < file.size:
         raise _RetryableError("bağlantı yarıda kesildi.")
 
@@ -286,17 +296,28 @@ def _extract_all(
     cancelled: threading.Event,
 ) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=f".{target.name}-", dir=target.parent))
-    try:
-        for archive in archives:
-            _extract_one(archive, staging, report, cancelled)
-        if cancelled.is_set():
-            return
-        if target.exists():
-            shutil.rmtree(target)
-        replace_with_retry(staging, target)
-    finally:
-        shutil.rmtree(staging, ignore_errors=True)
+    for leftover in target.parent.glob(f".{target.name}-*"):  # açarken öldürülen kurulumdan
+        if leftover.is_dir() and not _in_use_mark(leftover).exists():
+            shutil.rmtree(leftover, ignore_errors=True)
+    staging = target.with_name(f".{target.name}-{uuid4().hex[:12]}")
+    # O_TEMPORARY: süreç nasıl biterse bitsin Windows işareti siler.
+    mark = os.open(_in_use_mark(staging), os.O_CREAT | os.O_EXCL | os.O_TEMPORARY)
+    with os.fdopen(mark):
+        try:
+            staging.mkdir()
+            for archive in archives:
+                _extract_one(archive, staging, report, cancelled)
+            if cancelled.is_set():
+                return
+            if target.exists():
+                shutil.rmtree(target)
+            replace_with_retry(staging, target)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+
+
+def _in_use_mark(staging: Path) -> Path:
+    return staging.with_name(f"{staging.name}.acik")
 
 
 def _extract_one(

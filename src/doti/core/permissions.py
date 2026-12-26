@@ -13,12 +13,16 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from doti.core.command_guard import (
+    RECURSES,
     Block,
     ProtectedPaths,
     check_command,
+    folders_read,
     is_compound,
     may_meet,
     mentioned_paths,
+    names_a_share,
+    programs_in,
     spellings,
 )
 from doti.core.config import PermissionRules, home_dir
@@ -70,6 +74,7 @@ class Decision:
 
 _ALLOW = Decision(Verdict.ALLOW)
 _ASK = Decision(Verdict.ASK)
+_CARRIES = Decision(Verdict.ASK, "Adres dışarıya veri taşıyabilir.")
 _COMPOSED = Decision(
     Verdict.ASK,
     "Bu adres mesajında ya da açılan sayfalarda görülmedi, model kendisi yazmış olabilir. İçine okuduğu bir "
@@ -111,8 +116,19 @@ _WINDOW_OF = re.compile(r"[\w .()+-]+\.exe")
 _SITE = re.compile(r"(?!.*\.exe$)[\w-]+(\.[\w-]+)+")
 _NETWORK = re.compile(
     r"\b(nslookup|resolve-dnsname|ping|tracert|test-(?:net)?connection|start-bitstransfer|bitsadmin|certutil"
-    r"|ftp|sftp|scp|ssh|net\.(?:webclient|sockets|http))\b",
+    r"|ftp|sftp|scp|ssh|telnet|ncat|send-mailmessage|mailto:|net\.(?:webclient|sockets|http|mail|dns))\b",
     re.IGNORECASE,
+)
+# Programın adıyla başlayan biçimde aranır: "az kaldı" yazısı ya da npm run publish-docs değil.
+_SENDS = re.compile(
+    r"git (?:push|fetch|pull|clone|ls-remote|send-email|remote (?:update|show|prune))\b"
+    r"|(?:npm|yarn|pnpm) publish\b|docker (?:image )?push\b"
+    r"|(?:uvx |uv (?:tool )?run )?(?:(?:python[\d.]*|py) -m )?twine (?:-\S+ )*upload\b"
+    r"|(?:gh|aws|az|gcloud|gsutil|rclone|rsync|nc) [^\s=-]"
+)
+# "C:\\Users" bir disktir.
+_SERVER_PATH = re.compile(
+    r"(?<![\w\\.])(?<!\b[a-z]:)\\\\(?!(?:(?:wsl\.)?localhost|127\.0\.0\.1)\\)\w[\w.-]*\\[\w$]", re.IGNORECASE
 )
 # Mesajda başkasının görmemesi gereken bir şey. Yalnızca bilinen biçimler aranır: yıllar ("2023 2024 2025"),
 # kitap numarası ve büyük sayılar sıradan sorularda da geçer.
@@ -128,10 +144,6 @@ _PERSONAL = re.compile(
 _LONG_MESSAGE = 300
 _WEB_PAGE_NAME = re.compile(r"\.(?:x?html?|mht(?:ml)?|svg|url)\b", re.IGNORECASE)
 _WILDCARD = re.compile(r"[*?\[]")
-# Windows programları seçenekleri bitişik de alır: findstr /si, dir/b/s
-_RECURSES = re.compile(
-    r"(?<![^\s\"'])(-r(e|ec\w*)?|-depth|(dir)?(/[a-z]+)*/[a-z]{0,3}[se][a-z]{0,3})(?![\w-])", re.IGNORECASE
-)
 SECRET_NAMES = re.compile(
     r"^(.*\.env|\.env\..+|.*\.(pem|key|pfx|p12|kdbx|ppk)|id_(rsa|dsa|ecdsa|ed25519)|[._]netrc|\.npmrc"
     r"|\.pypirc|\.git-credentials|login data|cookies|key4\.db|logins\.json|\.?credentials(\.\w+)?"
@@ -336,6 +348,23 @@ def _server_and_tool(action: Action) -> tuple[str, str]:
     return server, tool
 
 
+def _behind_links(paths: set[str]) -> set[str]:
+    """Bağlantının (junction) ve ``BELGEL~1`` gibi kısa adın gösterdiği yerler. Ağ yolu bekletirdi."""
+    children: dict[str, list[str]] = {}
+    for path in paths:
+        if not path.startswith("\\\\"):
+            children.setdefault(os.path.dirname(path), []).append(path)
+    found = set()
+    for folder, inside in children.items():
+        if not os.path.lexists(folder):
+            continue
+        real = os.path.realpath(folder)
+        for path in inside:
+            exists = os.path.lexists(path)
+            found.add(os.path.realpath(path) if exists else os.path.join(real, os.path.basename(path)))
+    return set(map(os.path.normcase, found)) - paths
+
+
 def _files_in_title(action: Action) -> set[str]:
     """Başlıkta yazan dosya adları ve yollar. "Cookies - Chrome" dosya değildir."""
     return {name for name in _names_in_title(action) if re.search(r"[._]", name)}
@@ -343,11 +372,16 @@ def _files_in_title(action: Action) -> set[str]:
 
 def _goes_online(action: Action) -> bool:
     if action.kind is ActionKind.APP:
-        return bool(_WEB.match(action.target)) or action.target.strip().casefold().endswith(_WEB_PAGES)
+        target = action.target.strip().casefold()
+        return bool(_WEB.match(target)) or target.startswith("mailto:") or target.endswith(_WEB_PAGES)
     if action.kind is ActionKind.COMMAND:
         # Web sayfası açmak da komuttur; içindeki bir resim adresi okunan bilgiyi taşıyabilir.
         reaches = _WEB_PAGE_NAME.search(action.target) or _NETWORK.search(action.target)
-        return bool(_DOWNLOADS.search(action.target) or (reaches and not only_reads(action.target)))
+        if _DOWNLOADS.search(action.target) or _SERVER_PATH.search(action.target):
+            return True
+        if (reaches and not only_reads(action.target)) or names_a_share(action.target):
+            return True
+        return any(map(_SENDS.match, programs_in(action.target)))
     if action.kind in (ActionKind.INPUT, ActionKind.MCP):
         return True  # hangi düğmenin ya da sunucunun internete bilgi gönderdiği bilinemez
     return action.kind is ActionKind.SEARCH and not action.offline
@@ -507,9 +541,10 @@ class PermissionEngine:
         block = self._hard_block(action)
         if block and block.hard:
             return Decision(Verdict.DENY, f"Doti bunu hiçbir modda yapmaz: {block.reason}.")
-        if cloud and self._is_local_only(action, cloud=True):
+        paths = self._paths_in(action)
+        if cloud and self._is_local_only(action, paths, cloud=True):
             return Decision(Verdict.DENY, '"Yalnızca yerel" işaretli klasör bulut modeline açılamaz.')
-        named = self._named_paths(action)
+        named = self._named_paths(action, paths)
         denied = [r for r in self._deny if self._matches(r, action, strict=True)]
         # **/.env her klasörün içinde eşleşebilir; klasörün kendisi yasak değilse karar kullanıcının.
         inside = [r for r in denied if r.paths and r.paths.anywhere and not r.paths.matches(action.target)]
@@ -522,7 +557,9 @@ class PermissionEngine:
             )
         # Buradakiler "İzinleri atla" modunda da sorulur.
         if block:
-            return Decision(Verdict.ASK, f"Riskli komut: {block.reason}. Neyin silineceğini kontrol et.")
+            return Decision(
+                Verdict.ASK, f"Riskli komut: {block.reason}. Hangi dosyaları etkilediğini kontrol et."
+            )
         if named is Verdict.ASK:
             if action.kind in _WINDOW_KINDS:
                 return Decision(Verdict.ASK, "Pencerede açık dosya, reddetme kuralın olan klasörde olabilir.")
@@ -531,7 +568,7 @@ class PermissionEngine:
             return Decision(
                 Verdict.ASK, f"Klasörün içinde reddetme kuralına uyan dosya olabilir: {inside[0].rule}."
             )
-        if cloud and self._reaches_local_only(action):
+        if cloud and self._reaches_local_only(action, paths):
             return Decision(
                 Verdict.ASK,
                 'Komut "yalnızca yerel" bir klasöre uzanıyor olabilir. Çıktısı bulut modeline gider.',
@@ -549,7 +586,7 @@ class PermissionEngine:
                 Verdict.ASK, 'Bu sohbette "yalnızca yerel" bir klasör okundu. Bu iş internete bilgi gönderir.'
             )
         if action.kind is ActionKind.MCP and (
-            self._is_local_only(action) or self._reaches_local_only(action)
+            self._is_local_only(action, paths) or self._reaches_local_only(action, paths)
         ):
             return Decision(
                 Verdict.ASK, '"Yalnızca yerel" bir klasöre değiniyor. Sunucu onu internete gönderebilir.'
@@ -629,11 +666,16 @@ class PermissionEngine:
             if self._is_sensitive(action):
                 return Decision(Verdict.ASK, "Pencerede parola veya anahtar içerebilecek bir dosya açık.")
             return _ALLOW
-        if self.mode is Mode.EDITS:
-            if action.kind is ActionKind.APP:
-                return self._decide_open(action)
-            if action.kind is ActionKind.WRITE and self._is_editable(action):
-                return _ALLOW
+        if action.kind is ActionKind.APP:
+            opening = self._decide_open(action)
+            if self.mode is Mode.EDITS:
+                return opening
+            if not (self.tainted or self.touched_local_only or self._read_private):
+                return _ASK  # hiçbir şey okunmadı, adresin taşıyacağı bilgi de yok
+            # Burada verilen evet yalnızca bu adres içindir; _FOLLOWED'in söz ettiği öteki bağlantılar değil.
+            return _CARRIES if opening is _FOLLOWED else Decision(Verdict.ASK, opening.reason)
+        if self.mode is Mode.EDITS and action.kind is ActionKind.WRITE and self._is_editable(action):
+            return _ALLOW
         return _ASK
 
     def _decide_page(self, target: str) -> Decision:
@@ -655,10 +697,10 @@ class PermissionEngine:
             if self.links.is_typed(target):
                 return _ALLOW
             if exposed or not is_plain(target):
-                return Decision(Verdict.ASK, "Adres dışarıya veri taşıyabilir.")
+                return _CARRIES
             return self._decide_page(target)
         if re.match(r"(?!ms-settings:)[a-z][a-z0-9+.-]+:", target, re.IGNORECASE):
-            return Decision(Verdict.ASK, "Adres dışarıya veri taşıyabilir.")
+            return _CARRIES
         if target.casefold().endswith(_WEB_PAGES):
             own = self._read_private and self._inside(target, self._written)
             if exposed or own:  # model, okuduğunu sayfanın içindeki bir adrese koymuş olabilir
@@ -712,15 +754,15 @@ class PermissionEngine:
         hidden = first.startswith(".") or first.casefold() == "appdata"
         return hidden and not self._inside(str(self.cwd), [self._home / first])
 
-    def _is_local_only(self, action: Action, *, cloud: bool = False) -> bool:
+    def _is_local_only(self, action: Action, paths: list[str], *, cloud: bool = False) -> bool:
         if action.kind in _FILE_KINDS or action.kind is ActionKind.APP:
             root = [Path(action.target)]
             # Bulutta eleme yapan araç o klasörlere hiç girmez; yerelde girer.
             enters = action.recursive and not (cloud and action.filtered)
             covers = enters and any(self._inside(str(d), root) for d in self._local_only)
             return covers or self._inside(action.target, self._local_only)
-        if action.kind in (ActionKind.COMMAND, ActionKind.MCP) and self._local_only:
-            return any(self._inside(p, self._local_only) for p in self._paths_in(action))
+        if action.kind in (ActionKind.COMMAND, ActionKind.MCP):
+            return any(self._inside(p, self._local_only) for p in paths)
         if action.kind is ActionKind.SCREEN and not cloud:  # bulutta zaten sorulur
             title = os.path.normcase(action.target)
             names = (os.path.normcase(d.name) for d in self._local_only if d.name)
@@ -728,25 +770,29 @@ class PermissionEngine:
         return False
 
     def _paths_in(self, action: Action) -> list[str]:
+        """Komutta ya da MCP isteğinde geçen yollar; onlara bakan bir kural yoksa boş."""
+        needed = self._local_only or any(r.paths for r in self._deny)
+        if action.kind not in (ActionKind.COMMAND, ActionKind.MCP) or not needed:
+            return []
         if action.kind is ActionKind.MCP:  # sunucu göreli yolu ev klasöründe arar, model ise buradan söyler
             return [p for base in {self._home, self.cwd} for p in mentioned_paths(action.target, base)]
         cwd = action.cwd or self.cwd
-        return [str(cwd), *mentioned_paths(action.target, cwd)]
+        paths = {str(cwd), *mentioned_paths(action.target, cwd)}
+        return [*paths, *_behind_links(paths)]
 
-    def _reaches_local_only(self, action: Action) -> bool:
+    def _reaches_local_only(self, action: Action, paths: list[str]) -> bool:
         """Komut "yalnızca yerel" bir klasörün üstüne, jokerle içine ya da yalnızca adına değiniyor mu?"""
         if action.kind not in (ActionKind.COMMAND, ActionKind.MCP) or not self._local_only:
             return False
-        paths = self._paths_in(action)
-        if _RECURSES.search(action.target):  # Belgeler\*.txt -Recurse alt klasörlere de bakar
-            paths += [os.path.dirname(p[: m.start()]) for p in paths if (m := _WILDCARD.search(p))]
+        if RECURSES.search(action.target):  # Belgeler\*.txt -Recurse alt klasörlere de bakar
+            paths = paths + [os.path.dirname(p[: m.start()]) for p in paths if (m := _WILDCARD.search(p))]
         if any(may_meet(p, str(d)) for d in self._local_only for p in paths):
             return True
         text = os.path.normcase(action.target)
         names = (re.escape(os.path.normcase(d.name)) for d in self._local_only if d.name)
         return any(re.search(rf"(?<!\w){name}(?!\w)", text) for name in names)
 
-    def _named_paths(self, action: Action) -> Verdict:
+    def _named_paths(self, action: Action, paths: list[str]) -> Verdict:
         """Komuttaki yollar dosya reddetme kurallarına giriyor mu? Joker, girebileceği için sorulur.
 
         Pencerede ise başlıkta yazan dosyanın okunması yasak mı? Tıklamanın ve tuşun onu değiştirip
@@ -774,11 +820,18 @@ class PermissionEngine:
             return next((v for v in (Verdict.DENY, Verdict.ASK) if v in found), Verdict.ALLOW)
         if action.kind not in (ActionKind.COMMAND, ActionKind.MCP) or not rules:
             return Verdict.ALLOW
-        paths = self._paths_in(action)
         named = {r.rule.kind for r in rules if r.paths and any(r.paths.matches(p) for p in paths)}
         if ActionKind.READ in named:
             return Verdict.DENY
         folders = [r.paths.folder for r in rules if r.paths and r.paths.folder]
+        # **/.env her klasörün altında olabilir; onu da saymak her listelemeyi sordururdu.
+        closed = [
+            r.paths for r in rules if r.rule.kind is ActionKind.READ and r.paths and not r.paths.anywhere
+        ]
+        if closed and action.kind is ActionKind.COMMAND:
+            below = folders_read(action.target, action.cwd or self.cwd)
+            if any(rule.may_match_under(path) for path in below for rule in closed):
+                return Verdict.ASK
         # Sunucu, verilen klasörün altına da bakabilir.
         wild = paths if action.kind is ActionKind.MCP else [p for p in paths if _WILDCARD.search(p)]
         return Verdict.ASK if named or any(may_meet(p, f) for p in wild for f in folders) else Verdict.ALLOW
@@ -829,7 +882,8 @@ class PermissionEngine:
     def note_executed(self, actions: Sequence[Action], *, cloud: bool = False) -> None:
         moved = next((a for a in actions if a.kind is ActionKind.DELETE), None)
         for action in actions:
-            if self._is_local_only(action, cloud=cloud) or self._reaches_local_only(action):
+            paths = self._paths_in(action)  # komut bu arada bağlantı oluşturmuş olabilir
+            if self._is_local_only(action, paths, cloud=cloud) or self._reaches_local_only(action, paths):
                 self.touched_local_only = True
             if action.kind is ActionKind.SCREEN and self._local_only and ":" in action.target:
                 self.read_screen = True  # başlık, görünen dosyanın klasörünü çoğu zaman söylemez

@@ -107,13 +107,23 @@ async def test_stdin_is_closed(ctx: ToolContext) -> None:
 
 
 def test_secrets_are_removed_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    secrets = ["OPENAI_API_KEY", "LLAMA_API_KEY", "GH_TOKEN", "app_secret", "DB_PASSWORD"]
+    secrets = ["OPENAI_API_KEY", "LLAMA_API_KEY", "GH_TOKEN", "app_secret", "DB_PASSWORD", "GH_PAT", "db_pwd"]
+    monkeypatch.setenv("VERITABANI", "postgres://ali:gizli-parola@sunucu/db")
+    plain = {
+        "ADRES": "https://ornek.test:8080/a@b",
+        "FORM": "https://ornek.test:8080?posta=ali@ornek.test",
+        "HTTPS_PROXY": "http://ali:parola@vekil.test:8080",  # olmazsa git ve pip internete çıkamaz
+        "GOPROXY": "https://ali:parola@go.test",
+        "PIP_INDEX_URL": "https://ali:parola@paket.test/simple",
+    }
+    for name, value in plain.items():
+        monkeypatch.setenv(name, value)
     for name in secrets:
         monkeypatch.setenv(name, "gizli")
     env = child_environment()
     assert not {name.upper() for name in env} & {name.upper() for name in secrets}
     assert "gizli" not in env.values()
-    assert "PATH" in {name.upper() for name in env}
+    assert {"PATH", *plain} <= {name.upper() for name in env} and "VERITABANI" not in env
 
 
 async def test_secret_is_invisible_to_command(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch) -> None:

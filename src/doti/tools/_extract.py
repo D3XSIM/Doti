@@ -48,7 +48,7 @@ _HEADINGS = frozenset(("h1", "h2", "h3", "h4", "h5", "h6"))
 FILLER_WORDS = frozenset(  # aramada ayırt edici olmayan sözcükler
     """bir ile icin gibi daha cok hangi nedir nasil neden niye kac kactir kadar nerede neresi kimdir zaman
     olan olarak veya ama mi mu the and for with from that this what which who when where how are was does
-    bugun guncel son yeni today latest current""".split()  # noqa: SIM905
+    bugun guncel son yeni oldu kacta anlama geliyor today latest current happened""".split()  # noqa: SIM905
 )  # fmt: skip
 
 

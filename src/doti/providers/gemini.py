@@ -79,6 +79,8 @@ class GeminiProvider(CloudProvider):
             response = await client.aio.interactions.create(**self._body(messages, tools, options))
             async with response:
                 async for event in response:
+                    if isinstance(event, str):  # SDK çözemediği satırı olduğu gibi veriyor
+                        raise self._network_error()
                     for out in self._handle(event, answer):
                         yield out
         if not answer.status:

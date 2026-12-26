@@ -546,6 +546,20 @@ async def test_address_changed_in_a_terminal_is_noticed(page, stored_keys):
     assert Settings.load().compat_base_url == "https://üç.test/v1"
 
 
+async def test_broken_address_neither_is_saved_nor_blocks_the_right_one(page, stored_keys):
+    for wrong in ("http://[SUNUCU-IP]:1234/v1", "http://localhost：1234/v1", "ftp://a.test"):
+        page.send("set_address", url=wrong, model="a")
+        assert "geçersiz" in (await page.wait("note", level="hata"))["text"]
+        assert not Settings.load().compat_base_url
+    old = Settings.load()  # önceki sürüm kaydetmiş olabilir
+    old.compat_base_url = "http://[SUNUCU-IP]:1234/v1"
+    old.save()
+    stored_keys["uyumlu"] = "eski"
+    page.send("set_address", url="http://127.0.0.1:1234/v1", model="a")
+    await page.wait("lists", address="http://127.0.0.1:1234/v1")
+    assert not stored_keys and Settings.load().compat_base_url == "http://127.0.0.1:1234/v1"
+
+
 async def test_unexpected_errors_do_not_repeat_the_message(page, monkeypatch):
     def broken(name, key):
         raise RuntimeError(key)

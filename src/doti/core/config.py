@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import msvcrt
 import os
 import re
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -112,7 +116,7 @@ class Settings(BaseModel):
         if not path.exists():
             return cls()
         try:
-            return cls.model_validate_json(path.read_text(encoding="utf-8-sig"))
+            return cls.model_validate_json(_patiently(lambda: path.read_text(encoding="utf-8-sig")))
         except ValidationError as error:
             first = error.errors()[0]
             where = ".".join(map(str, first["loc"]))
@@ -120,23 +124,51 @@ class Settings(BaseModel):
         except UnicodeDecodeError:
             problem = "UTF-8 olarak kaydedilmemiş"
         except OSError as error:
-            problem = error.strerror or str(error)
+            raise SettingsError(f"Ayar dosyası açılamadı: {path}\n{error.strerror or error}") from None
         raise SettingsError(f"Ayar dosyası okunamadı: {path}\n{problem}\nDosyayı düzelt ya da sil.")
 
     def save(self) -> None:
         """Atomik yazar. Dosya bu arada elle değiştiyse o değişiklikler korunur."""
         path = self.path()
-        current = Settings.load() if path.exists() else self
-        merged = _merge(current.model_dump(), self._saved, self.model_dump())
-        text = Settings.model_validate(merged).model_dump_json(indent=2)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(text, encoding="utf-8")
-            tmp.replace(path)
+            with _one_at_a_time(path.with_suffix(".kilit")):
+                current = Settings.load() if path.exists() else self
+                merged = _merge(current.model_dump(), self._saved, self.model_dump())
+                text = Settings.model_validate(merged).model_dump_json(indent=2)
+                tmp = path.with_suffix(".tmp")
+                tmp.write_text(text, encoding="utf-8")
+                _patiently(lambda: tmp.replace(path))
         except OSError as error:
             raise SettingsError(f"Ayarlar kaydedilemedi: {error.strerror or error}") from None
         self._saved = self.model_dump()
+
+
+def _patiently[T](action: Callable[[], T]) -> T:
+    """Öteki pencere ya da terminal dosyayı o an okuyor ya da yazıyor olabilir; milisaniyeler sürer."""
+    for _ in range(20):
+        try:
+            return action()
+        except PermissionError:
+            time.sleep(0.01)
+    return action()
+
+
+@contextmanager
+def _one_at_a_time(path: Path) -> Iterator[None]:
+    """Pencere ve terminal birlikte kaydederse biri ötekinin değişikliğini ezmesin."""
+    with path.open("ab") as file:
+        try:
+            msvcrt.locking(file.fileno(), msvcrt.LK_LOCK, 1)  # en çok 10 saniye bekler
+        except OSError:
+            raise SettingsError(
+                "Ayarlar kaydedilemedi: başka bir Doti penceresi ya da terminali şu an kaydediyor. "
+                "Biraz sonra yeniden dene."
+            ) from None
+        try:
+            yield
+        finally:
+            msvcrt.locking(file.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def _merge(disk: Any, before: Any, after: Any, *, whole: bool = False) -> Any:

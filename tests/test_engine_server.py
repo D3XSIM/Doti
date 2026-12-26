@@ -109,19 +109,22 @@ async def test_restarts_after_crash_but_not_forever(make_server) -> None:
     await server.stop()
 
 
-async def test_memory_failure_halves_context_once(make_server) -> None:
+@pytest.mark.parametrize(("wanted", "tries"), [(16384, 1), (32768, 2)])
+async def test_memory_failure_halves_context_until_it_fits(make_server, wanted, tries) -> None:
     notices: list[str] = []
-    server = make_server("oom-big", context_length=16384, on_notice=notices.append)
+    server = make_server("oom-big", context_length=wanted, on_notice=notices.append)
     await server.ensure_running()
     assert server.context_length == 8192
-    assert len(notices) == 1 and "8192" in notices[0]
+    assert len(notices) == tries and "8192" in notices[-1]
     await server.stop()
 
 
-async def test_persistent_memory_failure_gives_hint_without_key(make_server) -> None:
-    server = make_server("oom", context_length=8192)
+@pytest.mark.parametrize("wanted", [8192, 32768])
+async def test_persistent_memory_failure_gives_hint_without_key(make_server, wanted) -> None:
+    server = make_server("oom", context_length=wanted)
     with pytest.raises(EngineError, match="Bellek yetmedi") as caught:
         await server.ensure_running()
+    assert server.context_length == wanted  # bellek boşalınca küçük kalmasın
     assert "failed to allocate" in caught.value.message
     assert "anahtar: ***" in caught.value.message
     assert server.api_key not in caught.value.message

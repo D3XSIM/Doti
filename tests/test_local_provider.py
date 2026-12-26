@@ -81,7 +81,9 @@ def delta(finish: str | None = None, **fields: Any) -> dict[str, Any]:
     return {"choices": [{"index": 0, "delta": fields, "finish_reason": finish}]}
 
 
-def call_delta(index: int, *, id: str = "", name: str = "", arguments: str | None = None) -> dict[str, Any]:
+def call_delta(
+    index: int, *, id: str | int = "", name: str = "", arguments: str | None = None
+) -> dict[str, Any]:
     function = {"name": name} if name else {}
     if arguments is not None:
         function["arguments"] = arguments
@@ -244,6 +246,45 @@ async def test_truncated_call_is_not_repaired() -> None:
 async def test_stream_cut_before_finish_is_an_error() -> None:
     error = await fail(engine_provider(Script(sse(delta(content="yar"), done=False))))
     assert error.kind is ErrorKind.NETWORK
+
+
+@pytest.mark.parametrize(
+    "chunk",
+    [
+        {"choices": ["metin"]},
+        {"choices": [{"delta": "metin"}]},
+        {"usage": "yok"},
+        delta(tool_calls=[{"index": 0, "function": {"name": 7}}]),
+        delta(tool_calls=[{"index": [1], "id": "a", "function": {"name": "oku"}}]),
+        "[" * 100_000,
+    ],
+)
+async def test_misshapen_reply_is_explained(chunk: dict[str, Any] | str) -> None:
+    error = await fail(url_provider(Script(sse(chunk))))
+    assert (error.kind, error.message) == (ErrorKind.SERVER, "Sunucudan anlaşılmayan bir yanıt geldi.")
+
+
+async def test_harmless_oddities_do_not_stop_the_reply() -> None:
+    calls = [call_delta(i, id=i + 1, name="oku", arguments="{}") for i in range(2)]  # sayı olan kimlik
+    odd = {"usage": {"prompt_tokens": "12", "completion_tokens": 3}}
+    done = await finish(url_provider(Script(sse(*calls, odd, delta(["tool_calls"])))))
+    assert [call.id for call in done.message.tool_calls] == ["1", "2"]
+    assert (done.usage.input_tokens, done.usage.output_tokens) == (12, 3)
+
+
+@pytest.mark.parametrize(
+    ("sent", "counted"), [(6000.0, 6000), ("7", 7), ("çok", 0), (-5, 0), (float("inf"), 0), ([1], 0)]
+)
+async def test_strange_token_counts_are_understood_or_ignored(sent: Any, counted: int) -> None:
+    done = await finish(url_provider(Script(sse({"usage": {"prompt_tokens": sent}}, delta(["stop"])))))
+    assert done.usage.input_tokens == counted
+
+
+async def test_calls_sharing_an_id_are_told_apart() -> None:
+    calls = [call_delta(i, id="call_0", name="oku", arguments=f'{{"yol": "{i}"}}') for i in range(2)]
+    done = await finish(url_provider(Script(sse(*calls, delta("tool_calls")))))
+    first, second = done.message.tool_calls
+    assert first.id == "call_0" != second.id and second.arguments == {"yol": "1"}
 
 
 async def test_error_inside_stream() -> None:
@@ -525,7 +566,17 @@ def test_arguments_are_repaired(raw: str, expected: dict[str, Any]) -> None:
 
 @pytest.mark.parametrize(
     "raw",
-    ["[1]", "42", "merhaba", '{"a":', '{"a": 1, "b"', '{"p": "C:\\Users"}', "{'p': 'C:\\Dosya'}", "{1: 2}"],
+    [
+        "[1]",
+        "42",
+        "merhaba",
+        '{"a":',
+        '{"a": 1, "b"',
+        '{"p": "C:\\Users"}',
+        "{'p': 'C:\\Dosya'}",
+        "{1: 2}",
+        '{"a": ' + "9" * 5000 + "}",
+    ],
 )
 def test_hopeless_arguments_are_reported(raw: str) -> None:
     arguments, error = parse_arguments(raw)
@@ -654,7 +705,11 @@ def test_base_url_is_normalized(typed: str, expected: str) -> None:
     assert normalize_base_url(typed) == expected
 
 
-@pytest.mark.parametrize("typed", ["ftp://x", "http://", "http://[bozuk", "http://x:abc"])
+@pytest.mark.parametrize(
+    "typed",
+    ["ftp://x", "http://", "http://[bozuk", "http://x:abc", "http://x:99999", "http://x:", "http:/x:1234/v1",
+     "http//x:1234/v1", "http://yerel makine:1234", "localhost;1234", "http://<IP>:1234/v1"],
+)  # fmt: skip
 def test_bad_address_is_explained(typed: str) -> None:
     with pytest.raises(ProviderError, match="geçersiz"):
         normalize_base_url(typed)

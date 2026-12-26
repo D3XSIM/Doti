@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import threading
 import zipfile
 from collections import namedtuple
 from pathlib import Path
@@ -58,6 +59,18 @@ async def test_downloads_verifies_and_reports_progress(tmp_path: Path) -> None:
     assert seen[-1].done == seen[-1].total == len(DATA)
 
 
+async def test_small_pieces_are_written_together(tmp_path: Path) -> None:
+    async def body():
+        for start in range(0, len(DATA), 16_384):  # şifreli bağlantıda böyle gelir
+            yield DATA[start : start + 16_384]
+
+    seen: list[Progress] = []
+    target = tmp_path / "model.bin"
+    await run(lambda _: httpx.Response(200, content=body()), target, progress=seen.append)
+    steps = [item.done for item in seen if item.phase is Phase.DOWNLOADING]
+    assert steps[-1] == len(DATA) and len(steps) <= len(DATA) // dl._CHUNK + 1
+
+
 async def test_resumes_from_part_file(tmp_path: Path) -> None:
     host = FakeHost()
     target = tmp_path / "model.bin"
@@ -79,6 +92,26 @@ async def test_cut_connection_is_resumed(tmp_path: Path) -> None:
     target = tmp_path / "model.bin"
     await run(host, target)
     assert host.requests == [None, "bytes=2000000-"]
+    assert target.read_bytes() == DATA
+
+
+async def test_connection_that_always_drops_early_still_makes_progress(tmp_path: Path) -> None:
+    asked = []
+
+    def flaky(request: httpx.Request) -> httpx.Response:
+        start = int(request.headers.get("Range", "bytes=0-").removeprefix("bytes=").removesuffix("-"))
+        asked.append(start)
+
+        async def body():
+            yield DATA[start : start + 900_000]
+            raise httpx.ReadError("koptu", request=request)
+
+        headers = {"Content-Range": f"bytes {start}-{len(DATA) - 1}/{len(DATA)}"}
+        return httpx.Response(206 if start else 200, headers=headers, content=body())
+
+    target = tmp_path / "model.bin"
+    await run(flaky, target)
+    assert asked == [0, 900_000, 1_800_000, 2_700_000, 3_600_000, 4_500_000]
     assert target.read_bytes() == DATA
 
 
@@ -116,9 +149,14 @@ async def test_temporary_errors_are_retried_then_reported(tmp_path: Path) -> Non
             return httpx.Response(503)
         raise httpx.ConnectError("yok", request=request)
 
-    with pytest.raises(DownloadError, match="indirilemedi"):
-        await run(broken, tmp_path / "model.bin")
+    target = tmp_path / "model.bin"
+    with pytest.raises(DownloadError, match="indirilemedi") as error:
+        await run(broken, target)
     assert calls == 6
+    assert "duruyor" not in str(error.value)  # henüz hiçbir şey inmedi
+    part_path(target).write_bytes(DATA[:10])
+    with pytest.raises(DownloadError, match="inen kısım duruyor"):
+        await run(broken, target)
 
 
 async def test_missing_file_is_not_retried(tmp_path: Path) -> None:
@@ -175,10 +213,29 @@ async def test_archives_are_merged_and_replace_old_folder(tmp_path: Path) -> Non
     target = tmp_path / "motor" / "cuda"
     target.mkdir(parents=True)
     (target / "yarim.txt").write_text("eski")
+    (target.with_name(".cuda-x1y2") / "alt").mkdir(parents=True)  # açarken öldürülen kurulumdan kalan
     await extract_zips([first, second], target)
     names = {path.relative_to(target).as_posix() for path in target.rglob("*") if path.is_file()}
     assert names == {"llama-server.exe", "alt/x.dll", "cudart.dll"}
     assert [path.name for path in target.parent.iterdir()] == ["cuda"]
+
+
+async def test_second_install_leaves_the_running_one_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pencere ve terminal motoru birlikte kurarsa ikisi de eksik klasör bırakmamalı."""
+    archives = [_zip(tmp_path / f"{name}.zip", {f"{name}.dll": b"x"}) for name in ("motor", "cuda")]
+    target, calls = tmp_path / "motor" / "cuda", []
+
+    def second_starts_between_the_archives(folder: Path, size: int) -> None:
+        calls.append(folder)
+        if len(calls) == 2:
+            dl._extract_all(archives, target, lambda *_: None, threading.Event())
+
+    monkeypatch.setattr(dl, "ensure_free_space", second_starts_between_the_archives)
+    await extract_zips(archives, target)
+    assert sorted(p.name for p in target.iterdir()) == ["cuda.dll", "motor.dll"]
+    assert [p.name for p in target.parent.iterdir()] == ["cuda"]
 
 
 @pytest.mark.parametrize(

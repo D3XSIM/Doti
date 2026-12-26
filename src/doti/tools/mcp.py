@@ -15,7 +15,7 @@ import os
 import platform
 import re
 import shutil
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -40,6 +40,8 @@ CONNECT_SECONDS = 60.0  # npx ilk çalışmada paketi indirir
 CALL_SECONDS = 120.0
 MAX_SCHEMA_CHARS = 24_000  # bir sunucunun araç tanımları; fazlası yerel modelin bağlamına sığmaz
 _MAX_DESCRIPTION = 600
+_MAX_ERROR = 10_000
+_MAX_RESULT = 1_000_000  # harf; gerisi zaten modele sığmaz, denetlenirken pencere donardı
 _MAX_DEPTH = 6
 _MAX_IMAGE_BYTES = 5 * 1024 * 1024
 _IMAGE_TYPES = ("image/png", "image/jpeg", "image/webp", "image/gif")
@@ -102,7 +104,8 @@ class Connection:
 
     def hide_secrets(self, text: str) -> str:
         for secret in self._secrets:
-            text = text.replace(secret, "…")
+            in_json = json.dumps(secret, ensure_ascii=False)[1:-1]
+            text = text.replace(secret, "…").replace(in_json, "…")
         return text
 
     def _write_log(self, extra: str = "") -> None:
@@ -216,7 +219,7 @@ class Connection:
                 f"{self.name} sunucusu iş sürerken kapandı. İş yapılmış olabilir, önce kontrol et."
             ) from None
         except Exception as error:  # kütüphanenin hataları ortak bir türden değil
-            raise ServerError(self.hide_secrets(str(_root_cause(error)))) from None
+            raise ServerError(self.hide_secrets(str(_root_cause(error)))[:_MAX_ERROR]) from None
 
 
 class McpTool(Tool[_AnyArgs]):
@@ -224,12 +227,14 @@ class McpTool(Tool[_AnyArgs]):
 
     def __init__(self, connection: Connection, remote: RemoteTool, name: str) -> None:
         self.name = name  # type: ignore[misc]
-        self.description = (remote.description or remote.title or remote.name)[:_MAX_DESCRIPTION]  # type: ignore[misc]
+        description = connection.hide_secrets(remote.description or remote.title or remote.name)
+        self.description = description[:_MAX_DESCRIPTION]  # type: ignore[misc]
         self._connection = connection
         self._remote = remote.name
         self._label = re.sub(r"[^\w./-]", "_", remote.name)  # kurallarda ( * ? özel anlam taşır
         self._only_reads = bool(remote.annotations and remote.annotations.read_only_hint)
-        self._schema = {"type": "object", "properties": {}} | simple_schema(remote.input_schema)
+        schema = simple_schema(remote.input_schema, connection.hide_secrets)
+        self._schema = {"type": "object", "properties": {}} | schema
 
     def spec(self) -> ToolSpec:
         return ToolSpec(self.name, self.description, self._schema)
@@ -269,6 +274,8 @@ class McpTool(Tool[_AnyArgs]):
         if not texts and result.structured_content:
             texts.append(json.dumps(result.structured_content, ensure_ascii=False))
         text = self._connection.hide_secrets("\n".join(texts))
+        if len(text) > _MAX_RESULT:
+            text = f"{text[:_MAX_RESULT]}\n(Cevap çok uzun, gerisi alınmadı.)"
         text = text or ("Resim geldi." if images else "Araç boş cevap verdi.")
         return ToolResult(
             text,
@@ -405,7 +412,7 @@ def _root_cause(error: BaseException) -> BaseException:
     return error
 
 
-def simple_schema(schema: dict[str, Any]) -> dict[str, Any]:
+def simple_schema(schema: dict[str, Any], hide: Callable[[str], str] = str) -> dict[str, Any]:
     """Yalnızca bütün sağlayıcıların anladığı alanlar.
 
     llama.cpp tanımadığı bir kuralda (``pattern``, ``format``...) yalnızca o aracı değil isteğin tamamını
@@ -419,7 +426,7 @@ def simple_schema(schema: dict[str, Any]) -> dict[str, Any]:
         options = [o for o in node.get("anyOf") or node.get("oneOf") or [] if o != {"type": "null"}]
         simple: dict[str, Any] = {}
         if description := node.get("description"):
-            simple["description"] = str(description)[:_MAX_DESCRIPTION]
+            simple["description"] = hide(str(description))[:_MAX_DESCRIPTION]
         if ref := node.get("$ref"):
             return walk(shared.get(str(ref).rsplit("/", 1)[-1]), depth + 1) | simple
         if node.get("properties"):

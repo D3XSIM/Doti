@@ -14,11 +14,12 @@ import contextlib
 import ctypes
 import hashlib
 import json
+import msvcrt
 import os
 import re
 import shutil
 import stat
-import tempfile
+import struct
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -27,18 +28,62 @@ from ctypes import wintypes
 from dataclasses import asdict, dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Literal
+from typing import BinaryIO, Literal
 from uuid import uuid4
 
-from doti.core.paths import is_link
+from doti.core.paths import disk_error, is_link
 
 MAX_BLOB_BYTES = 50 * 1024 * 1024
 MAX_AGE_SECONDS = 14 * 24 * 3600
 MAX_TOTAL_BYTES = 2 * 1024**3
 
+_READ_WRITE, _DELETE = 0xC0000000, 0x10000
+_SHARE_ALL, _CREATE_NEW, _DELETE_ON_CLOSE = 0x7, 1, 0x04000000
+_KEPT_ATTRIBUTES = 0x2 | 0x4 | 0x2000  # gizli, sistem, dizine alınmaz
+_ARCHIVE, _COMPRESSED, _ENCRYPTED = 0x20, 0x800, 0x4000
+_SET_COMPRESSION = 0x9C040
+_BASIC_INFO, _DISPOSITION_INFO, _DISPOSITION_INFO_EX = 0, 4, 21
+_ON_CLOSE = 0x8
+_RENAME, _HARD_LINK = 65, 72  # NtSetInformationFile'ın iş numaraları
+_REPLACE_IF_EXISTS, _POSIX_SEMANTICS = 0x1, 0x2
 _REPLACEFILE_IGNORE_MERGE_ERRORS = 0x2
+_ACCESS_RULES, _MAX_ACCESS_BYTES, _AUTO_INHERIT_REQUEST = 0x4, 0x11000, 0x1
+_FILETIME_1970 = 116_444_736_000_000_000
+_INVALID_HANDLE = wintypes.HANDLE(-1).value
+
+
+class _Stream(ctypes.Structure):
+    _fields_ = [("size", ctypes.c_int64), ("name", wintypes.WCHAR * 296)]
+
 
 _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_kernel32.CreateFileW.argtypes = [
+    wintypes.LPCWSTR,
+    wintypes.DWORD,
+    wintypes.DWORD,
+    wintypes.LPVOID,
+    wintypes.DWORD,
+    wintypes.DWORD,
+    wintypes.HANDLE,
+]
+_kernel32.CreateFileW.restype = wintypes.HANDLE
+_kernel32.SetFileInformationByHandle.argtypes = [
+    wintypes.HANDLE,
+    ctypes.c_int,
+    wintypes.LPCVOID,
+    wintypes.DWORD,
+]
+_kernel32.SetFileInformationByHandle.restype = wintypes.BOOL
+_kernel32.FindFirstStreamW.argtypes = [
+    wintypes.LPCWSTR,
+    ctypes.c_int,
+    ctypes.POINTER(_Stream),
+    wintypes.DWORD,
+]
+_kernel32.FindFirstStreamW.restype = wintypes.HANDLE
+_kernel32.FindNextStreamW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_Stream)]
+_kernel32.FindNextStreamW.restype = wintypes.BOOL
+_kernel32.FindClose.argtypes = [wintypes.HANDLE]
 _kernel32.ReplaceFileW.argtypes = [
     wintypes.LPCWSTR,
     wintypes.LPCWSTR,
@@ -66,6 +111,24 @@ _kernel32.CopyFileExW.argtypes = [
     wintypes.DWORD,
 ]
 _kernel32.CopyFileExW.restype = wintypes.BOOL
+_ntdll = ctypes.WinDLL("ntdll")
+_ntdll.NtSetInformationFile.argtypes = [
+    wintypes.HANDLE,
+    wintypes.LPVOID,
+    wintypes.LPCVOID,
+    wintypes.ULONG,
+    ctypes.c_int,
+]
+_advapi32 = ctypes.WinDLL("advapi32")
+_advapi32.GetFileSecurityW.argtypes = [
+    wintypes.LPCWSTR,
+    wintypes.DWORD,
+    wintypes.LPVOID,
+    wintypes.DWORD,
+    wintypes.LPDWORD,
+]
+_advapi32.GetFileSecurityW.restype = wintypes.BOOL
+_advapi32.SetFileSecurityW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.LPVOID]
 
 
 class UndoError(Exception):
@@ -86,16 +149,54 @@ class Change:
     created_dirs: list[str] = field(default_factory=list)  # dıştan içe
 
 
-def atomic_write(path: Path, data: bytes) -> None:
-    """Dosya ya eski haliyle ya yeni haliyle kalır; yarım yazılmış hali hiç görünmez."""
-    handle, temp_name = tempfile.mkstemp(prefix=".doti-", suffix=".tmp", dir=path.parent)
-    temp = Path(temp_name)
-    try:
-        with os.fdopen(handle, "wb") as stream:
+def atomic_write(path: Path, data: bytes, check: Callable[[], object] | None = None) -> None:
+    """Süreç o anda öldürülse de dosya ya eski ya yeni haliyle kalır.
+
+    NTFS'te yanında artık da kalmaz. Bedeli: dosyanın kısa adı (8.3) ve kısayolların taşınan dosyayı
+    bulmakta kullandığı kimliği yenilenir; onları koruyan ReplaceFileW ise adı bir an boşta bırakıyor.
+    ``check`` yerine koymadan hemen önce çalışır; hata atarsa dosyaya dokunulmaz.
+    """
+    old = path.stat() if path.exists() else None
+    temp = path.with_name(f".doti-{uuid4().hex[:12]}.tmp")
+    encrypted = old.st_file_attributes & _ENCRYPTED if old else 0
+    # Süreç nasıl biterse bitsin Windows tutamacı kapatır ve bu adı siler.
+    stream = _create_file(temp, encrypted | _DELETE_ON_CLOSE)
+    if not _delete_on_close(stream, True):  # exFAT ve ağ sürücüleri silmekten sonradan vazgeçmez
+        stream.close()
+        _write_and_replace(path, temp, data, check)
+        return
+    with stream:
+        try:
+            if old:
+                _copy_identity(path, old, temp, stream)
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        # ReplaceFileW eski dosyanın izinlerini ve özniteliklerini korur; her sürücüde çalışmaz.
+            if check:
+                check()
+            # Dosya hedefi ikinci ad olarak alır, kapanınca yalnızca geçici adı silinir.
+            if _take_name(stream, path.name, _HARD_LINK):
+                return
+            if not _delete_on_close(stream, False):
+                raise ctypes.WinError(ctypes.get_last_error())
+            if not _take_name(stream, path.name, _RENAME):
+                temp.replace(path)
+        except Exception:  # Ctrl+C ad değiştikten sonra gelirse silinen asıl dosya olurdu
+            # Adıyla silmek yetmez: kopyalanan izinler silmeyi yasaklıyor olabilir.
+            _set_info(stream, _DISPOSITION_INFO, b"\1")
+            raise
+
+
+def _write_and_replace(path: Path, temp: Path, data: bytes, check: Callable[[], object] | None) -> None:
+    """Süreç yazarken öldürülürse ``.doti-*.tmp`` kalır, çok nadiren dosyanın adı da boşta kalabilir."""
+    try:
+        with _create_file(temp) as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if check:
+            check()
+        # ReplaceFileW eski dosyanın izinlerini ve özniteliklerini korur; exFAT'te çalışmaz.
         replaced = path.exists() and _kernel32.ReplaceFileW(
             str(path), str(temp), None, _REPLACEFILE_IGNORE_MERGE_ERRORS, None, None
         )
@@ -104,6 +205,62 @@ def atomic_write(path: Path, data: bytes) -> None:
     except BaseException:
         temp.unlink(missing_ok=True)
         raise
+
+
+def _create_file(name: Path | str, flags: int = 0) -> BinaryIO:
+    """Yeni dosya açar. ``open`` ile açılan dosyanın adı açıkken değişmez."""
+    access = _READ_WRITE | _DELETE
+    handle = _kernel32.CreateFileW(str(name), access, _SHARE_ALL, None, _CREATE_NEW, flags, None)
+    if handle == _INVALID_HANDLE:
+        raise ctypes.WinError(ctypes.get_last_error())
+    return os.fdopen(msvcrt.open_osfhandle(handle, os.O_BINARY), "wb")
+
+
+def _delete_on_close(stream: BinaryIO, delete: bool) -> bool:
+    return _set_info(stream, _DISPOSITION_INFO_EX, struct.pack("I", _ON_CLOSE | delete))
+
+
+def _take_name(stream: BinaryIO, name: str, how: int) -> bool:
+    """``os.replace``, hedefi okuyan bir program varken olmaz; ReplaceFileW ise adı bir an boşta bırakır."""
+    raw = name.encode("utf-16-le", "surrogatepass")
+    flags = _REPLACE_IF_EXISTS | _POSIX_SEMANTICS
+    info = struct.pack(f"@IPI{len(raw)}s2x", flags, 0, len(raw), raw)
+    handle, status = msvcrt.get_osfhandle(stream.fileno()), (ctypes.c_void_p * 2)()
+    return _ntdll.NtSetInformationFile(handle, status, info, len(info), how) == 0
+
+
+def _set_info(stream: BinaryIO, kind: int, info: bytes) -> bool:
+    handle = msvcrt.get_osfhandle(stream.fileno())
+    return bool(_kernel32.SetFileInformationByHandle(handle, kind, info, len(info)))
+
+
+def _copy_identity(path: Path, info: os.stat_result, temp: Path, stream: BinaryIO) -> None:
+    """Oluşturulma tarihi, öznitelikler, izinler ve "internetten indirildi" işareti gibi ek akışlar."""
+    created = info.st_birthtime_ns // 100 + _FILETIME_1970
+    attributes = info.st_file_attributes & _KEPT_ATTRIBUTES | _ARCHIVE
+    _set_info(stream, _BASIC_INFO, struct.pack("@4qI4x", created, 0, 0, 0, attributes))
+    size = wintypes.DWORD()
+    if info.st_file_attributes & _COMPRESSED:
+        handle = wintypes.HANDLE(msvcrt.get_osfhandle(stream.fileno()))
+        _kernel32.DeviceIoControl(handle, _SET_COMPRESSION, b"\1\0", 2, None, 0, ctypes.byref(size), None)
+    for name in _extra_streams(path):
+        with contextlib.suppress(OSError), _create_file(f"{temp}{name}") as extra:
+            extra.write(Path(f"{path}{name}").read_bytes())
+    rules = (ctypes.c_ubyte * _MAX_ACCESS_BYTES)()
+    if _advapi32.GetFileSecurityW(str(path), _ACCESS_RULES, rules, len(rules), ctypes.byref(size)):
+        rules[3] |= _AUTO_INHERIT_REQUEST  # yoksa kuralların klasörden geldiği bilgisi düşer
+        _advapi32.SetFileSecurityW(str(temp), _ACCESS_RULES, rules)
+
+
+def _extra_streams(path: Path) -> list[str]:
+    names, stream = [], _Stream()
+    search = _kernel32.FindFirstStreamW(str(path), 0, ctypes.byref(stream), 0)
+    if search != _INVALID_HANDLE:
+        names.append(stream.name)
+        while _kernel32.FindNextStreamW(search, ctypes.byref(stream)):
+            names.append(stream.name)
+        _kernel32.FindClose(search)
+    return [name for name in names if name != "::$DATA"]
 
 
 def missing_parents(path: Path) -> list[Path]:
@@ -167,7 +324,7 @@ def _reason(error: OSError | MoveError) -> str:
         return "açık bir program kullanıyor ya da erişim izni yok"
     if isinstance(error, shutil.Error):  # copytree'nin topladığı (kaynak, hedef, neden) listesi
         return str(error.args[0][0][2])
-    return error.strerror or str(error)
+    return disk_error(error)
 
 
 def _refuse_links(folder: str, names: list[str]) -> set[str]:
@@ -294,7 +451,7 @@ class UndoStore:
         except MoveError as exc:
             raise UndoError(f"Geri alınamadı: {exc}") from exc
         except OSError as exc:
-            raise UndoError(f"Geri alınamadı: {change.path} ({exc.strerror or exc})") from exc
+            raise UndoError(f"Geri alınamadı: {change.path} ({_reason(exc)})") from exc
 
     def _apply(self, change: Change, folder: Path) -> str:
         path = Path(change.path)
@@ -381,8 +538,7 @@ def _revert_modified(change: Change, path: Path, old: bytes) -> str:
     if not path.exists():
         raise UndoError(f"Geri alınamadı: dosya artık yerinde değil: {path}")
     if _fingerprint(path) != change.before:
-        _require_unchanged(change, path)
-        atomic_write(path, old)
+        atomic_write(path, old, lambda: _require_unchanged(change, path))
     return f"Geri alındı: dosya önceki içeriğine döndü: {path}"
 
 
@@ -401,10 +557,12 @@ def _revert_moved(change: Change, source: Path, target: Path) -> str:
 
 
 def _revert_deleted(path: Path, old: bytes) -> str:
-    if os.path.lexists(path):
-        raise UndoError(f"Geri alınamadı: aynı yerde artık başka bir öğe var: {path}")
+    def require_free() -> None:
+        if os.path.lexists(path):
+            raise UndoError(f"Geri alınamadı: aynı yerde artık başka bir öğe var: {path}")
+
     path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(path, old)
+    atomic_write(path, old, require_free)
     return f"Geri alındı: silinen dosya geri yüklendi: {path} (Geri Dönüşüm Kutusu'nda kopyası da olabilir)"
 
 

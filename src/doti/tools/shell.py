@@ -29,9 +29,13 @@ MAX_OUTPUT_FILE_BYTES = 200 * 1024 * 1024
 POLL_SECONDS = 0.1
 
 _SECRET_NAME = re.compile(
-    r"API_?KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|ACCESS_?KEY|PRIVATE_?KEY|CONNECTION_?STRING",
+    r"API_?KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|ACCESS_?KEY|PRIVATE_?KEY|CONNECTION_?STRING"
+    r"|_(?:PAT|PWD|PASS|DSN)$",
     re.IGNORECASE,
 )
+_SECRET_VALUE = re.compile(r"://[^/?#\s:@]*:[^/?#\s@]+@")  # postgres://ad:parola@sunucu
+# Parolalı olsa da kalır: onsuz git, pip ve go internete çıkamaz ya da yanlış yerden indirir.
+_NEEDED_ADDRESS = re.compile(r"(?:PROXY|_INDEX_URL)$", re.IGNORECASE)
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _PADDING = re.compile(rb"[ \t]+(?=\r?\n)")  # PowerShell tablo satırlarını pencerenin sonuna kadar doldurur
 _CUT_END = re.compile(rb"[\xc0-\xff][\x80-\xbf]{0,2}\Z")
@@ -123,7 +127,11 @@ def _powershell() -> Path:
 
 def child_environment() -> dict[str, str]:
     """Anahtar ve parola taşıyan değişkenler çıkarılmış ortam."""
-    return {name: value for name, value in os.environ.items() if not _SECRET_NAME.search(name)}
+    return {
+        name: value
+        for name, value in os.environ.items()
+        if not _SECRET_NAME.search(name) and (_NEEDED_ADDRESS.search(name) or not _SECRET_VALUE.search(value))
+    }
 
 
 def _execute(command: list[str], folder: Path, timeout: float, stop: threading.Event) -> _Outcome:

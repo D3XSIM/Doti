@@ -88,6 +88,11 @@ _NOTHING_DONE = (
 )
 _CUT_TOO_LONG = "Cevap uzunluk sınırına takıldı ve yarım kaldı."
 _CUT_CALL = "Cevap yarıda kesildi, araç çalıştırılmadı."
+_EMPTY = "Model boş cevap verdi. İsteği yeniden gönder ya da başka sözcüklerle yaz."
+_EMPTY_AFTER_WORK = "Model iş yaptıktan sonra boş cevap verdi. Yapılanlar yukarıda; aynı isteği yineleme."
+_EMPTY_AFTER_FAILURE = (
+    "Model boş cevap verdi. Hata veren iş yarıda kalmış olabilir; isteği yinelemeden önce sonucu kontrol et."
+)
 _CLAIM_RETRIED = "Model yaptığını söyledi ama hiçbir işlem yapılmadı; yeniden deneniyor."
 _COMPOSED_LINK = (
     "Cevaptaki şu adres okunan sayfalarda ve dosyalarda geçmiyor. Tıklamadan önce içinde sana ait bir bilgi "
@@ -474,6 +479,9 @@ class Agent:
                     if message.tool_calls and not last:
                         turn.invalid += 1
                         continue
+                elif not message.text.strip():
+                    done = _EMPTY_AFTER_WORK if turn.changed else _EMPTY
+                    yield Notice(_EMPTY_AFTER_FAILURE if turn.failed else done, "uyarı")
                 elif warning := await self._false_claim(message.text, turn, last):
                     yield Notice(warning, "uyarı")
                     if warning is _CLAIM_RETRIED:
@@ -523,7 +531,8 @@ class Agent:
         async for event in self._stream(messages, self.tools.specs(), options, self._tokens(), turn):
             if isinstance(event, Completed):
                 self._measure_density(event.usage.input_tokens, estimate, known, fresh)
-                self._known_tokens = event.usage.input_tokens + event.usage.output_tokens
+                asked = event.usage.input_tokens  # bilinmiyorsa tahmin kullanılır
+                self._known_tokens = asked + event.usage.output_tokens if asked else 0
                 kept = bool(event.message.text or event.message.tool_calls)  # boş cevap geçmişe girmez
                 self._known_length = len(self.history) + kept
             yield event
@@ -875,6 +884,8 @@ class Agent:
                 await self._open_set(hidden)
             except ToolError as error:
                 return ToolResult(str(error), True)
+            except Exception as error:
+                return ToolResult(f"Araç seti açılamadı: {type(error).__name__}", True)
         tool = self.tools.get(call.name)
         if tool is None:
             return ToolResult(
@@ -909,6 +920,8 @@ class Agent:
             return failed(str(error), isinstance(error, AskAgain))
         except OSError as error:
             return failed(f"Windows izin vermedi ya da okunamadı: {error.strerror or error}")
+        except Exception as error:
+            return failed(f"Araç çöktü: {type(error).__name__}")
 
     async def _authorize(
         self, call: ToolCall, actions: list[Action], turn: _Turn

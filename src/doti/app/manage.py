@@ -12,7 +12,9 @@ from doti.core import schedule
 from doti.core.config import McpServer, Settings
 from doti.core.store import Store, store_path
 from doti.providers import keys
+from doti.providers.base import ProviderError
 from doti.providers.cloud import CLOUD_SERVICES
+from doti.providers.local import normalize_base_url
 
 KEY_NAMES = [*CLOUD_SERVICES, "uyumlu", "tavily"]  # tavily: isteğe bağlı arama servisi
 _TOOL_SETS = ("masaustu", "tarayici", "zamanli")
@@ -24,15 +26,26 @@ def is_key_name(name: str) -> bool:
 
 def set_address(settings: Settings, url: str, model: str) -> bool:
     """Uyumlu sunucuyu değiştirir. Eskisinin anahtarı silindiyse ``True``."""
+    try:
+        normalize_base_url(url)
+    except ProviderError as error:
+        raise AppError(error.message) from None
     saved = Settings.load()  # pencere açıkken adres terminalden değiştirilmiş olabilir
     old = saved.compat_base_url or settings.compat_base_url
     # Eski sunucunun anahtarı yeni sunucuya gönderilmesin; silinemezse adres de değişmez.
-    forgot = bool(old) and server_of(old) != server_of(url) and keys.delete_key("uyumlu")
+    forgot = bool(old) and not _same_server(old, url) and keys.delete_key("uyumlu")
     for each in (saved, settings):
         each.compat_base_url = url
         each.models["uyumlu"] = model
         each.save()
     return forgot
+
+
+def _same_server(old: str, new: str) -> bool:
+    try:
+        return server_of(old) == server_of(new)
+    except ValueError:  # önceki sürümler bozuk adresi de kaydediyordu
+        return False
 
 
 def add_server(settings: Settings, name: str, target: str, args: Sequence[str] = ()) -> None:

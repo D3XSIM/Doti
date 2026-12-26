@@ -29,6 +29,7 @@ from send2trash import send2trash
 from doti.core.links import SeenLinks
 from doti.core.paths import (
     alias_folder,
+    disk_error,
     existing_name,
     fold,
     is_gone,
@@ -210,10 +211,11 @@ def _os_errors(path: Path) -> Iterator[None]:
         raise ToolError(str(exc)) from exc
     except PermissionError as exc:
         raise ToolError(
-            f"Erişim engellendi: {path}. Dosya başka bir programda açık, salt okunur ya da korumalı olabilir."
+            f"Erişim engellendi: {path}. Dosya başka bir programda açık, salt okunur ya da korumalı "
+            "olabilir; bu klasörde iznin de olmayabilir."
         ) from exc
     except OSError as exc:
-        raise ToolError(f"İşlem başarısız: {path} ({exc.strerror or exc})") from exc
+        raise ToolError(f"İşlem başarısız: {path} ({disk_error(exc)})") from exc
 
 
 async def _change(work: Callable[[threading.Event], str]) -> ToolResult:
@@ -322,11 +324,15 @@ def _same_lines(before: list[str], after: list[str]) -> int:
 
 
 def _write_verified(ctx: ToolContext, path: Path, old: bytes | None, new: bytes) -> None:
+    def require_unchanged() -> None:
+        if (path.read_bytes() if path.exists() else None) != old:
+            raise ToolError(f"Dosya bu arada değişti, üzerine yazılmadı: {path}. Yeniden okuyup dene.")
+
     created = missing_parents(path)
     with _os_errors(path), ctx.undo.writing(ctx.session_id, path, old, new):
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write(path, new)
+            atomic_write(path, new, require_unchanged)
         except OSError:
             remove_empty_dirs(created)
             raise

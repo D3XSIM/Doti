@@ -48,9 +48,9 @@ OpenAI uyumlu başka bir sunucu için: `doti adres http://127.0.0.1:1234/v1 mode
 ## İnternet
 
 "Karadut budamasını araştır, masaüstüne rapor yaz" dersen Doti arar, uygun sayfaları okur ve kaynak
-adresleriyle birlikte rapor yazar. Arama için anahtar gerekmez: sözcükler Bing'e, o cevap vermez ya da uygun
-sonuç bulamazsa sırayla Tavily ve Wikipedia'ya gider. Bu servisler çok sık aramayı geçici olarak engelleyebilir. Kendi
-[Tavily](https://tavily.com) anahtarını eklersen önce o kullanılır: `doti anahtar ekle tavily`
+adresleriyle birlikte rapor yazar. Arama için anahtar gerekmez: sözcükler DuckDuckGo'ya, o cevap vermez ya da
+uygun sonuç bulamazsa sırayla Tavily, Bing ve Wikipedia'ya gider. Bu servisler çok sık aramayı geçici olarak
+engelleyebilir. Kendi [Tavily](https://tavily.com) anahtarını eklersen önce o kullanılır: `doti anahtar ekle tavily`
 
 - İçeriğini JavaScript ile yükleyen ya da giriş isteyen sayfalar için aşağıdaki tarayıcı kullanılır.
 - Yalnızca internetteki sayfalar açılır; modemin gibi yerel ağdaki adresler açılmaz.
@@ -61,7 +61,9 @@ sonuç bulamazsa sırayla Tavily ve Wikipedia'ya gider. Bu servisler çok sık a
   bağlantısının açıldığına bakarak okunan bilgiyi öğrenebildiği için sayfada ya da dosyada yazan bağlantılar her
   mesajında site başına bir kez, modelin kendi yazdığı adresler ise hep sorulur ("İzinleri atla" modu dışında).
 - Arama sözcükleri sorulmaz: model okuduğu dosyadaki bir bilgiyi ararsa o bilgi arama servisine gider. İstemediğin
-  klasörleri `local_only_dirs` listesine yaz; onlar okunduktan sonra internete giden her iş, her modda sorulur.
+  klasörleri `local_only_dirs` listesine yaz; onlar okunduktan sonra internete giden işler (sayfa açma, arama,
+  `git push`, `gh`, bulut araçları, e-posta, ağ paylaşımı gibi bilinen komutlar) her modda sorulur. Modelin yazdığı
+  bir betiğin kendi başına internete çıkması görülemez.
 
 ## Tarayıcı
 
@@ -162,11 +164,12 @@ Bilgisayar o saatte kapalıysa açılınca çalışır.
 | İzinleri atla | serbest | serbest | serbest |
 
 Mod Shift+Tab ya da `/mod` ile değişir. "İzinleri atla" yalnızca `/mod atla` ile ve onayınla açılır. O modda da dört
-durumda sana sorulur: çok şey silebilecek komut ile silen ya da para harcatabilecek düğme, okunan bir metinden kaynaklanabilecek
-ve isteğinde görünmeyen işte modelin ısrar etmesi, bunun için denetlenemeyecek kadar uzun komut, "yalnızca yerel" bir
-klasör okunduktan sonra internete giden iş. Parola içerebilecek dosyalar öbür modlarda okunurken de sorulur. Disk
-biçimlendirme ve kullanıcı klasörünü silme gibi işlemler her modda engellidir. Bu denetim bir emniyet kemeridir,
-korumalı alan değildir: çalışan bir komut, senin hesabının yapabildiği her şeyi yapabilir.
+durumda sana sorulur: çok şeyi silebilecek ya da yerinden oynatabilecek komut (Belgeler'de `del *.docx`, Geri Dönüşüm
+Kutusu'nu boşaltma, klasörün tamamını taşıma) ile silen ya da para harcatabilecek düğme, okunan bir metinden
+kaynaklanabilecek ve isteğinde görünmeyen işte modelin ısrar etmesi, bunun için denetlenemeyecek kadar uzun komut,
+"yalnızca yerel" bir klasör okunduktan sonra internete giden iş. Parola içerebilecek dosyalar öbür modlarda okunurken de
+sorulur. Disk biçimlendirme ve kullanıcı klasörünü silme gibi işlemler her modda engellidir. Bu denetim bir emniyet
+kemeridir, korumalı alan değildir: çalışan bir komut, senin hesabının yapabildiği her şeyi yapabilir.
 
 Kalıcı kurallar `%LOCALAPPDATA%\Doti\v3\ayarlar.json` dosyasındadır:
 
@@ -187,6 +190,9 @@ Kalıcı kurallar `%LOCALAPPDATA%\Doti\v3\ayarlar.json` dosyasındadır:
   içinde `Mcp(github)` ya da `Mcp(delete_repo)` de yeter.
 - `Kontrol` fare, klavye ve web sayfasında tıklama, `Ekran` pencereyi okuma içindir: `Kontrol(notepad.exe: *)`,
   `Kontrol(kitapci.com: *)`, `Ekran(*banka*)`. Sayfa açma kuralı `Ara` ile yazılır: `Ara(https://kitapci.com/*)`.
+  `deny` ve `ask` içinde `http`, `https` ve `www` ayrımı yoktur; `allow` yazıldığı gibi geçerlidir. Öteki alt alan
+  adları ayrıca yazılır.
+- Bir klasörde `Oku` yasağı varsa, onu da içeren üst klasörü alt klasörleriyle okuyan ya da kopyalayan komut sorulur.
 - `*` klasör sınırını geçmez, `**` alt klasörleri de kapsar.
 - `local_only_dirs` içindeki dosyalar bulut modellerine gönderilmez.
 - Dosyada yazım hatası varsa Doti kuralları yok saymaz, hatayı gösterip açılmaz.

@@ -43,6 +43,7 @@ _RETRY_STATUSES = frozenset({429, 502, 503, 504})
 _MAX_ATTEMPTS = 3
 _MAX_RETRY_WAIT = 20.0
 _DETAIL_LIMIT = 300
+_BAD_REPLY = "Sunucudan anlaşılmayan bir yanıt geldi."
 _PREPARE_TIMEOUT = 10.0  # saniye; kullanıcı bu sırada cevabı bekliyor
 _PREPARE_PAUSE = 60.0  # cevapsız kalan pencere sorusundan sonra
 _STOP_REASONS: dict[str, StopReason] = {
@@ -205,7 +206,11 @@ class ChatCompletionsProvider(Provider):
                 async for chunk in _sse_objects(response):
                     if chunk.get("error"):
                         raise self._error_from_body(response.status_code, chunk)
-                    for event in reply.feed(chunk):
+                    try:
+                        events = list(reply.feed(chunk))
+                    except (AttributeError, TypeError, ValueError):
+                        raise ProviderError(ErrorKind.SERVER, _BAD_REPLY) from None
+                    for event in events:
                         yield event
         except httpx.HTTPError as error:
             raise _RetryableError(self._network_error(error)) from error
@@ -381,6 +386,9 @@ _LAN_NETWORKS = tuple(
 )
 
 
+_HOST = re.compile(r"(?!https?$)[^\s;,<>\"'\\]+")
+
+
 def normalize_base_url(url: str) -> str:
     """Kullanıcının yazdığı adresi ``.../v1`` biçimine getirir."""
     url = url.strip()
@@ -390,10 +398,12 @@ def normalize_base_url(url: str) -> str:
             scheme = "http" if is_private_url(f"http://{url}") else "https"
             url = f"{scheme}://{url}"
         parts = urlsplit(url)
+        host = parts.hostname or ""
+        misplaced = parts.netloc.endswith(":") or parts.port == 0  # "http:/localhost" gibi yanlış yazımlar
         httpx.URL(url)
     except (ValueError, httpx.InvalidURL):
         raise invalid from None
-    if parts.scheme not in ("http", "https") or not parts.hostname:
+    if parts.scheme not in ("http", "https") or misplaced or not _HOST.fullmatch(host):
         raise invalid
     path = parts.path.rstrip("/").removesuffix("/chat/completions")
     return urlunsplit((parts.scheme, parts.netloc, path or "/v1", "", ""))
@@ -603,8 +613,8 @@ async def _sse_objects(response: httpx.Response) -> AsyncIterator[dict[str, Any]
             return
         try:
             chunk = json.loads(data)
-        except ValueError:
-            raise ProviderError(ErrorKind.SERVER, "Sunucudan anlaşılmayan bir yanıt geldi.") from None
+        except (ValueError, RecursionError):
+            raise ProviderError(ErrorKind.SERVER, _BAD_REPLY) from None
         if isinstance(chunk, dict):
             yield chunk
 
@@ -623,6 +633,13 @@ async def _lines(response: httpx.Response) -> AsyncIterator[str]:
 
 
 # --- yanıtı biriktirme ---------------------------------------------------------------------
+
+
+def _count(value: Any) -> int:
+    try:
+        return max(0, int(float(value)))
+    except (TypeError, ValueError, OverflowError):
+        return 0
 
 
 @dataclass(slots=True)
@@ -671,7 +688,7 @@ class _ReplyBuilder:
             for fragment in delta.get("tool_calls") or ():
                 yield from self._feed_call(fragment)
             if reason := choice.get("finish_reason"):
-                self.finish_reason = reason
+                self.finish_reason = str(reason)
                 self.finished = True
 
     def _think(self, text: str) -> ThinkingDelta:
@@ -698,6 +715,9 @@ class _ReplyBuilder:
         calls = [self._finish_call(call) for call in self.calls]
         known = [(call.name, call.arguments) for call in calls]
         calls += [call for call in self.recovered if (call.name, call.arguments) not in known]
+        for number, call in enumerate(calls):  # bazı sunucular her çağrıya aynı kimliği veriyor
+            if any(call.id == other.id for other in calls[:number]):
+                call.id = new_call_id()
         state = None
         if self.thinking:
             state = ProviderState(provider, model, {"reasoning_content": "".join(self.thinking)})
@@ -731,7 +751,9 @@ class _ReplyBuilder:
         index = fragment.get("index") or 0
         call = self._open_calls.get(index)
         function = fragment.get("function") or {}
-        call_id = fragment.get("id") or ""
+        call_id = str(fragment.get("id") or "")
+        if not isinstance(function.get("name") or "", str):
+            raise TypeError("araç adı metin değil")
         # Bazı sunucular her çağrıya index 0 veriyor; yeni kimlikle gelen ad yeni çağrıdır.
         if call is None or (call_id and call.id != call_id and call.name and function.get("name")):
             call = _PartialCall(call_id or new_call_id())
@@ -758,15 +780,15 @@ class _ReplyBuilder:
     def _read_usage(self, chunk: dict[str, Any]) -> None:
         if timings := chunk.get("timings"):
             self.tokens_per_second = timings.get("predicted_per_second")
-            cached = timings.get("cache_n") or 0
-            prompt = timings.get("prompt_n") or 0
-            self.usage = Usage(cached + prompt, timings.get("predicted_n") or 0, cached)
+            cached = _count(timings.get("cache_n"))
+            prompt = _count(timings.get("prompt_n"))
+            self.usage = Usage(cached + prompt, _count(timings.get("predicted_n")), cached)
         if usage := chunk.get("usage"):
             details = usage.get("prompt_tokens_details") or {}
             self.usage = Usage(
-                usage.get("prompt_tokens") or 0,
-                usage.get("completion_tokens") or 0,
-                details.get("cached_tokens") or 0,
+                _count(usage.get("prompt_tokens")),
+                _count(usage.get("completion_tokens")),
+                _count(details.get("cached_tokens")),
             )
 
 
@@ -982,6 +1004,8 @@ def _load_object(text: str) -> tuple[dict[str, Any] | None, str]:
     except json.JSONDecodeError as error:
         hint = " Ters bölü çizgisini \\\\ olarak yaz." if "escape" in error.msg else ""
         return None, f"Argümanlar geçerli JSON değil: {error.msg} (karakter {error.pos}).{hint}"
+    except ValueError:  # Python 4300 haneden uzun sayıyı çevirmiyor
+        return None, "Argümanlarda okunamayacak kadar uzun bir sayı var."
     except RecursionError:
         return None, "Argümanlar çok derin iç içe."
     if not isinstance(value, dict):

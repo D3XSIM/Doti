@@ -581,7 +581,7 @@ function approvalDialog({ id, cards, warnings, rules }) {
       ...(rules.length ? lasting : []),
       button("Bir kez izin ver", () => answer("once"), { className: "main" }),
     ],
-    onRefuse: () => answer("deny", reason.value.trim()),
+    onRefuse: () => answer("deny", reason.value.trim().toWellFormed()),
   });
 }
 
@@ -666,7 +666,7 @@ function showState(next) {
   document.title = `${next.title || "Yeni sohbet"} - Doti`;
   $("title").textContent = next.title || "Yeni sohbet";
   $("cloud").hidden = !next.is_cloud;
-  const missing = next.provider === "yok" && !next.busy; // açılırken ya da inerken henüz "yok"tur
+  const missing = next.provider === "yok" && !isOpening(next);
   const none = missing ? "Model seçilmedi" : "Model hazırlanıyor";
   const model = next.model ? `${next.provider_name}: ${next.model}` : none;
   const maker = make("span", { className: "maker" }, `${next.provider_name}: `);
@@ -696,8 +696,11 @@ function showState(next) {
   showBusy();
 }
 
+/** Model açılırken ya da inerken sağlayıcı henüz "yok"tur. Ad bridge.py ile aynı. */
+const isOpening = ({ busy }) => busy === "Model açılıyor";
+
 function whereItRuns({ busy, provider, provider_name, is_cloud }) {
-  if (provider === "yok" && busy) return "Model hazırlanıyor. İsteğini şimdiden yazabilirsin.";
+  if (provider === "yok" && isOpening({ busy })) return "Model hazırlanıyor. İsteğini şimdiden yazabilirsin.";
   if (provider === "yok") return "Başlamak için bir model gerekiyor.";
   return is_cloud
     ? `Yazdıkların ve okunan dosyalar ${provider_name} sunucusuna gider.`
@@ -926,7 +929,7 @@ function onSubmit(id, action) {
   $(id).addEventListener("submit", (event) => {
     event.preventDefault();
     const form = event.target;
-    const values = Object.fromEntries([...new FormData(form)].map(([name, value]) => [name, value.trim()]));
+    const values = Object.fromEntries([...new FormData(form)].map(([name, value]) => [name, value.trim().toWellFormed()]));
     action(values, form);
   });
 }
@@ -938,7 +941,7 @@ const canSend = () => state !== null && !state.busy && state.provider !== "yok";
 
 function sendPrompt() {
   const box = $("prompt");
-  const text = box.value.trim();
+  const text = box.value.trim().toWellFormed(); // yarım emoji köprüden geçmiyor
   if (!text || !canSend()) return;
   box.setCustomValidity(text.length > MAX_TEXT ? "Mesaj çok uzun: en fazla 200.000 karakter olabilir." : "");
   if (!box.reportValidity()) return;

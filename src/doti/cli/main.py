@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import ctypes
 import getpass
+import msvcrt
 import os
 import sys
+from ctypes import wintypes
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -116,12 +119,13 @@ def _show_error(error: Exception, options: argparse.Namespace, console: Console)
 
 def _set_address(options: argparse.Namespace, settings: Settings, console: Console) -> int:
     from doti.app import manage
+    from doti.app.errors import AppError
     from doti.providers.keys import KeyStoreError
 
     try:
         if manage.set_address(settings, options.url, options.model_adi):
             console.print("Önceki sunucunun API anahtarı silindi. Gerekiyorsa: doti anahtar ekle uyumlu")
-    except (KeyStoreError, SettingsError) as error:
+    except (AppError, KeyStoreError, SettingsError) as error:
         console.print(f"Adres değiştirilmedi: {error}", style="red", markup=False)
         return 1
     console.print("Kaydedildi. Kullanmak için: doti --saglayici uyumlu", markup=False)
@@ -153,7 +157,7 @@ def _key_command(options: argparse.Namespace, console: Console) -> int:
     if options.eylem == "sil":
         console.print("Silindi." if keys.delete_key(provider) else "Kayıtlı anahtar yok.")
         return 0
-    if not sys.stdin.isatty():
+    if not _has_keyboard():
         console.print("Anahtar yalnızca klavyeden, gizli girişle alınır.", style="red")
         return 2
     key = getpass.getpass(f"{provider} API anahtarı (yazarken görünmez): ").strip()
@@ -163,6 +167,14 @@ def _key_command(options: argparse.Namespace, console: Console) -> int:
     keys.set_key(provider, key)
     console.print(f"Windows Kimlik Bilgileri Yöneticisi'ne kaydedildi: {keys.mask(key)}", markup=False)
     return 0
+
+
+def _has_keyboard() -> bool:
+    """``isatty`` yetmez: Windows ``NUL`` için de evet der, soru sonsuza dek beklerdi."""
+    if sys.stdin is None or not sys.stdin.isatty():
+        return False
+    console = wintypes.HANDLE(msvcrt.get_osfhandle(sys.stdin.fileno()))
+    return bool(ctypes.windll.kernel32.GetConsoleMode(console, ctypes.byref(wintypes.DWORD())))
 
 
 def _mcp(options: argparse.Namespace, settings: Settings, console: Console) -> int:
@@ -247,7 +259,7 @@ def _open_prompt() -> PromptSession[str] | None:
     """Klavyeden soru sorulamıyorsa (Git Bash, yönlendirilmiş çıktı) ``None``; sorular hayır sayılır."""
     from prompt_toolkit import PromptSession
 
-    if sys.stdin is None or not sys.stdin.isatty():
+    if not _has_keyboard():
         return None
     try:
         return PromptSession()
@@ -343,3 +355,7 @@ async def _run(
             await session.agent.provider.close()
         if app:
             await app.close()
+
+
+if __name__ == "__main__":  # zamanlanmış görev kaynaktan çalışırken böyle başlar
+    main()

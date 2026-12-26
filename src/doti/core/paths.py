@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import ctypes
+import errno
 import os
 import re
 import unicodedata
@@ -168,6 +169,11 @@ def is_gone(path: Path, removed: Collection[Path]) -> bool:
     """Bu adla silinen ya da taşınan bir öğe var mı? Geri alınıp yerine dönen öğe sayılmaz."""
     name = fold(str(path))
     return any(fold(str(p)) == name and not os.path.lexists(p) for p in removed)
+
+
+def disk_error(error: OSError) -> str:
+    """Windows'un Türkçe açıklaması; dolu diski Python İngilizce söylüyor."""
+    return "diskte yer yok" if error.errno == errno.ENOSPC else error.strerror or str(error)
 
 
 def is_link(path: Path | str) -> bool:

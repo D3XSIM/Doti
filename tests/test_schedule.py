@@ -1,3 +1,4 @@
+import subprocess
 import xml.etree.ElementTree as ElementTree
 from datetime import datetime
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ from doti.core.config import PermissionRules
 from doti.core.events import Answer, ToolFinished
 from doti.core.messages import ToolCall
 from doti.core.permissions import Mode, PermissionEngine
+from doti.core.program import job_command
 from doti.core.schedule import REPEATS, ScheduleError, describe_job, first_run, task_xml
 from doti.core.store import Job, Store, StoreError
 from doti.core.undo import UndoStore
@@ -88,6 +90,15 @@ def test_task_runs_doti_with_the_users_own_rights(tmp_path):
     assert text["Command"].endswith("pythonw.exe")
     assert text["Arguments"].startswith("-I -m doti.cli.main gorev calistir 7 --veri ")
     assert "çay" not in "".join(filter(None, text.values()))  # istek yalnızca kayıt dosyasında
+
+
+def test_the_command_windows_starts_really_runs_doti(tmp_path):
+    """Aynı komut, görevi çalıştırmak yerine listeler: model yüklenmez, ekrana pencere gelmez."""
+    Store().add_job(job(tmp_path))
+    *program, _run, _number = job_command(1)
+    done = subprocess.run([*program, "liste"], capture_output=True, encoding="utf-8", timeout=60, check=False)
+    assert (done.returncode, done.stderr) == (0, "")
+    assert 'çay & "süt" <al>' in done.stdout
 
 
 def test_descriptions(tmp_path):

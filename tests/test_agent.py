@@ -949,6 +949,57 @@ async def test_claim_question_sees_only_the_talk_and_the_real_work(tmp_path):
     assert "Kullanıcının en son mesajı: «ekmeği de ekle»" in second and "de ekledim" not in second
 
 
+async def test_bug_while_preparing_a_tool_does_not_end_the_turn(tmp_path, monkeypatch):
+    tool = FakeTool()
+    monkeypatch.setattr(tool, "describe", lambda args, ctx: {}["yok"])
+    agent, provider = make(tmp_path, [calls(call("a.txt")), says("Olmadı.")], [tool])
+    await collect(agent, "a.txt'yi oku")
+    assert provider.requests[1][-1].text == "Araç çöktü: KeyError" and tool.ran == []
+    assert_history_is_valid(agent.history)
+
+
+async def test_bug_while_opening_a_tool_set_does_not_end_the_turn(tmp_path, monkeypatch):
+    async def broken(name):
+        raise KeyError(name)
+
+    agent, provider = make(tmp_path, [calls(call("a.txt")), says("Olmadı.")], [FakeTool()])
+    monkeypatch.setattr(agent.tools, "set_of", lambda name: "notlar")
+    monkeypatch.setattr(agent, "_open_set", broken)
+    await collect(agent, "a.txt'yi oku")
+    assert provider.requests[1][-1].text == "Araç seti açılamadı: KeyError"
+
+
+@pytest.mark.parametrize("empty", ["", " \n"])
+async def test_empty_answer_after_work_does_not_ask_for_it_again(tmp_path, empty):
+    tool = FakeTool(ActionKind.WRITE)
+    agent, _ = make(tmp_path, [calls(call("a.txt")), says(empty)], [tool], mode=Mode.BYPASS)
+    [notice] = notice_list(await collect(agent, "a.txt'ye süt ekle"))
+    assert tool.ran == ["a.txt"] and "yineleme" in notice and "yeniden gönder" not in notice
+
+
+async def test_empty_answer_after_a_failure_asks_to_look_first(tmp_path):
+    """Hata veren komut işin bir bölümünü yapmış olabilir."""
+    tool = FakeTool(ActionKind.WRITE, error=ToolError("yarıda kaldı"))
+    agent, _ = make(tmp_path, [calls(call("a.txt")), says("")], [tool], mode=Mode.BYPASS)
+    [notice] = notice_list(await collect(agent, "a.txt'ye süt ekle"))
+    assert "önce sonucu kontrol et" in notice and "yeniden gönder" not in notice
+
+
+async def test_context_is_estimated_when_the_provider_counts_only_the_answer(tmp_path):
+    agent, _ = make(tmp_path, [says("Tamam.", Usage(0, 3))], window=32768)
+    await collect(agent, "x" * 30_000)
+    assert agent._tokens() > 5_000
+
+
+@pytest.mark.parametrize("empty", ["", " \n"])
+async def test_empty_answer_is_not_silent(tmp_path, empty):
+    script = [calls(call("a.txt")), says(empty), says("Buradayım.")]
+    agent, _ = make(tmp_path, script, [FakeTool()], mode=Mode.BYPASS)
+    assert "boş cevap" in notice_list(await collect(agent, "a.txt'yi oku"))[0]
+    assert notice_list(await collect(agent, "orada mısın?")) == []
+    assert_history_is_valid(agent.history)
+
+
 async def test_repeated_false_claim_is_only_reported(tmp_path):
     script = [says("Dosyayı sildim."), WANTED, WANTED, says("a.txt silindi."), WANTED, WANTED]
     agent, provider = make(tmp_path, script, [FakeTool()])

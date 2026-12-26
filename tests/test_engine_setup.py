@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import hashlib
 import io
+import subprocess
 import zipfile
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -48,6 +50,43 @@ def test_nvidia_smi_output_is_parsed() -> None:
     gpus = hardware._parse_nvidia_smi(output)
     assert [gpu.name for gpu in gpus] == ["NVIDIA GeForce RTX 4070 SUPER"]
     assert gpus[0].total_vram == 12282 * 1024**2
+
+
+def test_driver_version_is_read_from_the_registry_form() -> None:
+    assert hardware._registry_driver("32.0.16.1088") == "610.88"
+    assert hardware._registry_driver("27.21.14.5671") == "456.71"
+    assert hardware._registry_driver("bozuk") == ""
+
+
+def test_registry_tells_the_driver_of_the_card(monkeypatch: pytest.MonkeyPatch) -> None:
+    values = {
+        "DriverDesc": "NVIDIA GeForce RTX 4070",
+        "HardwareInformation.qwMemorySize": 12 * GIB,
+        "DriverVersion": "32.0.16.1088",
+    }
+    monkeypatch.setattr(hardware.winreg, "OpenKey", lambda *_: nullcontext())
+    monkeypatch.setattr(hardware.winreg, "QueryValueEx", lambda _, name: (values[name], 1))
+    gpu = hardware._registry_gpu(None, "0000")
+    assert gpu == Gpu("NVIDIA GeForce RTX 4070", 12 * GIB, driver="610.88", is_nvidia=True)
+
+
+@pytest.mark.parametrize(
+    ("failure", "backend"),
+    [
+        # Bilgisayar çok yavaşladıysa cevap gelmez: kart yerinde, kurulu CUDA motoru kullanılmalı.
+        (subprocess.TimeoutExpired("nvidia-smi", 10), Backend.CUDA),
+        # Sürücü "kart yok" derse kayıt defterindeki kart sökülmüş olabilir.
+        (subprocess.CalledProcessError(9, "nvidia-smi"), Backend.VULKAN),
+    ],
+)
+def test_card_is_known_when_nvidia_smi_does_not_answer(
+    monkeypatch: pytest.MonkeyPatch, failure: Exception, backend: Backend
+) -> None:
+    monkeypatch.setattr(hardware, "_nvidia_smi", lambda: Path("nvidia-smi.exe"))
+    monkeypatch.setattr(hardware, "_registry_gpus", lambda: [NVIDIA])
+    monkeypatch.setattr(hardware.subprocess, "run", Mock(side_effect=failure))
+    found = replace(hardware.detect_hardware(), has_vulkan=True)
+    assert recommend(found).backend is backend
 
 
 def test_detection_works_on_this_machine() -> None:

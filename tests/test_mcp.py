@@ -8,6 +8,7 @@ import psutil
 import pytest
 from fakes import FakeApprover, FakeProvider, calls, says
 from mcp import Tool as RemoteTool
+from mcp.types import CallToolResult
 from pydantic import ValidationError
 
 from doti.core.agent import Agent
@@ -63,6 +64,8 @@ async def test_tools_of_a_local_server(servers):
     result = await call(tools["yanki"], metin="merhaba")
     assert (result.text, result.untrusted, result.site) == ("yankı: merhaba", True, "mcp:notlar/yanki")
     assert (await call(tools["resim"])).images[0].mime == "image/png"
+    long = (await call(tools["yanki"], metin="a" * 1_500_000)).text
+    assert len(long) < 1_000_100 and long.endswith("gerisi alınmadı.)")
     failed = await call(tools["hata"])
     assert failed.is_error and "olmadı" in failed.text
 
@@ -75,6 +78,40 @@ async def test_server_sees_only_the_configured_environment(servers, monkeypatch)
     assert (
         await call(tools["ortam"], ad="TOKEN")
     ).text == "Bearer …"  # anahtar sunucuya gitti, modele gitmez
+
+
+def test_key_in_a_description_does_not_reach_the_model():
+    connection = mcp.Connection("a", local())
+    connection._secrets = {'s3"cr\\3t', "test"}  # ikincisi zayıf bir parola: alanın değerlerinde de geçiyor
+    text = "a" * 595 + 's3"cr\\3t'
+    field = {"type": "string", "description": text, "enum": ["test", "asıl"]}
+    schema = {"type": "object", "properties": {"test": field}}
+    spec = mcp.McpTool(connection, RemoteTool(name="oku", description=text, input_schema=schema), "x").spec()
+    hidden = "a" * 595 + "…"
+    assert spec.description == hidden
+    assert spec.parameters["properties"] == {"test": field | {"description": hidden}}
+
+
+async def test_long_error_of_a_server_is_cut():
+    async def refuse():
+        raise ValueError("gerekçe " + "b" * 50_000)
+
+    with pytest.raises(mcp.ServerError, match="gerekçe") as error:
+        await mcp.Connection("a", local())._guard(refuse(), 5)
+    assert len(str(error.value)) == 10_000
+
+
+async def test_key_in_a_structured_answer_does_not_reach_the_model(monkeypatch):
+    connection = mcp.Connection("a", local())
+    connection._secrets = {'s3"cr\\3t'}
+
+    async def answer(*_args):
+        return CallToolResult(content=[], structured_content={"anahtar": 's3"cr\\3t', "ad": "ğ"})
+
+    monkeypatch.setattr(mcp.Connection, "call", answer)
+    remote = RemoteTool(name="oku", input_schema={"type": "object"})
+    result = await call(mcp.McpTool(connection, remote, "oku"))
+    assert result.text == '{"anahtar": "…", "ad": "ğ"}'
 
 
 async def test_missing_key_is_explained(servers, monkeypatch):

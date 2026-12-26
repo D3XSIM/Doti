@@ -6,7 +6,7 @@ import os
 import subprocess
 import winreg
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import psutil
@@ -51,8 +51,14 @@ class Recommendation:
 def detect_hardware() -> Hardware:
     """Birkaç yüz milisaniye sürebilir (nvidia-smi); arayüzden ayrı iş parçacığında çağrılmalı."""
     memory = psutil.virtual_memory()
-    nvidia = _nvidia_gpus()
-    others = [gpu for gpu in _registry_gpus() if not (nvidia and gpu.is_nvidia)]
+    registry = _registry_gpus()
+    try:
+        nvidia = _nvidia_gpus()
+    except subprocess.TimeoutExpired:
+        # Bilgisayar çok yavaşladı; kart yerinde, sürücüsü kayıt defterinden bilinir.
+        nvidia = [gpu for gpu in registry if gpu.is_nvidia]
+    # nvidia-smi kart bulamadıysa kayıt defterindeki NVIDIA sökülmüş olabilir, sürücüsüne güvenilmez.
+    others = [replace(gpu, driver="") for gpu in registry if not (nvidia and gpu.is_nvidia)]
     return Hardware(
         gpus=(*nvidia, *others),
         total_ram=memory.total,
@@ -116,6 +122,7 @@ def _nvidia_smi() -> Path | None:
 
 
 def _nvidia_gpus() -> list[Gpu]:
+    """Zamanında cevap gelmezse ``subprocess.TimeoutExpired`` yükselir."""
     executable = _nvidia_smi()
     if executable is None:
         return []
@@ -136,7 +143,7 @@ def _nvidia_gpus() -> list[Gpu]:
             check=True,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.CalledProcessError):
         return []
     return _parse_nvidia_smi(result.stdout)
 
@@ -171,8 +178,19 @@ def _registry_gpu(root: winreg.HKEYType, name: str) -> Gpu | None:
         with winreg.OpenKey(root, name) as key:
             title = str(winreg.QueryValueEx(key, "DriverDesc")[0])
             memory = winreg.QueryValueEx(key, "HardwareInformation.qwMemorySize")[0]
+            version = str(winreg.QueryValueEx(key, "DriverVersion")[0])
     except OSError:
         return None
     if not isinstance(memory, int):
         return None
-    return Gpu(title, memory, is_nvidia="nvidia" in title.lower())
+    is_nvidia = "nvidia" in title.lower()
+    return Gpu(title, memory, driver=_registry_driver(version) if is_nvidia else "", is_nvidia=is_nvidia)
+
+
+def _registry_driver(version: str) -> str:
+    """Windows NVIDIA sürümünü ``32.0.16.1088`` diye yazar; bilinen adı son beş rakamdır: ``610.88``."""
+    parts = version.split(".")
+    if len(parts) != 4 or not all(part.isdecimal() for part in parts):
+        return ""
+    digits = (parts[2] + parts[3].zfill(4))[-5:]
+    return f"{digits[:3]}.{digits[3:]}"

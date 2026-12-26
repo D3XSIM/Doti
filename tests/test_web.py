@@ -11,6 +11,7 @@ import tracemalloc
 import zlib
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import quote
 
 import httpcore
 import httpx
@@ -21,7 +22,7 @@ from lxml import html as lxml_html
 from doti.core.links import SeenLinks, addresses_in, is_plain, urls_in
 from doti.tools import _download, _extract, web
 from doti.tools._download import PrivateAddressError, download, is_public
-from doti.tools._search import Hit, Searcher, ServiceError, is_turkish, parse_bing
+from doti.tools._search import Hit, Searcher, ServiceError, is_turkish, parse_bing, parse_duckduckgo
 from doti.tools.base import ActionKind, ToolContext, ToolError
 from doti.tools.web import PageArgs, ReadPageTool, SearchArgs, WebSearchTool
 
@@ -882,6 +883,16 @@ def bing_page(*hits: tuple[str, str, str]) -> str:
     return f"<html><body><ol>{rows}</ol></body></html>"
 
 
+def duckduckgo_page(*hits: tuple[str, str, str], kind: str = "web-result") -> str:
+    rows = "".join(
+        f'<div class="result results_links {kind} "><h2><a class="result__a" '
+        f'href="//duckduckgo.com/l/?uddg={quote(url, safe="")}&amp;rut=1f">{title}</a></h2>'
+        f'<a class="result__snippet" href="#">{snippet}</a></div>'
+        for title, url, snippet in hits
+    )
+    return f'<html><body><div id="links">{rows}</div></body></html>'
+
+
 CARDS = bing_page(
     ("RTX 5070 Fiyatları", "https://magaza.test/rtx?a=1", "RTX 5070 en ucuz 34.999 TL …Devamını oku"),
     ("Alakasız sonuç", "https://baska.test/", "Bambaşka bir konu"),
@@ -912,6 +923,15 @@ def test_bing_results() -> None:
         parse_bing("<html>Robot olmadığını doğrula</html>")
 
 
+def test_duckduckgo_results() -> None:
+    hit = ("RTX 5070 Fiyatları", "https://magaza.test/rtx?a=1&b=ç", "RTX 5070 34.999 TL")
+    ad = duckduckgo_page(("Reklam", "https://reklam.test/", "Hemen al"), kind="result--ad")
+    assert parse_duckduckgo(ad + duckduckgo_page(hit)) == [Hit(*hit)]
+    assert parse_duckduckgo('<div class="result web-result result--no-result">Yok</div>') == []
+    with pytest.raises(ServiceError):
+        parse_duckduckgo("<html>Robot olmadığını doğrula</html>")
+
+
 @pytest.mark.parametrize(
     ("query", "want"),
     [("istanbul hava durumu", True), ("dolar kaç lira", True), ("RTX 5070 fiyatı", True),
@@ -923,12 +943,92 @@ def test_turkish_queries(query: str, want: bool) -> None:
 
 
 async def test_search_result_text(serve) -> None:
-    seen = serve(lambda _: html(CARDS))
+    seen = serve(lambda r: html(CARDS if "bing" in r.url.host else "Robot denetimi"))
     result = await WebSearchTool(Searcher().search).run(SearchArgs(sorgu="  RTX 5070  fiyatı "), context())
     assert result.untrusted and result.links == ["https://magaza.test/rtx?a=1"]
     assert result.text.startswith("«RTX 5070 fiyatı» için 1 sonuç (Bing):\n1. RTX 5070 Fiyatları\n")
     assert "Alakasız" not in result.text
-    assert dict(seen[0].url.params) == {"q": "RTX 5070 fiyatı", "setlang": "tr", "cc": "TR"}
+    assert dict(seen[0].url.params) == {"q": "RTX 5070 fiyatı", "kl": "tr-tr"}
+    assert dict(seen[-1].url.params) == {"q": "RTX 5070 fiyatı", "setlang": "tr", "cc": "TR"}
+
+
+PARTY = ("İYİ Parti", "https://parti.test/", "Resmî site")
+PHONES = ("Bütçe dostu telefonlar", "https://telefon.test/", "2026 listesi")
+
+
+async def test_one_shared_word_is_not_an_answer(serve) -> None:
+    """ "En iyi bütçe telefonu" arayana İYİ Parti'yi veren servisle yetinilmez."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if "tavily" in request.url.host:
+            return httpx.Response(
+                200, json={"results": [dict(zip(("title", "url", "content"), PHONES, strict=True))]}
+            )
+        return html(duckduckgo_page(PARTY))
+
+    serve(answer)
+    hits, service, warning = await Searcher().search("en iyi bütçe telefonu 2026")
+    assert ([hit.url for hit in hits], service, warning) == (["https://telefon.test/"], "Tavily", "")
+
+
+@pytest.mark.parametrize(
+    ("query", "right", "wrong"),
+    [
+        ("python 3.13.1 indir", "Python sürümünü indir", "13. hafta maçları"),
+        ("29 ekim 1923 ne oldu", "Cumhuriyet'in ilanı (29 Ekim 1923)", "Survivor'da dün ne oldu?"),
+        ("23 nisan ne anlama geliyor", "Çocuk Bayramı, 23 Nisan", "Rüyada yılan ne anlama geliyor?"),
+        ("what happened on september 11 2001", "September 11 attacks", "What Happened to Monday"),
+        ("istanbul bugün hava nasıl olacak yağmur var mı", "İstanbul hava durumu", "İstanbul rehberi"),
+        ("zürafa boyu", "Zürafa", "Aslan"),
+        ("deprem", "Son depremler", "Hava durumu"),
+        ("26 aralık 2026", "26 Aralık 2026 cumartesi", "Hava durumu"),
+    ],
+)
+async def test_what_counts_as_on_topic(serve, query: str, right: str, wrong: str) -> None:
+    page = duckduckgo_page((wrong, "https://yanlis.test/", ""), (right, "https://dogru.test/", ""))
+    seen = serve(lambda _: html(page))
+    hits, _, warning = await Searcher().search(query)
+    assert ([hit.title for hit in hits], warning, len(seen)) == ([right], "", 1)
+
+
+@pytest.mark.parametrize(
+    ("query", "first", "second"),
+    [
+        ("dolar kuru 26 Aralık 2026", "Dolar kaç TL", "26 Aralık 2026 günlük burç yorumları"),
+        ("1984 romanı", "Nutuk romanı", "Bin Dokuz Yüz Seksen Dört (1984, George Orwell)"),
+        ("cuma namazı ankara saat kaçta", "Ankara namaz vakitleri", "Cuma günü trafik"),
+        ("train strike december paris", "Paris train strikes", "December horoscope"),
+    ],
+)
+async def test_page_about_the_date_comes_last_but_is_not_lost(serve, query, first, second) -> None:
+    titles = (second, "Hava durumu", first)
+    serve(
+        lambda _: html(
+            duckduckgo_page(*((title, f"https://{i}.test/", "") for i, title in enumerate(titles)))
+        )
+    )
+    hits, _, warning = await Searcher().search(query)
+    assert ([hit.title for hit in hits], warning) == ([first, second], "")
+
+
+@pytest.mark.parametrize("first_page", [("Hava durumu", "https://hava.test/", "Yağmurlu"), None])
+async def test_nearest_of_the_doubtful_results_is_given(serve, first_page) -> None:
+    # Eşitlikte önce sorulan servis seçilir.
+    first_page, best = (first_page, "Bing") if first_page else (PARTY, "DuckDuckGo")
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if "duckduckgo" in request.url.host:
+            return html(duckduckgo_page(first_page))
+        return (
+            html(bing_page(PARTY, ("Alakasız", "https://baska.test/", "")))
+            if "bing" in request.url.host
+            else (httpx.Response(503))
+        )
+
+    serve(answer)
+    hits, service, warning = await Searcher().search("en iyi bütçe telefonu 2026")
+    assert ([hit.url for hit in hits], service) == (["https://parti.test/"], best)
+    assert "ilgisiz olabilir" in warning
 
 
 WIKI = {"query": {"pages": [

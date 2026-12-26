@@ -142,6 +142,8 @@ class CloudProvider(Provider):
             yield
         except httpx2.HTTPError:
             raise self._network_error() from None
+        except (json.JSONDecodeError, UnicodeDecodeError):  # akış bozuk geldi
+            raise self._network_error() from None
         except Exception as error:
             failure = self._describe(error)
             if failure is None:

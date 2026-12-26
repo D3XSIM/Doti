@@ -33,9 +33,15 @@ _TURKISH_WORDS = re.compile(
 )
 
 
+_DATE_OR_VERSION = re.compile(
+    r"\d{1,2}|(?:19|20)\d\d"
+    r"|ocak|subat|mart|nisan|mayis|haziran|temmuz|agustos|eylul|ekim|kasim|aralik"
+    r"|pazartesi|sali|carsamba|persembe|cuma|cumartesi|pazar"
+    r"|january|february|march|april|may|june|july|august|september|october|november|december"
+)
 _OWN = "Tavily (kendi anahtarın)"
 _WIKIPEDIA = "Wikipedia"
-_DOUBTFUL = "Sonuçlarda aranan sözcükler geçmiyor, ilgisiz olabilirler."
+_DOUBTFUL = "Sonuçlar aranan sözcüklerin çoğunu içermiyor, ilgisiz olabilirler."
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,15 +75,20 @@ class Searcher:
         """Sonuçlar, servisin adı ve varsa kullanıcının bilmesi gereken sorun."""
         key = await asyncio.to_thread(self._get_key)
         services: list[tuple[str, Service]] = [
-            ("Bing", _bing),
+            ("DuckDuckGo", _duckduckgo),
             ("Tavily", _tavily("")),
+            ("Bing", _bing),  # robotlara çoğu zaman ilgisiz sonuç veriyor
             (_WIKIPEDIA, _wikipedia),
         ]
         if key:
             services.insert(0, (_OWN, _tavily(key)))
         problems: list[str] = []
         warning, answered = "", False
-        doubtful: tuple[list[Hit], str] = ([], "")
+        terms = search_terms(query)
+        # "Dolar kuru 26 Aralık 2026" arayana önce kurlar verilir, sonra o günün burç yorumu.
+        topic = [term for term in terms if not _DATE_OR_VERSION.fullmatch(term)] or terms
+        dates = [term for term in terms if term not in topic]
+        closest, doubtful = -1, ([], "")
         async with open_client() as client:
             for name, service in services:
                 slot = (name, key if key and name == _OWN else "")
@@ -102,9 +113,14 @@ class Searcher:
                 else:
                     answered = True
                 hits = _usable(hits)
-                if close := _relevant(hits, query)[:MAX_HITS]:
-                    return close, name, warning
-                doubtful = doubtful if doubtful[0] else (hits[:MAX_HITS], name)
+                if close := [h for h in hits if _words_found(h, topic) >= min(2, (len(topic) + 1) // 2)]:
+                    if dates:  # "1984 romanı": doğru sayfa "roman" demeyebilir
+                        close += [h for h in hits if h not in close and _words_found(h, dates) == len(dates)]
+                    return close[:MAX_HITS], name, warning
+                best = max((_words_found(hit, terms) for hit in hits), default=-1)
+                if best > closest:
+                    nearest = [hit for hit in hits if _words_found(hit, terms) == best]
+                    closest, doubtful = best, (nearest[:MAX_HITS], name)
         if doubtful[0]:
             return *doubtful, f"{_DOUBTFUL} {warning}".strip()
         if answered:
@@ -121,10 +137,9 @@ def _usable(hits: Sequence[Hit]) -> list[Hit]:
     return [hit for hit in hits if unique.pop(hit.url, None)]
 
 
-def _relevant(hits: Sequence[Hit], query: str) -> list[Hit]:
-    """Sorguyla tek ortak sözcüğü olmayan sonucu atar; robotlara bazen ilgisiz sonuç veriliyor."""
-    terms = search_terms(query)  # dört harf: "kedim" ile "kediler"
-    return [h for h in hits if mentions(f"{h.title} {h.snippet} {unquote(h.url)}", terms, stem=4)]
+def _words_found(hit: Hit, terms: Sequence[str]) -> int:
+    # dört harf: "kedim" ile "kediler"
+    return len(mentions(f"{hit.title} {hit.snippet} {unquote(hit.url)}", terms, stem=4))
 
 
 def _text(node: lxml_html.HtmlElement | None) -> str:
@@ -144,6 +159,38 @@ def _check(response: httpx.Response) -> None:
 # --- servisler ------------------------------------------------------------------------------
 
 
+async def _duckduckgo(client: httpx.AsyncClient, query: str, turkish: bool) -> list[Hit]:
+    region = {"kl": "tr-tr"} if turkish else {}
+    response = await client.get("https://html.duckduckgo.com/html/", params={"q": query, **region})
+    _check(response)
+    return parse_duckduckgo(response.text)
+
+
+def parse_duckduckgo(source: str) -> list[Hit]:
+    tree = lxml_html.document_fromstring(source or "<html/>")
+    hits = []
+    for item in tree.xpath(f"//div[{_has_class('result')} and not({_has_class('result--ad')})]"):
+        link = next(iter(item.xpath(f".//a[{_has_class('result__a')}][@href]")), None)
+        if link is not None:
+            snippet = next(iter(item.xpath(f".//*[{_has_class('result__snippet')}]")), None)
+            hits.append(Hit(_text(link), _duckduckgo_target(link.get("href")), _text(snippet)))
+    if not hits and not tree.xpath(f"//*[{_has_class('result--no-result')}]"):
+        raise ServiceError("robot denetimi gösterdi ya da sayfasını değiştirdi", _DEFAULT_REST)
+    return hits
+
+
+def _has_class(name: str) -> str:
+    return f"contains(concat(' ', normalize-space(@class), ' '), ' {name} ')"
+
+
+def _duckduckgo_target(link: str) -> str:
+    """``//duckduckgo.com/l/?uddg=<adres>`` yönlendirmesinin içindeki gerçek adres."""
+    try:
+        return parse_qs(urlsplit(link).query).get("uddg", [link])[0]
+    except ValueError:
+        return link
+
+
 async def _bing(client: httpx.AsyncClient, query: str, turkish: bool) -> list[Hit]:
     region = {"setlang": "tr", "cc": "TR"} if turkish else {}
     response = await client.get("https://www.bing.com/search", params={"q": query, **region})
@@ -154,7 +201,7 @@ async def _bing(client: httpx.AsyncClient, query: str, turkish: bool) -> list[Hi
 def parse_bing(source: str) -> list[Hit]:
     tree = lxml_html.document_fromstring(source or "<html/>")
     hits = []
-    for item in tree.xpath("//li[contains(concat(' ', normalize-space(@class), ' '), ' b_algo ')]"):
+    for item in tree.xpath(f"//li[{_has_class('b_algo')}]"):
         link = next(iter(item.xpath(".//h2//a[@href]")), None)
         if link is not None:
             snippet = next(iter(item.xpath(".//p")), None)

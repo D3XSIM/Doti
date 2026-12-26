@@ -6,7 +6,7 @@
 
 **Bilgisayarında çalışan, sana ait yapay zekâ ajanı.**
 
-[İndir](https://github.com/D3XSIM/NEUROX/releases/latest) · [Kullanım](docs/kullanim.md) · [English](README.en.md)
+[İndir](https://github.com/D3XSIM/Doti/releases/latest) · [Kullanım](docs/kullanim.md) · [English](README.en.md)
 
 <img src="assets/pencere.png" width="860" alt="Doti penceresi: yapılan işler adım adım, altında cevap">
 
@@ -19,9 +19,18 @@ Doti, açık kaynak bir modeli (Qwen3.5 9B) kendi içinde çalıştırır ve ona
 - "Hesap makinesini aç, 47 ile 89'u çarp"
 - "Her sabah 9'da haberleri özetle"
 
+## Tanıtım videosu
+
+<p align="center"><a href="https://github.com/D3XSIM/Doti/releases/download/v3.0.0/Doti-tanitim.mp4"><img src="assets/tanitim.png" width="640" alt="Tanıtım videosunu indir"></a></p>
+
+50 saniye: [yatay](https://github.com/D3XSIM/Doti/releases/download/v3.0.0/Doti-tanitim.mp4) · [dikey, telefon için](https://github.com/D3XSIM/Doti/releases/download/v3.0.0/Doti-tanitim-dikey.mp4) (MP4, yaklaşık 31 MB)
+
+Müzik: "Ethereal Pulse", [Surf House Productions](https://surf-house-productions.bandcamp.com),
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), kısaltılıp düzenlendi.
+
 ## Kurulum
 
-1. [Son sürümden](https://github.com/D3XSIM/NEUROX/releases/latest) `Doti-Kurulum-3.0.0.exe` dosyasını indir ve çalıştır.
+1. [Son sürümden](https://github.com/D3XSIM/Doti/releases/latest) `Doti-Kurulum-3.0.0.exe` dosyasını indir ve çalıştır.
    Yönetici izni istemez.
 2. Program imzalı olmadığı için Windows "bilinmeyen yayımcı" uyarısı gösterebilir: "Ek bilgi", sonra "Yine de çalıştır".
    Dosyanın doğru olduğunu sürüm sayfasındaki SHA-256 değeriyle denetleyebilirsin.
@@ -89,7 +98,7 @@ Terminalde sohbet için `uv run doti`. Testler: `uv run ruff check .` ve `uv run
 `uv run python evals/calistir.py`. Kurulum dosyası ([Inno Setup 6](https://jrsoftware.org/isinfo.php) gerekir):
 `uv run --group paket python paket/yap.py`
 
-v2 ve öncesi NeuroX adıyla yayımlandı: [v2.1.0](https://github.com/D3XSIM/NEUROX/releases/tag/v2.1.0). Doti onun verisine
+v2 ve öncesi NeuroX adıyla yayımlandı: [v2.1.0](https://github.com/D3XSIM/Doti/releases/tag/v2.1.0). Doti onun verisine
 dokunmaz, ikisi yan yana durabilir.
 
 ## Lisans

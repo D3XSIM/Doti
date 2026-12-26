@@ -61,7 +61,9 @@ def until(find):
 def drive():
     until(lambda: urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=1).read())
     with sync_playwright() as playwright:
-        page = playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{port}").contexts[0].pages[0]
+        context = playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{port}").contexts[0]
+        # yavaş bilgisayarda kapı, pencerenin sayfasından önce açılır
+        page = context.pages[0] if context.pages else context.wait_for_event("page", timeout=15_000)
         page.set_default_timeout(15_000)
         errors = []
         page.on("console", lambda message: message.type == "error" and errors.append(message.text))

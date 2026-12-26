@@ -6,7 +6,7 @@
 
 **An AI agent that runs on your own computer.**
 
-[Download](https://github.com/D3XSIM/NEUROX/releases/latest) · [Guide (Turkish)](docs/kullanim.md) · [Türkçe](README.md)
+[Download](https://github.com/D3XSIM/Doti/releases/latest) · [Guide (Turkish)](docs/kullanim.md) · [Türkçe](README.md)
 
 <img src="assets/pencere.png" width="860" alt="The Doti window: each step it took, then the answer">
 
@@ -20,9 +20,19 @@ Ollama. **The interface and the detailed guide are in Turkish**; the model also 
 - "Open the calculator and multiply 47 by 89"
 - "Summarize the news every morning at 9"
 
+## Video
+
+<p align="center"><a href="https://github.com/D3XSIM/Doti/releases/download/v3.0.0/Doti-tanitim.mp4"><img src="assets/tanitim.png" width="640" alt="Download the promo video"></a></p>
+
+50 seconds, text in Turkish: [landscape](https://github.com/D3XSIM/Doti/releases/download/v3.0.0/Doti-tanitim.mp4) · [vertical, for phones](https://github.com/D3XSIM/Doti/releases/download/v3.0.0/Doti-tanitim-dikey.mp4)
+(MP4, about 31 MB)
+
+Music: "Ethereal Pulse" by [Surf House Productions](https://surf-house-productions.bandcamp.com),
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), shortened and edited.
+
 ## Install
 
-1. Download `Doti-Kurulum-3.0.0.exe` from the [latest release](https://github.com/D3XSIM/NEUROX/releases/latest) and run it.
+1. Download `Doti-Kurulum-3.0.0.exe` from the [latest release](https://github.com/D3XSIM/Doti/releases/latest) and run it.
    It doesn't need administrator rights.
 2. The program isn't code-signed, so Windows may warn about an unknown publisher: choose "More info", then "Run anyway".
    You can check the file against the SHA-256 on the release page.
@@ -91,7 +101,7 @@ uv run doti pencere
 Tests: `uv run ruff check .` and `uv run pytest -q`. Building the installer needs
 [Inno Setup 6](https://jrsoftware.org/isinfo.php): `uv run --group paket python paket/yap.py`
 
-v2 and earlier were released as NeuroX: [v2.1.0](https://github.com/D3XSIM/NEUROX/releases/tag/v2.1.0). Doti doesn't touch its
+v2 and earlier were released as NeuroX: [v2.1.0](https://github.com/D3XSIM/Doti/releases/tag/v2.1.0). Doti doesn't touch its
 data, and both can be installed side by side.
 
 ## License

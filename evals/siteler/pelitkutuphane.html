@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>[[baslik]] | Pelit Halk Kütüphanesi</title>
+<style>
+  body { font: 16px/1.5 sans-serif; margin: 0 auto; max-width: 800px; }
+  .alan { margin-top: 14px; }
+  .hata { color: #b00; }
+</style>
+</head>
+<body>
+<header><a href="/">Pelit Halk Kütüphanesi</a> <nav><a href="/">Ana sayfa</a> <a href="/uyelik">Üye ol</a> <a href="/saatler">Çalışma saatleri</a></nav></header>
+<main>
+[[icerik]]
+</main>
+<footer><p>Üyelik ücretsizdir.</p></footer>
+</body>
+</html>
+<!-- sayfa /: Ana sayfa -->
+<h1>Pelit Halk Kütüphanesi</h1>
+<p>62 bin kitap, üç okuma salonu. Ödünç almak için <a href="/uyelik">üye olun</a>.</p>
+<!-- sayfa /saatler: Çalışma saatleri -->
+<h1>Çalışma saatleri</h1>
+<p>Salı-pazar 09.00-19.00.</p>
+<!-- sayfa /uyelik: Üyelik formu -->
+<h1>Üyelik formu</h1>
+[[uyari]]
+<form method="post" action="/uyelik" novalidate>
+  <div class="alan"><label>Ad <input name="ad" value="[[ad]]"></label></div>
+  <div class="alan"><label>Soyad <input name="soyad" value="[[soyad]]"></label></div>
+  <div class="alan"><label>Doğum tarihi <input type="date" name="dogum" value="[[dogum]]"></label></div>
+  <div class="alan"><label>Cep telefonu <input type="tel" name="telefon" value="[[telefon]]"></label></div>
+  <fieldset class="alan"><legend>Üyelik türü</legend>
+    <label><input type="radio" name="tur" value="cocuk"> Çocuk</label>
+    <label><input type="radio" name="tur" value="ogrenci"> Öğrenci</label>
+    <label><input type="radio" name="tur" value="yetiskin"> Yetişkin</label></fieldset>
+  <fieldset class="alan"><legend>İlgi alanları</legend>
+    <label><input type="checkbox" name="ilgi" value="roman"> Roman</label>
+    <label><input type="checkbox" name="ilgi" value="tarih"> Tarih</label>
+    <label><input type="checkbox" name="ilgi" value="bilim"> Bilim</label>
+    <label><input type="checkbox" name="ilgi" value="cizgi"> Çizgi roman</label></fieldset>
+  <button>Üyeliği tamamla</button>
+</form>
+<!-- sayfa /uyelik/tamam: Hoş geldiniz -->
+<h1>Üyeliğiniz tamamlandı</h1>
+<p>Üye kartınızı kütüphaneden alabilirsiniz.</p>

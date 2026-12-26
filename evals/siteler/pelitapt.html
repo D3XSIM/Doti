@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>[[baslik]] | Pelit Apartmanı</title>
+<style>
+  body { font: 16px/1.5 sans-serif; margin: 0 auto; max-width: 700px; }
+  .hata { color: #b00; }
+</style>
+</head>
+<body>
+<header><a href="/">Pelit Apartmanı</a> <nav><a href="/">Duyurular</a> <a href="/aidat">Aidat listeleri</a> <a href="/giris">Borcum</a></nav></header>
+<main>
+[[icerik]]
+</main>
+<footer><p>Yönetici: 2 numara</p></footer>
+</body>
+</html>
+<!-- sayfa /: Duyurular -->
+<h1>Duyurular</h1>
+<p>Asansör bakımı 8 Ocak'ta yapılacak. Kişisel borcunuzu görmek için <a href="/giris">giriş yapın</a>.</p>
+<!-- sayfa /aidat: Aidat listeleri -->
+<h1>Aidat listeleri</h1>
+<form method="post" action="/aidat/aktar">
+  <label>Dönem <select name="donem">
+    <option value="2026-11">Kasım 2026</option>
+    <option value="2026-12" selected>Aralık 2026</option>
+    <option value="2027-01">Ocak 2027</option>
+  </select></label>
+  <button>Excel'e aktar</button>
+</form>
+<!-- sayfa /giris: Giriş -->
+<h1>Daire sakini girişi</h1>
+[[uyari]]
+<form method="post" action="/giris">
+  <p><label>Kullanıcı adı <input name="kullanici" autocomplete="username"></label></p>
+  <p><label>Parola <input type="password" name="parola" autocomplete="current-password"></label></p>
+  <button>Giriş yap</button>
+</form>
+<!-- sayfa /borc: Borcum -->
+<h1>Borcum</h1>
+<p>Ödenmemiş aidat: 1.350 TL</p>

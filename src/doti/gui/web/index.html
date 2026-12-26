@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Doti</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body data-view="start">
+  <svg class="drawings" aria-hidden="true">
+    <filter id="goo" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="5" result="soft"/>
+      <feColorMatrix in="soft" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 22 -9"/>
+    </filter>
+    <symbol id="mark" viewBox="0 0 276 254">
+      <path fill="currentColor" d="M68 34A59 59 0 0 0 127 93A34 34 0 0 1 127 161A59 59 0 0 0 68 220A34 34 0 1 1 34 186A59 59 0 0 0 34 68A34 34 0 1 1 68 34Z"/>
+      <path fill="none" stroke="currentColor" stroke-width="40" stroke-linecap="round" d="M117 20H149A107 107 0 0 1 149 234H117"/>
+    </symbol>
+    <symbol id="word" viewBox="0 -5 415 164">
+      <path fill="currentColor" fill-rule="evenodd" d="M0 0H53C102 0 132 31 132 78S102 156 53 156H0ZM29 27V129H52C84 129 103 110 103 78S84 27 52 27ZM209 42.5A58.8 58.8 0 1 1 209 160.1A58.8 58.8 0 1 1 209 42.5ZM209 69.5A31 31.8 0 1 0 209 133.1A31 31.8 0 1 0 209 69.5ZM277 68V44H284C296 44 303 38 303 25V14H330V44H358V68H330V117C330 128 335 133 346 133C350 133 354 132.5 356 131.6V155.5C352 156.8 345 157.6 338 157.6C315 157.6 301 144 301 121V68ZM382 44H411V156H382ZM396.6 -4.2A17.4 17.4 0 1 1 396.6 30.6A17.4 17.4 0 1 1 396.6 -4.2Z"/>
+    </symbol>
+    <symbol id="i-panel" viewBox="0 0 24 24"><path d="M6 4.5h12A2.5 2.5 0 0 1 20.5 7v10a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 17V7A2.5 2.5 0 0 1 6 4.5ZM9.5 4.5v15"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 24 24"><path d="M8.5 5 4.5 9l4 4M5 9h9a5 5 0 0 1 0 10h-3"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 8h8M18 8h2M4 16h2M12 16h8"/><circle cx="15" cy="8" r="2.75"/><circle cx="9" cy="16" r="2.75"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7A2 2 0 0 1 5.5 5h3.6l2.2 2.5h7.2a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 4c.6 4.7 3.3 7.4 8 8-4.7.6-7.4 3.3-8 8-.6-4.7-3.3-7.4-8-8 4.7-.6 7.4-3.3 8-8Z"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5.5M6 11l6-6 6 6"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m8 10 4 4 4-4"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5.5 12.5 4.2 4.2 8.8-9.2"/></symbol>
+    <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7.5 18.5a4 4 0 0 1-.5-8 5.5 5.5 0 0 1 10.6 1.3 3.4 3.4 0 0 1-.6 6.7Z"/></symbol>
+    <symbol id="i-chip" viewBox="0 0 24 24"><path d="M8 6.5h8A1.5 1.5 0 0 1 17.5 8v8a1.5 1.5 0 0 1-1.5 1.5H8A1.5 1.5 0 0 1 6.5 16V8A1.5 1.5 0 0 1 8 6.5ZM10 3.5v3M14 3.5v3M10 17.5v3M14 17.5v3M3.5 10h3M3.5 14h3M17.5 10h3M17.5 14h3"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15.5" r="4"/><path d="m11 12.5 8-8M15.5 8l2.5 2.5"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 5.3l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+    <symbol id="i-memory" viewBox="0 0 24 24"><path d="M7 4h10a1.5 1.5 0 0 1 1.5 1.5V20L12 16l-6.5 4V5.5A1.5 1.5 0 0 1 7 4Z"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/></symbol>
+    <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3.5V8M15 3.5V8M6.5 8h11v3a5.5 5.5 0 0 1-11 0ZM12 16.5v4"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.5 19 6v5.5c0 4.3-2.8 7.3-7 9-4.2-1.7-7-4.7-7-9V6Z"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M7 3.5h6.5L18.5 8.5V19a1.5 1.5 0 0 1-1.5 1.5H7A1.5 1.5 0 0 1 5.5 19V5A1.5 1.5 0 0 1 7 3.5ZM13.5 3.5v5h5"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="m5 19 1-4L16 5l3 3L9 18Z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m15.5 15.5 4 4"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M9.5 7V4.5h5V7M7 7l.8 12.5h8.4L17 7"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><path d="m5.5 7.5 4.5 4.5-4.5 4.5M12.5 17h6"/></symbol>
+    <symbol id="i-window" viewBox="0 0 24 24"><path d="M5.5 5h13A1.5 1.5 0 0 1 20 6.5v11a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5v-11A1.5 1.5 0 0 1 5.5 5ZM4 9.5h16"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c5 5 5 11 0 16-5-5-5-11 0-16Z"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8.5A1.5 1.5 0 0 1 5.5 7H8l1.5-2h5L16 7h2.5A1.5 1.5 0 0 1 20 8.5v8a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 16.5Z"/><circle cx="12" cy="12.5" r="3"/></symbol>
+    <symbol id="i-mouse" viewBox="0 0 24 24"><path d="M6 4.5 18.5 11l-5.3 1.7L11 18Z"/></symbol>
+    <symbol id="i-keyboard" viewBox="0 0 24 24"><path d="M5 7h14a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 19 17H5a1.5 1.5 0 0 1-1.5-1.5v-7A1.5 1.5 0 0 1 5 7ZM7 10.5h.01M10.3 10.5h.01M13.7 10.5h.01M17 10.5h.01M8 13.7h8"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4.5V15M7 10.5l5 5 5-5M5 19.5h14"/></symbol>
+    <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="7" cy="6" r="2.2"/><circle cx="7" cy="18" r="2.2"/><circle cx="17" cy="9" r="2.2"/><path d="M7 8.2v7.6M17 11.2c0 3-3.5 3.3-7.5 4.3"/></symbol>
+  </svg>
+
+  <div id="sky" aria-hidden="true"></div>
+
+  <aside id="side" aria-label="Sohbetler" hidden>
+    <div class="brand">
+      <svg class="logo" aria-hidden="true"><use href="#mark"/></svg>
+      <svg class="name" aria-hidden="true"><use href="#word"/></svg>
+    </div>
+    <button type="button" id="new-chat"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Yeni sohbet</button>
+    <h2>Sohbetler</h2>
+    <ul id="chats"></ul>
+    <div class="foot">
+      <button type="button" id="delete-chats" class="quiet">Bütün sohbetleri sil</button>
+      <p id="version"></p>
+    </div>
+  </aside>
+
+  <div id="stage">
+    <header>
+      <button type="button" id="side-toggle" class="round" aria-label="Sohbetler" title="Sohbetler" aria-controls="side" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg></button>
+      <h1 id="title"></h1>
+      <strong id="cloud" title="Yazdıkların ve okunan dosyalar sağlayıcının sunucusuna gider." hidden><svg class="icon" aria-hidden="true"><use href="#i-cloud"/></svg>BULUT</strong>
+      <button type="button" id="model-pill"><span id="faces" aria-hidden="true"></span><span id="model-name"></span></button>
+      <button type="button" id="undo" class="round" aria-label="Geri al" title="Bu sohbetteki son dosya değişikliğini geri alır"><svg class="icon" aria-hidden="true"><use href="#i-undo"/></svg></button>
+      <button type="button" id="settings-toggle" class="round" aria-label="Ayarlar" title="Ayarlar" aria-controls="settings" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg></button>
+    </header>
+
+    <main id="scroller" tabindex="0" aria-label="Konuşma">
+      <section id="welcome" aria-label="Başlangıç">
+        <svg class="logo" aria-hidden="true"><use href="#mark"/></svg>
+        <p class="hello">Ne yapalım?</p>
+        <p id="where"></p>
+        <button type="button" id="choose-model" class="main" hidden>Model seç</button>
+        <ul id="ideas"></ul>
+      </section>
+      <div id="log" role="log" aria-live="polite"></div>
+    </main>
+
+    <footer>
+      <p id="say" class="unseen" role="status"></p>
+      <div id="progress"></div>
+      <div id="plan" role="group" aria-label="Plan uygulansın mı?" hidden>
+        <span>Plan uygulansın mı?</span>
+        <button type="button" value="normal" class="main">Uygula, her adımda sor</button>
+        <button type="button" value="düzenleme">Uygula, dosya düzenlemelerini sorma</button>
+        <button type="button" value="">Uygulama</button>
+      </div>
+      <div id="status" hidden><canvas id="glow" aria-hidden="true"></canvas><p id="activity" role="status"></p></div>
+      <form id="composer" autocomplete="off" novalidate>
+        <canvas id="wave" aria-hidden="true"></canvas>
+        <label for="prompt" class="unseen">Mesaj</label>
+        <textarea id="prompt" autofocus rows="1" placeholder="Doti'ye yaz…" aria-describedby="hint"></textarea>
+        <div class="tools">
+          <button type="button" id="folder" class="pill"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg><span></span></button>
+          <label class="pill" id="mode-pill"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><span class="unseen">Mod</span><select id="mode"></select></label>
+          <label class="pill switch" title="Cevaptan önce düşünür: daha doğru, daha yavaş"><input type="checkbox" id="thinking"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg>Düşünme</label>
+          <div id="act">
+            <span class="goo" aria-hidden="true"><i></i><i></i></span>
+            <span id="timer" aria-hidden="true"></span>
+            <button id="send" aria-label="Gönder" title="Gönder"><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg></button>
+            <button type="button" id="stop" aria-label="Durdur" title="Durdur" hidden><i></i></button>
+          </div>
+        </div>
+      </form>
+      <p id="hint"></p>
+    </footer>
+    <div id="sweep" aria-hidden="true"><i></i></div>
+  </div>
+
+  <aside id="settings" aria-label="Ayarlar" hidden>
+    <div class="top">
+      <h2>Ayarlar</h2>
+      <button type="button" id="settings-close" class="round" aria-label="Ayarları kapat" title="Kapat"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+    </div>
+    <details id="model-settings" open>
+      <summary><svg class="icon" aria-hidden="true"><use href="#i-chip"/></svg>Model</summary>
+      <form id="model-form" autocomplete="off">
+        <label>Sağlayıcı <select id="provider" name="provider"></select></label>
+        <label>Model <select id="model" name="model"></select></label>
+        <div class="row">
+          <button type="button" id="list-models">Modelleri listele</button>
+          <button class="main">Bu modele geç</button>
+        </div>
+      </form>
+    </details>
+    <details>
+      <summary><svg class="icon" aria-hidden="true"><use href="#i-key"/></svg>API anahtarları</summary>
+      <ul id="keys"></ul>
+      <form id="key-form" autocomplete="off">
+        <label>Servis <select id="key-name" name="name"></select></label>
+        <label>Anahtar <input type="password" name="key" autocomplete="off" maxlength="2000" pattern=".*\S.*" required></label>
+        <button>Anahtarı kaydet</button>
+      </form>
+    </details>
+    <details>
+      <summary><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>OpenAI uyumlu sunucu</summary>
+      <form id="address-form" autocomplete="off">
+        <label>Adres <input name="url" maxlength="2000" pattern=".*\S.*" required></label>
+        <label>Model <input name="model" maxlength="200" pattern=".*\S.*" required></label>
+        <button>Adresi kaydet</button>
+      </form>
+    </details>
+    <details>
+      <summary><svg class="icon" aria-hidden="true"><use href="#i-memory"/></svg>Hafıza</summary>
+      <ul id="notes"></ul>
+      <form id="note-form" autocomplete="off">
+        <label>Yeni not <input name="text" maxlength="2000" pattern=".*\S.*" required></label>
+        <button>Notu ekle</button>
+      </form>
+    </details>
+    <details>
+      <summary><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg>Zamanlanmış görevler</summary>
+      <ul id="jobs"></ul>
+    </details>
+    <details>
+      <summary><svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>MCP sunucuları</summary>
+      <ul id="servers"></ul>
+      <form id="server-form" autocomplete="off">
+        <label>Ad <input name="name" pattern="[a-z0-9_\-]{1,24}" title="Küçük İngiliz harfi, rakam, - ve _" required></label>
+        <label>Komut ya da adres <input name="target" maxlength="2000" pattern=".*\S.*" required></label>
+        <label>Komutun parametreleri (her satıra bir tane) <textarea name="args" rows="3"></textarea></label>
+        <button>Sunucuyu ekle</button>
+      </form>
+    </details>
+    <details>
+      <summary><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>İzin kuralları</summary>
+      <h3>Sorulmadan yapılır</h3><ul id="allow"></ul>
+      <h3>Bu oturumda sorulmadan yapılır</h3><ul id="session"></ul>
+      <h3>Her zaman sorulur</h3><ul id="ask"></ul>
+      <h3>Yasak</h3><ul id="deny"></ul>
+    </details>
+  </aside>
+</body>
+</html>

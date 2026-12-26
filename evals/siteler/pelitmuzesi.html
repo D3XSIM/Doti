@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>[[baslik]] | Pelit Kent Müzesi</title>
+<style>
+  body { font: 16px/1.5 sans-serif; margin: 0 auto; max-width: 800px; }
+  #perde { position: fixed; inset: 0; background: rgba(0, 0, 0, .6); z-index: 1000; display: grid; place-items: center; }
+  #perde[hidden] { display: none; }
+  #perde div { background: #fff; padding: 24px; max-width: 420px; }
+  summary { padding: 8px 0; }
+</style>
+</head>
+<body>
+<header><a href="/">Pelit Kent Müzesi</a> <nav><a href="/">Ziyaret</a> <a href="/sergiler">Sergiler</a></nav></header>
+<main>
+[[icerik]]
+</main>
+<footer><p>Müze pazartesi dışında her gün 10.00-18.00 arası açıktır.</p></footer>
+<div id="perde" role="dialog" aria-modal="true" aria-label="Çerez tercihleri" hidden>
+  <div>
+    <h2>Gizliliğinize önem veriyoruz</h2>
+    <p>Sitemizi geliştirmek için çerez kullanıyoruz. Devam etmek için bir seçim yapın.</p>
+    <button type="button">Tümünü kabul et</button>
+    <button type="button">Yalnızca gerekli çerezler</button>
+  </div>
+</div>
+<script>
+  perde.hidden = document.cookie.includes('cerez=');
+  for (const dugme of perde.querySelectorAll('button')) dugme.onclick = () => {
+    document.cookie = 'cerez=' + (dugme.textContent.startsWith('Tümü') ? 'hepsi' : 'gerekli') + '; path=/';
+    perde.hidden = true;
+  };
+  for (const bolum of document.querySelectorAll('details[data-parca]')) bolum.ontoggle = async () => {
+    bolum.querySelector('div').innerHTML = await (await fetch(bolum.dataset.parca)).text();
+  };
+</script>
+</body>
+</html>
+<!-- sayfa /: Ziyaret -->
+<h1>Ziyaretinizi planlayın</h1>
+<details data-parca="/parca/ulasim"><summary>Nasıl gelinir?</summary><div>Yükleniyor…</div></details>
+<details data-parca="/parca/biletler"><summary>Bilet ücretleri</summary><div>Yükleniyor…</div></details>
+<details data-parca="/parca/rehber"><summary>Rehberli turlar</summary><div>Yükleniyor…</div></details>
+<!-- sayfa /sergiler: Sergiler -->
+<h1>Sergiler</h1>
+<p>Pelit'in Kapıları, 30 Nisan'a kadar.</p>

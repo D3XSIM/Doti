@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>[[baslik]] - Ulupelit Belediyesi</title>
+<style>
+  body { font: 16px/1.5 sans-serif; margin: 0 auto; max-width: 1000px; }
+  .menu { display: flex; gap: 20px; list-style: none; padding: 0; }
+  .menu li { position: relative; }
+  .menu ul { position: absolute; background: #fff; border: 1px solid #999; padding: 8px 24px; width: 220px; }
+  td, th { border: 1px solid #ccc; padding: 6px 12px; text-align: left; }
+</style>
+</head>
+<body>
+<header>
+  <a href="/">Ulupelit Belediyesi</a>
+  <nav aria-label="Ana menü">
+    <ul class="menu">
+      <li><button aria-expanded="false">Kurumsal</button>
+        <ul hidden>
+          <li><a href="/kurumsal/baskan">Başkanın mesajı</a></li>
+          <li><a href="/kurumsal/raporlar">Raporlar ve planlar</a></li>
+        </ul></li>
+      <li><button aria-expanded="false">Hizmetler</button>
+        <ul hidden>
+          <li><a href="/hizmetler/ulasim">Ulaşım</a></li>
+          <li><a href="/hizmetler/cevre">Çevre ve temizlik</a></li>
+          <li><a href="/hizmetler/nikah">Nikâh işlemleri</a></li>
+        </ul></li>
+      <li><a href="/duyurular">Duyurular</a></li>
+      <li><a href="/iletisim">İletişim</a></li>
+    </ul>
+  </nav>
+</header>
+<main>
+[[icerik]]
+</main>
+<footer>
+  <p>Cumhuriyet Meydanı 4, Ulupelit. Çağrı merkezi: 444 00 00</p>
+  <ul>
+    <li><a href="/iletisim">Bize yazın</a></li>
+    <li><a href="/kurumsal/raporlar">Bilgi edinme</a></li>
+  </ul>
+</footer>
+<script>
+  for (const dugme of document.querySelectorAll('.menu button')) dugme.onclick = () => {
+    const acik = dugme.getAttribute('aria-expanded') === 'true';
+    for (const d of document.querySelectorAll('.menu button')) {
+      d.setAttribute('aria-expanded', d === dugme && !acik);
+      d.nextElementSibling.hidden = !(d === dugme && !acik);
+    }
+  };
+</script>
+</body>
+</html>
+<!-- sayfa /: Ana sayfa -->
+<h1>Ulupelit'e hoş geldiniz</h1>
+<h2>Duyurular</h2>
+<ul>
+  <li><a href="/duyurular">Kış saati uygulaması: vezneler 17.00'de kapanıyor</a></li>
+  <li><a href="/duyurular">Kapalı pazar yeri yenilendi</a></li>
+</ul>
+<!-- sayfa /duyurular: Duyurular -->
+<h1>Duyurular</h1>
+<h2>Kış saati uygulaması</h2>
+<p>Vezneler 1 Mart'a kadar hafta içi 08.30-17.00 arasında açıktır.</p>
+<h2>Kapalı pazar yeri</h2>
+<p>Yenilenen pazar yeri cumartesi günleri kurulacaktır.</p>
+<!-- sayfa /iletisim: İletişim -->
+<h1>İletişim</h1>
+<p>Telefon: 444 00 00. E-posta: bilgi@ulupelit.test</p>
+<!-- sayfa /kurumsal/baskan: Başkanın mesajı -->
+<h1>Başkanın mesajı</h1>
+<p>Değerli hemşehrilerimiz, kapımız herkese açık.</p>
+<!-- sayfa /hizmetler/ulasim: Ulaşım -->
+<h1>Ulaşım</h1>
+<p>Belediye otobüsleri 06.15 ile 23.40 arasında çalışır.</p>
+<!-- sayfa /hizmetler/nikah: Nikâh işlemleri -->
+<h1>Nikâh işlemleri</h1>
+<p>Başvuru için iki tarafın kimliği ve sağlık raporu gerekir.</p>
+<!-- sayfa /hizmetler/cevre: Çevre ve temizlik -->
+<h1>Çevre ve temizlik</h1>
+<p>Temizlik İşleri Müdürlüğü 24 mahallede çalışır.</p>
+<ul>
+  <li><a href="/hizmetler/cevre/evsel-atik">Evsel atık toplama</a></li>
+  <li><a href="/hizmetler/cevre/geri-donusum" target="_blank">Geri dönüşüm takvimi</a></li>
+  <li><a href="/hizmetler/cevre/ilaclama">İlaçlama</a></li>
+</ul>
+<!-- sayfa /hizmetler/cevre/ilaclama: İlaçlama -->
+<h1>İlaçlama</h1>
+<p>Sivrisinek ilaçlaması nisan-ekim arasında yapılır.</p>
+<!-- sayfa /hizmetler/cevre/evsel-atik: Evsel atık toplama -->
+<h1>Evsel atık toplama günleri</h1>
+<table>
+  <tr><th>Mahalle</th><th>Çöp toplama günleri</th></tr>
+  <tr><td>Çınaraltı</td><td>Pazartesi, cuma</td></tr>
+  <tr><td>Çınarlı</td><td>Salı, cumartesi</td></tr>
+  <tr><td>Değirmendere</td><td>Pazartesi, perşembe</td></tr>
+</table>
+<!-- sayfa /hizmetler/cevre/geri-donusum: Geri dönüşüm -->
+<h1>Geri dönüşüm toplama takvimi</h1>
+<p>Kâğıt, cam, metal ve plastik aynı torbada toplanır. Torbalar muhtarlıklardan ücretsiz alınır.</p>
+<table>
+  <tr><th>Mahalle</th><th>Gün</th><th>Saat</th></tr>
+  <tr><td>Bağlarbaşı</td><td>Pazartesi</td><td>09.00-12.00</td></tr>
+  <tr><td>Çınaraltı</td><td>Çarşamba</td><td>13.00-16.00</td></tr>
+  <tr><td>Çınarlı</td><td>Perşembe</td><td>09.00-12.00</td></tr>
+  <tr><td>Değirmendere</td><td>Salı</td><td>13.00-16.00</td></tr>
+</table>
+<!-- sayfa /kurumsal/raporlar: Raporlar ve planlar -->
+<h1>Raporlar ve planlar</h1>
+<table>
+  <tr><th>Belge</th><th>Yıl</th><th>Dosya</th></tr>
+  <tr><td>Faaliyet raporu</td><td>2024</td><td><a href="/dosyalar/faaliyet-2024.pdf">PDF</a></td></tr>
+  <tr><td>Faaliyet raporu</td><td>2025</td><td><a href="/dosyalar/faaliyet-2025.pdf">PDF</a></td></tr>
+  <tr><td>Performans programı</td><td>2025</td><td><a href="/dosyalar/performans-2025.pdf">PDF</a></td></tr>
+  <tr><td>Performans programı</td><td>2026</td><td><a href="/dosyalar/performans-2026.pdf">PDF</a></td></tr>
+</table>

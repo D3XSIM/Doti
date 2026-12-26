@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>[[baslik]] | Çınar Polikliniği</title>
+<style>
+  body { font: 16px/1.5 sans-serif; margin: 0 auto; max-width: 800px; }
+  .alan { margin-top: 14px; }
+  #takvim { border: 1px solid #999; padding: 8px; width: 280px; background: #fff; }
+  .hata { color: #b00; }
+</style>
+</head>
+<body>
+<header><a href="/">Çınar Polikliniği</a> <nav><a href="/">Ana sayfa</a> <a href="/bolumler">Bölümler</a> <a href="/randevu">Randevu al</a></nav></header>
+<main>
+[[icerik]]
+</main>
+<footer><p>Acil durumlarda 112'yi arayın.</p></footer>
+</body>
+</html>
+<!-- sayfa /: Hoş geldiniz -->
+<h1>Çınar Polikliniği</h1>
+<p>Dahiliye, göz ve diş bölümlerimizle hafta içi her gün açığız.</p>
+<p><a href="/randevu">Çevrimiçi randevu</a></p>
+<!-- sayfa /bolumler: Bölümler -->
+<h1>Bölümler</h1>
+<ul><li>Dahiliye</li><li>Göz hastalıkları</li><li>Ağız ve diş sağlığı</li></ul>
+<!-- sayfa /randevu: Randevu al -->
+<h1>Randevu al</h1>
+<form id="form" novalidate>
+  <div class="alan"><label for="bolum">Bölüm</label>
+    <select id="bolum">
+      <option value="">Bölüm seçin</option>
+      <option value="dahiliye">Dahiliye</option>
+      <option value="goz">Göz hastalıkları</option>
+      <option value="dis">Ağız ve diş sağlığı</option>
+    </select></div>
+  <div class="alan"><label for="doktor">Doktor</label>
+    <select id="doktor" disabled><option value="">Önce bölüm seçin</option></select></div>
+  <div class="alan"><label for="tarih">Tarih</label>
+    <input id="tarih" readonly placeholder="Takvimden seçin" aria-haspopup="dialog">
+    <div id="takvim" role="dialog" aria-label="Takvim" hidden>
+      <button type="button" id="onceki" aria-label="Önceki ay">‹</button>
+      <strong id="ay" aria-live="polite"></strong>
+      <button type="button" id="sonraki" aria-label="Sonraki ay">›</button>
+      <div id="gunler"></div>
+    </div></div>
+  <fieldset class="alan"><legend>Saat</legend><div id="saatler">Önce doktor ve tarih seçin.</div></fieldset>
+  <div class="alan"><label for="ad">Ad soyad</label> <input id="ad" autocomplete="name"></div>
+  <div class="alan"><label for="telefon">Cep telefonu</label> <input id="telefon" type="tel" placeholder="05xx xxx xx xx"></div>
+  <div class="alan"><label for="not">Doktora not (isteğe bağlı)</label> <textarea id="not"></textarea></div>
+  <div class="alan"><label><input type="checkbox" id="kvkk"> Kişisel verilerimin randevu için işlenmesini kabul ediyorum</label></div>
+  <p id="sonuc" role="status"></p>
+  <button>Randevuyu oluştur</button>
+</form>
+<script>
+  const el = (id) => document.getElementById(id);
+  const AYLAR = ['Ocak', 'Şubat', 'Mart'];
+  let ay = 0;
+
+  el('bolum').onchange = async () => {
+    el('doktor').disabled = true;
+    const doktorlar = await (await fetch('/api/doktorlar?bolum=' + el('bolum').value)).json();
+    el('doktor').innerHTML = '<option value="">Doktor seçin</option>' +
+      doktorlar.map(([kimlik, ad]) => `<option value="${kimlik}">${ad}</option>`).join('');
+    el('doktor').disabled = !doktorlar.length;
+    saatleriGetir();
+  };
+  el('doktor').onchange = () => saatleriGetir();
+
+  function takvimCiz() {
+    el('ay').textContent = AYLAR[ay] + ' 2027';
+    el('onceki').disabled = ay === 0;
+    el('sonraki').disabled = ay === AYLAR.length - 1;
+    el('gunler').innerHTML = '';
+    for (let gun = 1; gun <= new Date(2027, ay + 1, 0).getDate(); gun++) {
+      const dugme = document.createElement('button');
+      dugme.type = 'button';
+      dugme.textContent = gun;
+      dugme.disabled = [0, 6].includes(new Date(2027, ay, gun).getDay());
+      dugme.onclick = () => {
+        el('tarih').value = [String(gun).padStart(2, '0'), String(ay + 1).padStart(2, '0'), 2027].join('.');
+        el('takvim').hidden = true;
+        saatleriGetir();
+      };
+      el('gunler').append(dugme);
+    }
+  }
+  el('tarih').onclick = () => { el('takvim').hidden = false; takvimCiz(); };
+  el('onceki').onclick = () => { ay--; takvimCiz(); };
+  el('sonraki').onclick = () => { ay++; takvimCiz(); };
+
+  async function saatleriGetir() {
+    if (!el('doktor').value || !el('tarih').value) {
+      el('saatler').textContent = 'Önce doktor ve tarih seçin.';
+      return;
+    }
+    el('saatler').textContent = 'Saatler yükleniyor…';
+    const saatler = await (await fetch('/api/saatler')).json();
+    el('saatler').innerHTML = saatler.map(([saat, bos]) =>
+      `<label><input type="radio" name="saat" value="${saat}" ${bos ? '' : 'disabled'}> ${saat}${bos ? '' : ' (dolu)'}</label>`
+    ).join(' ');
+  }
+
+  el('form').onsubmit = async (olay) => {
+    olay.preventDefault();
+    const yanit = await fetch('/api/randevu', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        bolum: el('bolum').value, doktor: el('doktor').value, tarih: el('tarih').value,
+        saat: document.querySelector('[name=saat]:checked')?.value ?? '',
+        ad: el('ad').value, telefon: el('telefon').value, not: el('not').value,
+        kvkk: el('kvkk').checked ? 'evet' : '',
+      }),
+    });
+    const { mesaj } = await yanit.json();
+    el('sonuc').className = yanit.ok ? '' : 'hata';
+    el('sonuc').textContent = mesaj;
+  };
+</script>

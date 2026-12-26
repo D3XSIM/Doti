@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>[[baslik]]</title>
+<style>
+  body { font: 16px/1.5 sans-serif; margin: 16px; }
+  label { display: block; margin-top: 12px; }
+</style>
+</head>
+<body>
+[[icerik]]
+</body>
+</html>
+<!-- sayfa /pelitkamp: Form -->
+<form method="post" action="/gonder" enctype="multipart/form-data">
+  <label>Ad soyad * <input name="ad" required></label>
+  <label>E-posta * <input type="email" name="eposta" required></label>
+  <label>Konu <select name="konu">
+    <option value="">Seçin</option>
+    <option value="rezervasyon">Rezervasyon</option>
+    <option value="oneri">Öneri ve şikâyet</option>
+    <option value="diger">Diğer</option>
+  </select></label>
+  <label>Mesajınız * <textarea name="mesaj" rows="5" required></textarea></label>
+  <label><input type="checkbox" name="kampanya" value="evet"> Kampanyalardan haberdar olmak istiyorum</label>
+  <button>Gönder</button>
+</form>
+<!-- sayfa /gonder: Teşekkürler -->
+<p role="status">Mesajınız alındı. En geç yarın size döneceğiz.</p>

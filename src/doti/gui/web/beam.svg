@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2000 1125" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="along" gradientUnits="userSpaceOnUse" x1="0" y1="1090" x2="1160" y2="735">
+      <stop offset="0" stop-color="#8d8d8d"/><stop offset=".2" stop-color="#a9a9a9"/><stop offset=".6" stop-color="#e2e2e2"/><stop offset="1" stop-color="#fff"/>
+    </linearGradient>
+    <radialGradient id="spill" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(1150 752) scale(570 132)">
+      <stop offset="0" stop-color="#fff"/><stop offset=".12" stop-color="#fff" stop-opacity=".88"/><stop offset=".3" stop-color="#fff" stop-opacity=".56"/><stop offset=".55" stop-color="#fff" stop-opacity=".24"/><stop offset=".8" stop-color="#fff" stop-opacity=".06"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="soft" x="-10%" y="-40%" width="120%" height="180%"><feGaussianBlur stdDeviation="13"/></filter>
+    <filter id="edge" x="-10%" y="-20%" width="120%" height="160%"><feGaussianBlur stdDeviation="3"/></filter>
+    <clipPath id="under"><path d="M0 1072 1160 718V768L1230 768V1125H0Z"/></clipPath>
+    <clipPath id="wall"><path d="M1160 560H2000V900H1160Z"/></clipPath>
+    <clipPath id="floor"><path d="M1000 560H2000V764H1000Z"/></clipPath>
+  </defs>
+  <g clip-path="url(#under)">
+    <path d="M-40 1085 1130 740 1175 768-40 1165Z" fill="url(#along)" opacity=".5" filter="url(#soft)"/>
+    <path d="M-40 1070 1172 698 1172 760-40 1112Z" fill="url(#along)" filter="url(#edge)"/>
+  </g>
+  <g clip-path="url(#wall)"><g filter="url(#edge)"><g clip-path="url(#floor)"><path d="M1000 600H2000V800H1000Z" fill="url(#spill)"/></g></g></g>
+</svg>

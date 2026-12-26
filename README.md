@@ -21,9 +21,16 @@ Doti, açık kaynak bir modeli (Qwen3.5 9B) kendi içinde çalıştırır ve ona
 
 ## Tanıtım videosu
 
-<p align="center"><a href="https://github.com/D3XSIM/Doti/releases/download/v3.0.0/Doti-tanitim.mp4"><img src="assets/tanitim.png" width="640" alt="Tanıtım videosunu indir"></a></p>
+https://github.com/user-attachments/assets/64499a60-8a5c-4907-8e66-a8bc8fcf62ee
 
-50 saniye: [yatay](https://github.com/D3XSIM/Doti/releases/download/v3.0.0/Doti-tanitim.mp4) · [dikey, telefon için](https://github.com/D3XSIM/Doti/releases/download/v3.0.0/Doti-tanitim-dikey.mp4) (MP4, yaklaşık 31 MB)
+<details>
+<summary>Dikey sürüm (telefon için)</summary>
+
+https://github.com/user-attachments/assets/9233b490-13db-46bb-a737-238633600dc3
+
+</details>
+
+Video sessiz başlar; sesi oynatıcıdaki hoparlörden aç.
 
 Müzik: "Ethereal Pulse", [Surf House Productions](https://surf-house-productions.bandcamp.com),
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), kısaltılıp düzenlendi.

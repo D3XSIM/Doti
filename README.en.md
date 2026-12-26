@@ -22,10 +22,16 @@ Ollama. **The interface and the detailed guide are in Turkish**; the model also 
 
 ## Video
 
-<p align="center"><a href="https://github.com/D3XSIM/Doti/releases/download/v3.0.0/Doti-tanitim.mp4"><img src="assets/tanitim.png" width="640" alt="Download the promo video"></a></p>
+https://github.com/user-attachments/assets/64499a60-8a5c-4907-8e66-a8bc8fcf62ee
 
-50 seconds, text in Turkish: [landscape](https://github.com/D3XSIM/Doti/releases/download/v3.0.0/Doti-tanitim.mp4) · [vertical, for phones](https://github.com/D3XSIM/Doti/releases/download/v3.0.0/Doti-tanitim-dikey.mp4)
-(MP4, about 31 MB)
+<details>
+<summary>Vertical version (for phones)</summary>
+
+https://github.com/user-attachments/assets/9233b490-13db-46bb-a737-238633600dc3
+
+</details>
+
+The text is in Turkish. The video starts muted; turn the sound on in the player.
 
 Music: "Ethereal Pulse" by [Surf House Productions](https://surf-house-productions.bandcamp.com),
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), shortened and edited.

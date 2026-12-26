@@ -21,7 +21,7 @@ _WHOLE = r"""
 import json, os, socket, sys, threading, time, urllib.request
 from pathlib import Path
 
-folder = Path(__file__).parent / "iş ğ"
+folder = Path(__file__).resolve().parent / "iş ğ"  # geçici klasörün adı kısa (RUNNER~1) olabilir
 folder.mkdir()
 os.environ["DOTI_HOME"] = str(folder.with_name("ev"))
 
@@ -65,8 +65,10 @@ def drive():
         page.set_default_timeout(15_000)
         errors = []
         page.on("console", lambda message: message.type == "error" and errors.append(message.text))
+        no = page.locator("dialog button", has_text="Hayır")
+        no.wait_for()
         page.reload()  # cevap bekleyen soru yenilenen sayfada da çıkar
-        page.locator("dialog button", has_text="Hayır").click()
+        no.click()
         page.locator(".note", has_text="Yerel model kurulu değil").wait_for()
         result["folder"] = page.locator("#folder").get_attribute("aria-label") == f"Klasör: {folder}"
         handle = made[0]._form.Handle.ToInt64()
@@ -80,6 +82,8 @@ def drive():
 def guide():
     try:
         drive()
+    except Exception as error:
+        result["failed"] = repr(error)
     finally:
         made[1].quit()
 
@@ -93,7 +97,7 @@ print("SONUÇ", json.dumps(result))
 
 
 def test_whole_window() -> None:
-    found = json.loads(run_hidden(_WHOLE).split("SONUÇ ", 1)[1])
+    found = json.loads(run_hidden(_WHOLE, web=True).split("SONUÇ ", 1)[1])
     assert found == {
         "folder": True,
         "hidden": True,

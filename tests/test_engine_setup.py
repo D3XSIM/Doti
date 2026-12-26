@@ -205,6 +205,19 @@ async def test_corrupt_and_partial_files_are_not_reused(requests: list[str]) -> 
     assert installed.weights_path.read_bytes() == CONTENT["model.gguf"]
 
 
+async def test_model_fits_this_computer_until_one_is_chosen() -> None:
+    """Ekran kartı olmayan bilgisayara 6 GB'lık model öneriliyordu."""
+
+    async def offered(settings: Settings, hardware: Hardware) -> tuple[str, str]:
+        plan = await setup.prepare(settings, hardware=hardware)
+        assert plan.downloads[-2].file in (plan.installation.model.weights, plan.installation.model.mmproj)
+        return plan.installation.model.id, plan.reason
+
+    assert await offered(Settings(), NO_GPU) == ("qwen3.5-4b", recommend(NO_GPU).reason)
+    assert (await offered(Settings(), _hardware(NVIDIA)))[0] == "qwen3.5-9b"
+    assert await offered(Settings(local_model="qwen3.5-9b"), NO_GPU) == ("qwen3.5-9b", "")
+
+
 async def test_unknown_model_is_explained(requests: list[str]) -> None:
     with pytest.raises(EngineError, match=r"yok.*qwen3\.5-9b"):
         await setup.prepare(Settings(local_model="olmayan"), hardware=NO_GPU)

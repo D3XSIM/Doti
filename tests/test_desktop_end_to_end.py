@@ -53,7 +53,7 @@ step("renk", lambda: press("Renk"))
 step("mavi", lambda: press("Mavi"))
 step("kutu", lambda: press("İletişim"))
 step("arkadaki", lambda: press("Kaydet"))
-step("evet", lambda: press("Evet"))
+step("evet", lambda: press(YES))
 step("kaydır", lambda: desktop.scroll("asagi", 1, form_window, desktop.item(number("Satır 1")), stop))
 print("SONUÇ" + json.dumps(results))
 """

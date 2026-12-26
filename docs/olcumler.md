@@ -18,7 +18,11 @@ Gerçek sunucuda ayrıca görüldü: düşünme kapatılabiliyor, araç çağrı
 resim tanınıyor. `tool_choice: none` ise modeli durdurmuyor; Doti bu yüzden kapalı araç çağrısını kendisi geri
 çevirir.
 
-9B modeli 32768 bağlamla 12 GB'a rahat sığdığı için varsayılan değişmedi. 4B ile karşılaştırma yapılmadı.
+9B modeli 32768 bağlamla 12 GB'a rahat sığıyor. Ekran kartının belleği 8 GB'tan azsa ya da kart yoksa Doti 4B'yi önerir;
+4B'nin başarısı 9B ile karşılaştırılmadı.
+
+Ekran kartsız denemede (iki boş Windows sanal makinesi, 4B, 2 iş parçacığı) hız saniyede 6-7 token'dı. Kurulumdan sonra
+"Masaüstüne notlar.txt aç, içine alışveriş listesi yaz" isteği iki makinede de yerine geldi, 3,5-4 dakika sürdü.
 
 ## Görevler
 
@@ -453,4 +457,4 @@ durumda 13, "yedekledim" ve "uyguladım" gibi başka fiillerle yazılan 14 durum
 - Açık belge koruması gerçek Not Defteri'nde ve Word'de değil, sahte pencerelerde denendi.
 - Çalışan bir oyunla ya da hile korumasıyla denenmedi; yalnızca sahte süreçlerle test edildi.
 - Dosya yazma exFAT'te, OneDrive klasöründe, şifreli (EFS) dosyada ve elektrik kesilirken denenmedi.
-- Vulkan ve yalnızca işlemciyle çalışma, başka ekran kartları, uzun yol desteği kapalı Windows.
+- Vulkan, başka ekran kartları, uzun yol desteği kapalı Windows. Yalnızca işlemciyle tek bir dosya görevi denendi.

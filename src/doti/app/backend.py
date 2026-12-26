@@ -69,7 +69,7 @@ class Backend:
     # --- yerel ------------------------------------------------------------------------------
 
     async def _open_local(self, model: str, interactive: bool) -> Provider:
-        if model not in LOCAL_MODELS:
+        if model and model not in LOCAL_MODELS:
             raise BackendError(f"{model} adında yerel model yok. Olanlar: {', '.join(LOCAL_MODELS)}")
         if self._server is None or self._local_model != model:
             wanted = self.settings.model_copy(update={"local_model": model})
@@ -83,13 +83,19 @@ class Backend:
                 # Eski sunucu bizde kalır: sohbet onunla sürer, ilk istekte yeniden başlar.
                 await server.stop()
                 raise
-            self._server, self._local_model, self.settings.local_model = server, model, model
+            is_first = not self.settings.local_model
+            self._server = server
+            self._local_model = self.settings.local_model = server.model_id
+            if is_first:  # yoksa sonraki açılışta, kurulu olan dururken başka model önerilebilir
+                self.settings.save()
         return ChatCompletionsProvider.for_engine(self._server)
 
     async def _install(self, settings: Settings, interactive: bool) -> LlamaServer:
         """Eksik dosyaları kullanıcıya sorup indirir. Çalışan sunucuya dokunmaz."""
         with self.front.progress() as report:
             plan = await setup.prepare(settings, report)
+        if plan.downloads and plan.reason:
+            self.front.show(Notice(plan.reason))
         if plan.downloads and not (interactive and await self.front.offer_download(plan)):
             raise BackendError("Yerel model kurulu değil.", "Kurmak için `doti kur` çalıştır.")
         if not plan.is_ready:

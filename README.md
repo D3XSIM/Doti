@@ -25,10 +25,10 @@ Doti, açık kaynak bir modeli (Qwen3.5 9B) kendi içinde çalıştırır ve ona
    Yönetici izni istemez.
 2. Program imzalı olmadığı için Windows "bilinmeyen yayımcı" uyarısı gösterebilir: "Ek bilgi", sonra "Yine de çalıştır".
    Dosyanın doğru olduğunu sürüm sayfasındaki SHA-256 değeriyle denetleyebilirsin.
-3. İlk açılışta model ve ekran kartına uygun motor iner (yaklaşık 7 GB). Yarıda kalırsa kaldığı yerden sürer.
+3. İlk açılışta bilgisayarına uygun model ve motor iner (3,5-7 GB). Yarıda kalırsa kaldığı yerden sürer.
 
-**Gerekenler:** 64 bit Windows 10 (1809) ya da 11, 10 GB boş disk. Model ekran kartında yaklaşık 6-8 GB bellek kullanır; daha
-azı varsa Ayarlar'dan küçük modeli (Qwen3.5 4B) seç. Ekran kartı olmadan da çalışır ama yavaştır.
+**Gerekenler:** 64 bit Windows 10 (1809) ya da 11, 10 GB boş disk. Ekran kartında en az 8 GB bellek varsa Qwen3.5 9B, daha
+azı varsa küçük model (Qwen3.5 4B) önerilir; Ayarlar'dan değiştirebilirsin. Ekran kartı olmadan da çalışır ama yavaştır.
 
 ## Neler yapar
 

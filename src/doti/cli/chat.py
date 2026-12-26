@@ -356,5 +356,6 @@ class Chat:
         self._say(f"Model: {provider.model}")
 
     async def _choose_model(self, current: str, models: list[str]) -> str:
-        choice = await self.view.choose(f"Model (boş: {current}): ", models)
+        shown = current or "bu bilgisayara uygun olan"
+        choice = await self.view.choose(f"Model (boş: {shown}): ", models)
         return current if choice is None else models[choice]

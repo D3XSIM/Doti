@@ -72,28 +72,36 @@ _until = time.monotonic() + 30
 while not (form := _find(None, {FORM_TITLE!r})) and time.monotonic() < _until:
     time.sleep(0.1)
 assert form, "deneme penceresi açılmadı"
+_text = ctypes.WinDLL("user32").MB_GetString
+_text.restype = ctypes.c_wchar_p
+YES = _text(5).replace("&", "")  # ileti kutusundaki "Evet" düğmesinin Windows'un dilindeki adı
 time.sleep(0.3)
 """
 
 
-def run_hidden(code: str, *, form: bool = False, timeout: float = 60) -> str:
+def run_hidden(code: str, *, form: bool = False, web: bool = False, timeout: float = 60) -> str:
     """``code``u gizli masaüstünde ayrı bir Python süreciyle çalıştırır, çıktısını döndürür.
 
     ``form`` verilirse önce ``deneme_formu.ps1`` penceresi açılır; tanıtıcısı ``form`` değişkenindedir.
+    ``web``: WebView2, yönetici olarak çalışan süreçte gizli masaüstünde açılmaz. GitHub'ın bilgisayarı
+    böyledir; ekranına bakan olmadığı için pencere orada görünür masaüstünde açılır.
     Süreç hata verirse çıktısıyla birlikte ``AssertionError`` atar. Bittiğinde başlattığı her şey kapanır.
     """
-    desktop = _user32.CreateDesktopW(f"doti-{os.getpid()}", None, None, 0, _GENERIC_ALL, None)
+    name = f"doti-{os.getpid()}"
+    desktop = _user32.CreateDesktopW(name, None, None, 0, _GENERIC_ALL, None)
     if not desktop:
         raise ctypes.WinError(ctypes.get_last_error())
     try:
         # Kapanan süreç çıktı dosyasını bir an daha tutabilir.
         temporary = tempfile.TemporaryDirectory(prefix="doti-gizli-", ignore_cleanup_errors=True)
+        place = None if web and os.environ.get("GITHUB_ACTIONS") else f"winsta0\\{name}"
         with Job() as job, temporary as folder:
             script = Path(folder, "deneme.py")
             script.write_text((_FORM_STARTER if form else "") + code, encoding="utf-8")
             output = Path(folder, "cikti.txt")
             with output.open("wb") as out:
-                status = _run(job, [sys.executable, "-X", "utf8", str(script)], out.fileno(), timeout)
+                command = [sys.executable, "-X", "utf8", str(script)]
+                status = _run(job, command, out.fileno(), timeout, place)
             text = output.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
             job.kill()
             _wait_until_free(output)
@@ -112,12 +120,12 @@ def _wait_until_free(file: Path) -> None:
             time.sleep(0.05)
 
 
-def _run(job: Job, command: list[str], output: int, timeout: float) -> int | str:
+def _run(job: Job, command: list[str], output: int, timeout: float, desktop: str | None) -> int | str:
     import msvcrt
 
     handle = msvcrt.get_osfhandle(output)
     os.set_handle_inheritable(handle, True)
-    info = _StartupInfo(cb=ctypes.sizeof(_StartupInfo), desktop=f"winsta0\\doti-{os.getpid()}")
+    info = _StartupInfo(cb=ctypes.sizeof(_StartupInfo), desktop=desktop)
     info.flags, info.stdout, info.stderr = _USE_HANDLES, handle, handle
     process = _ProcessInfo()
     line = ctypes.create_unicode_buffer(subprocess.list2cmdline(command))

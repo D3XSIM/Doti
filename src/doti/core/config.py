@@ -88,7 +88,7 @@ class Settings(BaseModel):
     provider: ProviderId = "yerel"
     models: dict[str, str] = Field(default_factory=dict)  # sağlayıcı -> seçili model
     compat_base_url: str = ""  # "uyumlu" sağlayıcının adresi
-    local_model: str = "qwen3.5-9b"
+    local_model: str = ""  # boşsa henüz seçilmedi: ilk kurulumda bilgisayara uygun olan seçilir
     context_length: int = 32768
     thinking: bool | None = None
     max_steps: int = 40

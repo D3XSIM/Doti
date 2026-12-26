@@ -1,10 +1,13 @@
 import io
+from contextlib import nullcontext
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from rich.console import Console
 
 from doti.app import backend as backend_module
-from doti.app.backend import Backend
+from doti.app.backend import Backend, BackendError
 from doti.cli.view import View
 from doti.core.config import Settings
 from doti.engine.catalog import LOCAL_MODELS, EngineError
@@ -40,10 +43,11 @@ def backend(monkeypatch):
     broken = set()
 
     async def install(self, settings, interactive):
-        log.append(f"kur {settings.local_model}")
+        model = settings.local_model or SECOND  # seçilmemişse bilgisayara uygun olan
+        log.append(f"kur {model}")
         if "kurulum" in broken:
             raise EngineError("ağ yok")
-        return FakeServer(log, settings.local_model, settings.local_model in broken)
+        return FakeServer(log, model, model in broken)
 
     monkeypatch.setattr(backend_module.Backend, "_install", install)
     result = Backend(Settings(local_model=FIRST), View(Console(file=io.StringIO()), None))
@@ -56,6 +60,39 @@ async def test_new_model_is_installed_before_the_old_one_stops(backend):
     await backend.open("yerel", SECOND)
     assert backend.log[2:] == [f"kur {SECOND}", f"durdur {FIRST}", f"başlat {SECOND}"]
     assert backend.settings.local_model == SECOND
+
+
+async def test_model_picked_for_the_computer_is_remembered(backend):
+    backend.settings = Settings()
+    backend.broken.add("kurulum")
+    with pytest.raises(EngineError):
+        await backend.open("yerel")
+    assert Settings.load().local_model == ""  # kurulmadı, sonraki açılışta yeniden bakılır
+    backend.broken.clear()
+    await backend.open("yerel")
+    assert backend.settings.local_model == Settings.load().local_model == SECOND
+    await backend.open("yerel")
+    assert backend.log.count(f"kur {SECOND}") == 2  # çalışan model yeniden kurulmaz
+
+
+async def test_first_model_is_remembered_even_if_given_on_the_command_line(backend):
+    backend.settings = Settings()
+    await backend.open("yerel", FIRST)
+    assert Settings.load().local_model == FIRST  # yoksa sonraki açılış öteki modeli indirmek isterdi
+    await backend.open("yerel", SECOND)
+    assert Settings.load().local_model == FIRST  # tek seferlik istek seçimi değiştirmez
+
+
+async def test_reason_is_told_only_with_a_download(monkeypatch):
+    shown = []
+    front = SimpleNamespace(
+        progress=nullcontext, show=shown.append, offer_download=AsyncMock(return_value=False)
+    )
+    plan = SimpleNamespace(downloads=[1], reason="Kart yok, küçük model uygun.")
+    monkeypatch.setattr(backend_module.setup, "prepare", AsyncMock(return_value=plan))
+    with pytest.raises(BackendError):
+        await Backend(Settings(), front).open("yerel")
+    assert [each.text for each in shown] == ["Kart yok, küçük model uygun."]
 
 
 async def test_failed_install_leaves_the_old_model_running(backend):

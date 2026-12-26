@@ -26,11 +26,12 @@ Ollama. **The interface and the detailed guide are in Turkish**; the model also 
    It doesn't need administrator rights.
 2. The program isn't code-signed, so Windows may warn about an unknown publisher: choose "More info", then "Run anyway".
    You can check the file against the SHA-256 on the release page.
-3. On first start Doti downloads the model and an engine that fits your graphics card (about 7 GB). An interrupted
-   download continues where it stopped.
+3. On first start Doti downloads a model and an engine that fit your computer (3.5-7 GB). An interrupted download
+   continues where it stopped.
 
-**Requirements:** 64-bit Windows 10 (1809) or 11, 10 GB of free disk space. The model uses about 6-8 GB of graphics memory;
-with less, pick the smaller model (Qwen3.5 4B) in settings (Ayarlar). It also runs without a graphics card, slowly.
+**Requirements:** 64-bit Windows 10 (1809) or 11, 10 GB of free disk space. Doti suggests Qwen3.5 9B
+for graphics cards with 8 GB of memory or more and the smaller Qwen3.5 4B for less; you can change it in settings
+(Ayarlar). It also runs without a graphics card, slowly.
 
 ## What it does
 

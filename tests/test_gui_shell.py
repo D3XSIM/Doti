@@ -180,11 +180,13 @@ def hide(trial):
     result["restored"] = [bool(user32.IsIconic(trial.handle)), bool(user32.IsZoomed(trial.handle))]
 
 def notify(trial):
+    # Gizli masaüstünde önde duran pencere olmaz, görünende de önde bizimki durabilir.
     shell, balloons, foreground = trial.shell, [], module._user32.GetForegroundWindow
     balloon, shell._balloon = shell._balloon, lambda *text: balloons.append(text) or balloon(*text)
     pretend = lambda read: trial.gui(lambda: setattr(module._user32, "GetForegroundWindow", read))
+    pretend(lambda: 0)
     shell.notify("Başlık", "arkada")
-    pretend(lambda: trial.handle)  # gizli masaüstünde önde duran pencere olmaz
+    pretend(lambda: trial.handle)
     shell.notify("Başlık", "önde")
     shell.toggle()
     pretend(foreground)
@@ -203,7 +205,7 @@ def pick(trial):
         time.sleep(0.5)
         user32.PostMessageW(box[0], 0x111, button, 0)
         picker.join(10)
-    result["picked"] = [picked[0] == page, picked[1]]
+    result["picked"] = [picked[0].samefile(page), picked[1]]  # biri kısa adla (RUNNER~1) yazılmış olabilir
 
 def use_tray(trial):
     for item in list(trial.shell._tray.ContextMenuStrip.Items)[1:]:
@@ -243,6 +245,7 @@ result["crash"] = Trial(crash, port=48124).error
 # --- Windows kapanırken ---
 
 def shut_down(trial):
+    result["fits"] = trial.gui(lambda: is_whole(trial.shell._form))
     answer, result["shutdown"] = ctypes.c_size_t(), []
     for message, sure in ((0x11, 0), (0x16, 1)):  # WM_QUERYENDSESSION, WM_ENDSESSION
         user32.SendMessageTimeoutW(trial.handle, message, sure, 0, 2, 5000, ctypes.byref(answer))
@@ -250,6 +253,11 @@ def shut_down(trial):
     until(lambda: not user32.IsWindow(trial.handle))
     result["shutdown"].append(bool(user32.IsWindow(trial.handle)))
 
+def is_whole(form):
+    from System.Windows.Forms import Screen
+    return Screen.FromControl(form).WorkingArea.Contains(form.Bounds)
+
+module._SIZE = 9000, 9000  # ekrana sığmayan pencere
 Trial(shut_down)
 
 # --- WebView2 yokken ---
@@ -266,7 +274,7 @@ print("SONUÇ" + json.dumps(result))
 
 @pytest.fixture(scope="module")
 def output() -> str:
-    return run_hidden(f"PAGE = {_PAGE!r}\n{_HIDDEN}")
+    return run_hidden(f"PAGE = {_PAGE!r}\n{_HIDDEN}", web=True)
 
 
 @pytest.fixture(scope="module")
@@ -299,8 +307,9 @@ def test_page_cannot_leave(seen: dict) -> None:
 
 
 def test_page_gets_no_permission(seen: dict) -> None:
-    expected = {"bildirim": "denied", "pano": "NotAllowedError", "mikrofon": "NotAllowedError", "kutu": False}
-    assert seen["requests"] == expected
+    microphone = seen["requests"].pop("mikrofon")
+    assert microphone in ("NotAllowedError", "NotFoundError")  # ikincisi: bilgisayarda mikrofon yok
+    assert seen["requests"] == {"bildirim": "denied", "pano": "NotAllowedError", "kutu": False}
 
 
 def test_debug_port_is_opened_only_by_the_parameter(seen: dict) -> None:
@@ -325,6 +334,10 @@ def test_notifies_only_when_not_in_front(seen: dict) -> None:
 def test_picks_a_folder(seen: dict) -> None:
     assert seen["picked"] == [True, None]
     assert seen["no window"] is None
+
+
+def test_whole_window_is_on_a_small_screen(seen: dict) -> None:
+    assert seen["fits"]
 
 
 def test_only_close_ends_it(seen: dict) -> None:

@@ -408,6 +408,9 @@ def test_file_whose_rights_forbid_deleting_leaves_no_temp(tmp_path: Path) -> Non
     folder.mkdir()
     path = folder / "a.txt"
     path.write_bytes(b"eski")
+    # Yeni Python'un açtığı geçici klasörden gelen haklar devralınmış görünmez, ayrıca silinir.
+    for each in (path, folder):
+        icacls(["icacls", str(each), "/remove:g", "*S-1-5-18", "*S-1-5-32-544", "*S-1-3-4"])
     icacls(["icacls", str(path), "/inheritance:r", "/grant:r", "*S-1-1-0:(RX)"])
     rights = ["*S-1-1-0:(OI)(CI)(RX)", "*S-1-1-0:(WD)", "*S-1-3-0:(OI)(CI)(IO)(F)"]
     icacls(["icacls", str(folder), "/inheritance:r", "/grant:r", *rights])

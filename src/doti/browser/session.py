@@ -97,9 +97,13 @@ _ARGS = [
     "--webrtc-ip-handling-policy=disable_non_proxied_udp",
     "--window-size=1280,900",
 ]
-# PDF görüntüleyicinin içi okunamıyor, dosya olarak iner.
+# PDF görüntüleyicinin içi okunamıyor, dosya olarak iner. Edge bu ayara her bilgisayarda uymuyor.
 _PREFERENCES = {"plugins": {"always_open_pdf_externally": True}}
 
+_A_FILE = (
+    "Bu adres sayfa değil, dosya. Kaydetmek için tarayici_indir(adres=…), yalnızca okumak için sayfa_oku "
+    "kullan."
+)
 _NOT_OPEN = "Açık sayfa yok. Önce tarayici_git ile bir adres aç."
 _CLOSED = "Tarayıcı penceresi kapanmış. Gerekiyorsa tarayici_git ile yeniden aç."
 _LOOK_AGAIN = "tarayici_oku ile yeniden bak."
@@ -136,7 +140,7 @@ _HUMAN = (
     "yapmasını iste."
 )
 
-_DOCUMENT = "() => [String(performance.timeOrigin), document.title, document.baseURI]"
+_DOCUMENT = "() => [String(performance.timeOrigin), document.title, document.baseURI, document.contentType]"
 _ACTS = r"\breturn\b(?!\s+true)|preventDefault|fetch|XMLHttp|submit"
 _ACTING_MARKS = r"^data-(turbo-)?(method|remote|confirm)$|^(data-)?hx-(post|put|patch|delete)$"
 _INSPECT = """el => {
@@ -210,6 +214,7 @@ class View:
     lines: list[Line]
     rows: list[str]
     pays: bool = False  # sayfada, çerçeveleri dahil, kart bilgisi istenen bir alan var
+    is_pdf: bool = False  # Edge'in görüntüleyicisinde açılan dosya; içi okunamaz
 
     @property
     def site(self) -> str:
@@ -278,6 +283,7 @@ class _Snapshot:
     address: str
     base: str  # bağlantıların tamamlandığı adres; sayfa <base> ile değiştirebilir
     tree: list[Any]
+    is_pdf: bool
 
 
 @dataclass(slots=True, eq=False)
@@ -700,7 +706,7 @@ class Browser:
             numbers[item.ref] = number
         rows = [listing.write(line, numbers) for line in lines]
         title = self._masked(listing.harmless(seen.title, 150))
-        return View(tab.number, seen.document, seen.address, title, lines, rows, pays)
+        return View(tab.number, seen.document, seen.address, title, lines, rows, pays, seen.is_pdf)
 
     async def _name_editors(self, tab: _Tab) -> None:
         from playwright.async_api import Error
@@ -727,11 +733,11 @@ class Browser:
             if address.partition(":")[0] not in ("http", "https", "about", "blob"):
                 raise ToolError("Bu sekmede internet sayfası yok; Doti yalnızca web sayfalarını okur.")
             try:
-                document, title, base = await asyncio.wait_for(page.evaluate(_DOCUMENT), _READ_SECONDS)
+                document, title, base, kind = await asyncio.wait_for(page.evaluate(_DOCUMENT), _READ_SECONDS)
                 tree = await self._tree(tab, document)
                 after, *_ = await asyncio.wait_for(page.evaluate(_DOCUMENT), _READ_SECONDS)
                 if after == document and page.url == address:
-                    return _Snapshot(document, title, address, base, tree)
+                    return _Snapshot(document, title, address, base, tree, kind == "application/pdf")
             except TimeoutError:
                 raise ToolError(_FROZEN) from None
             except Error as error:
@@ -858,7 +864,9 @@ class Browser:
         if done and before and same and len(parts) > 1:
             section = listing.busiest_section(before.rows, view.rows, SECTION_CHARS)
             head.insert(1, f"Sayfa çok değişti, değişenlerin çoğu şu bölümde: {section}")
-        if find:
+        if view.is_pdf:
+            body = self._about_pdf(view)
+        elif find:
             body = listing.find(view.rows, find, SECTION_CHARS)
             if not body:
                 body = f"«{find}» bu sayfada geçmiyor. Sayfanın başı:\n{parts[0] if parts else ''}"
@@ -907,6 +915,8 @@ class Browser:
             status = await self._open(tab, address)
         view = await self._settled(tab)
         await self._check_place(tab, address)
+        if view.is_pdf:
+            raise ToolError(self._about_pdf(view))
         if status >= 400:
             self._note(f"Site hata sayfası gösterdi (HTTP {status}).")
         return self._tell(view)
@@ -967,12 +977,20 @@ class Browser:
         host = urlsplit(tab.failed or address).hostname or ""
         return host, self._gate.refused.get(host, "")
 
+    def _about_pdf(self, view: View) -> str:
+        """Edge'in görüntüleyicisinde açılan dosya. Adresi iş görmeyecekse (blob, gizli anahtar) önerilmez."""
+        how = "Kaydetmek için tarayici_indir(adres=…), yalnızca okumak için sayfa_oku kullan."
+        if not view.address.startswith("http") or self.shown(view.address) != view.address:
+            how = (
+                "Bu adresle indirilemez. Önceki sayfadaki bir bağlantıysa numarasıyla indir: "
+                "tarayici_indir(no=…); düğmeyse kullanıcı pencereden kaydedebilir."
+            )
+        back = 'Önceki sayfa: tarayici_git(adres="geri"), PDF yeni sekmedeyse tarayici_sekme()'
+        return f"Bu bir PDF; sekmede açıldı ama içi okunamaz. {how} {back}"
+
     def _why_not(self, message: str, tab: _Tab, address: str) -> str:
         if "Download is starting" in message:
-            return (
-                "Bu adres sayfa değil, dosya. Kaydetmek için tarayici_indir(adres=…), yalnızca okumak için "
-                "sayfa_oku kullan."
-            )
+            return _A_FILE
         host, why = self._gate_refused(tab, address)
         if host != (urlsplit(address).hostname or ""):  # gittiği yerin adını site yazdı
             host = f"{urlsplit(address).hostname} başka bir siteye yönlendirdi, orası"

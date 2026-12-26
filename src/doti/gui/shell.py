@@ -201,12 +201,14 @@ class Shell:
         self._paint_title()
 
         from Microsoft.Win32 import SystemEvents
-        from System.Drawing import Size
+        from System.Drawing import Rectangle
         from System.Windows.Forms import Screen
 
         SystemEvents.UserPreferenceChanged += _guarded(self._paint_title)
         screen = Screen.FromControl(form).WorkingArea  # yüzde 150 ölçekli küçük ekrana sığmayabilir
-        form.Size = Size(min(form.Width, screen.Width), min(form.Height, screen.Height))
+        width, height = min(form.Width, screen.Width), min(form.Height, screen.Height)
+        left, top = screen.X + (screen.Width - width) // 2, screen.Y + (screen.Height - height) // 2
+        form.Bounds = Rectangle(left, top, width, height)
         if self._closing:
             self.close()
 

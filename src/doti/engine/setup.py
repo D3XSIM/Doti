@@ -69,6 +69,7 @@ class SetupPlan:
     downloads: tuple[PendingDownload, ...]  # kullanıcıya sorulacak olanlar
     reusable: tuple[RemoteFile, ...]  # indirilenler klasöründe hazır bekleyen, doğrulanmış dosyalar
     engine_missing: bool
+    reason: str = ""  # modeli Doti seçtiyse nedeni
 
     @property
     def is_ready(self) -> bool:
@@ -89,9 +90,9 @@ async def prepare(
 
     ``progress`` yalnızca indirilenler klasöründe bulunan büyük dosyalar doğrulanırken çağrılır.
     """
-    model = find_model(settings.local_model)
-    hardware = hardware or await asyncio.to_thread(detect_hardware)
-    build = ENGINE_BUILDS[recommend(hardware).backend]
+    chosen = find_model(settings.local_model) if settings.local_model else None
+    suggestion = recommend(hardware or await asyncio.to_thread(detect_hardware))
+    model, build = chosen or suggestion.model, ENGINE_BUILDS[suggestion.backend]
 
     engine_missing = not build.executable.exists()
     wanted = [*build.archives] if engine_missing else []
@@ -110,6 +111,7 @@ async def prepare(
         downloads=tuple(downloads),
         reusable=tuple(reusable),
         engine_missing=engine_missing,
+        reason="" if chosen else suggestion.reason,
     )
 
 

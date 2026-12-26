@@ -1379,6 +1379,30 @@ def test_browser_that_dies_or_stalls(sites, tmp_path, monkeypatch):
         browser.close()
 
 
+def test_pdf_that_edge_shows_itself_is_told(sites, tmp_path, monkeypatch):
+    """Bazı bilgisayarlarda Edge, PDF'i indirme ayarına uymayıp kendi görüntüleyicisinde açıyor."""
+    monkeypatch.setattr("doti.browser.session._PREFERENCES", {})
+    browser = Browser(sites.connect, headless=True, profile=tmp_path / "p")
+    web = Tools(browser, tmp_path)
+    try:
+        error = web.fails("git", adres="http://kitapci.test/rapor.pdf")
+        assert "tarayici_indir(adres" in error
+        assert "sekmede açıldı" in error  # önceki sayfanın numaraları artık geçmez
+        text = web("tikla", no=number(web.open("dosyalar"), "Rapor"))
+        assert "Adres: http://kitapci.test/rapor.pdf" in text
+        assert "bir PDF" in text
+        assert "bir PDF" in web("oku")
+        assert "geçmiyor" not in web("oku", ara="kira")  # içine bakılamadı
+        assert "«Dosyalar»" in web("git", adres="geri")
+        assert "rapor.pdf" in web("indir", adres="http://kitapci.test/rapor.pdf", klasor=str(tmp_path))
+        # Modele gizlenerek gösterilen adresle dosya inmez.
+        hidden = web.fails("git", adres="http://kitapci.test/rapor.pdf?access_token=abcdef123456")
+        assert "indir(adres" not in hidden
+        assert "tarayici_indir(no=" in hidden
+    finally:
+        browser.close()
+
+
 def test_closed_browser_opens_again(sites, tmp_path):
     browser = Browser(sites.connect, headless=True, profile=tmp_path / "p")
     web = Tools(browser, tmp_path)

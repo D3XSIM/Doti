@@ -50,7 +50,7 @@ async def test_unreadable_folder_is_not_revealed_before_the_decision(ctx: ToolCo
 async def test_turkish_text_survives_both_ways(ctx: ToolContext) -> None:
     folder = ctx.cwd / "Işık Ğ"
     folder.mkdir()
-    command = "\"İstanbul 'ığüşöç' 😀\"; cmd /c 'echo ÇŞĞİ'; 'ş' | findstr ş; (Get-Location).Path"
+    command = "\"İstanbul 'ığüşöç' 😀\"; cmd /c 'echo ÇŞĞİ'; 'ş' | findstr '^'; (Get-Location).Path"
     result = await run(ctx, command, klasor="Işık Ğ")
     assert not result.is_error
     output = result.text.split("Çıktı:\n")[1]

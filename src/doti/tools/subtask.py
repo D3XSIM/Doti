@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
+from doti.core.language import t
 from doti.tools.base import Action, ActionKind, Tool, ToolContext, ToolError, ToolResult
 
 
@@ -26,9 +27,15 @@ class SubtaskTool(Tool[SubtaskArgs]):
 
     def describe(self, args: SubtaskArgs, ctx: ToolContext) -> list[Action]:
         # Yardımcının açacağı her sayfa ve dosya ayrıca izinden geçer.
-        return [Action(ActionKind.SEARCH, args.istek, f"Alt görev: {args.istek[:120]}", offline=True)]
+        return [
+            Action(
+                ActionKind.SEARCH, args.istek, t("Alt görev: {istek}", istek=args.istek[:120]), offline=True
+            )
+        ]
 
     async def run(self, args: SubtaskArgs, ctx: ToolContext) -> ToolResult:
         if ctx.delegate is None:
-            raise ToolError("Burada alt görev açılamıyor. İşi kendin yap.")
-        return ToolResult(f"Yardımcının sonucu:\n{await ctx.delegate(args.istek)}", quoted=True)
+            raise ToolError(t("Burada alt görev açılamıyor. İşi kendin yap."))
+        return ToolResult(
+            t("Yardımcının sonucu:\n{istek}", istek=await ctx.delegate(args.istek)), quoted=True
+        )

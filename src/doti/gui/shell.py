@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Any
 
 from doti.app.errors import AppError
+from doti.core.config import Theme
+from doti.core.language import later, t
 from doti.desktop.guard import EmergencyStop, Hotkey
 
 _HOST = "doti.example"  # .example adları gerçek bir siteye verilmez
@@ -34,7 +36,7 @@ _CAPTION_COLOR, _CAPTION_TEXT = 35, 36  # DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR
 _THEME_KEY = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
 _CRASH_SECONDS = 10.0  # bu kadar kısa arayla ikinci kez çöken sayfa yeniden açılmaz
 
-_NO_WEBVIEW = (
+_NO_WEBVIEW = later(
     "Pencere için Microsoft Edge WebView2 Runtime gerekiyor, bu bilgisayarda yok. "
     "https://developer.microsoft.com/microsoft-edge/webview2 adresinden kurup Doti'yi yeniden aç."
 )
@@ -101,10 +103,13 @@ class Shell:
         on_stop: Callable[[], None],
         on_exit: Callable[[], None],
         debug_port: int | None = None,
+        theme: Theme = "sistem",
+        on_hide: Callable[[], None] = lambda: None,
     ) -> None:
         self.stop_key = self.show_key = ""  # başka bir program aldıysa boş kalır
-        self._page, self._data, self._debug_port = page, data, debug_port
+        self._page, self._data, self._debug_port, self._theme = page, data, debug_port, theme
         self._on_message, self._on_stop, self._on_exit = on_message, _guarded(on_stop), _guarded(on_exit)
+        self._on_hide = on_hide
         self._window: Any = None  # pywebview'in penceresi
         self._form: Any = None
         self._core: Any = None
@@ -155,10 +160,22 @@ class Shell:
         def ask() -> None:
             from webview.platforms.winforms import OpenFolderDialog
 
-            chosen.extend(OpenFolderDialog.show(self._form, str(start), title="Klasör seç") or ())
+            chosen.extend(OpenFolderDialog.show(self._form, str(start), title=t("Klasör seç")) or ())
 
         self._on_gui(ask, wait=True)
         return Path(chosen[0]) if chosen else None
+
+    def set_theme(self, theme: Theme) -> None:
+        self._theme = theme
+        self._on_gui(self._apply_theme)
+
+    def translate(self) -> None:
+        """Dil değişti: tepsideki menü yeni dilde açılsın."""
+        self._on_gui(self._fill_tray)
+
+    def leave(self) -> None:
+        """Tepsideki "Çık" ile aynı."""
+        self._on_exit()
 
     def close(self) -> None:
         self._closing = True
@@ -174,7 +191,7 @@ class Shell:
         from webview.platforms import winforms
 
         if not winforms.is_chromium:  # pywebview o zaman sessizce eski Internet Explorer'a döner
-            raise ShellError(_NO_WEBVIEW)
+            raise ShellError(t(_NO_WEBVIEW))
         webview.settings["ALLOW_FILE_URLS"] = False
         webview.settings["REMOTE_DEBUGGING_PORT"] = self._debug_port
         self._window = webview.create_window(
@@ -182,7 +199,7 @@ class Shell:
             width=_SIZE[0],
             height=_SIZE[1],
             min_size=_MIN_SIZE,
-            background_color=_background(),
+            background_color=_background(self._theme),
         )
         self._window.events.before_show += _guarded(self._prepare, self._fail)
         try:
@@ -190,7 +207,9 @@ class Shell:
                 gui="edgechromium", private_mode=False, storage_path=str(self._data), icon=str(_ICON)
             )
         except webview.WebViewException as error:
-            raise ShellError(f"Pencere açılamadı, şu klasöre yazılamıyor: {self._data}") from error
+            raise ShellError(
+                t("Pencere açılamadı, şu klasöre yazılamıyor: {data}", data=self._data)
+            ) from error
 
     def _prepare(self) -> None:
         self._form = form = self._window.native
@@ -240,11 +259,14 @@ class Shell:
         core.WebMessageReceived += _guarded(self._on_page_message)
         core.ProcessFailed += _guarded(self._on_process_failed, self._fail)
         self._core = core
+        self._apply_theme()
         core.Navigate(_INDEX)
 
     def _fail(self, error: Exception) -> None:
         reason = getattr(error, "Message", error)
-        self._error = str(error) if isinstance(error, ShellError) else f"Pencere açılamadı: {reason}"
+        self._error = (
+            str(error) if isinstance(error, ShellError) else t("Pencere açılamadı: {reason}", reason=reason)
+        )
         self.close()
 
     # --- olaylar: pencerenin iş parçacığında ------------------------------------------------
@@ -260,7 +282,7 @@ class Shell:
             return  # öbür süreçleri WebView2 kendisi yeniden başlatır
         previous, self._crashed_at = self._crashed_at, time.monotonic()
         if self._crashed_at - previous < _CRASH_SECONDS:
-            raise ShellError("Sayfayı gösteren WebView2 üst üste çöktü. Doti'yi yeniden aç.")
+            raise ShellError(t("Sayfayı gösteren WebView2 üst üste çöktü. Doti'yi yeniden aç."))
         if args.ProcessFailedKind == Kind.RenderProcessExited:
             core.Navigate(_INDEX)
         else:
@@ -288,8 +310,8 @@ class Shell:
         if not self._told_hidden:
             self._told_hidden = True
             self._balloon(
-                "Doti çalışmaya devam ediyor",
-                "Saatin yanındaki simgesinden açabilirsin. Kapatmak için simgeye sağ tıklayıp Çık'ı seç.",
+                t("Doti çalışmaya devam ediyor"),
+                t("Saatin yanındaki simgesinden açabilirsin. Kapatmak için simgeye sağ tıklayıp Çık'ı seç."),
             )
 
     # --- pencere ve tepsi -------------------------------------------------------------------
@@ -316,6 +338,7 @@ class Shell:
         return front == self._form.Handle.ToInt64()
 
     def _hide(self) -> None:
+        self._on_hide()
         self._form.webview.Hide()  # pencereden önce; yoksa sayfa tepsideyken de çizilmeyi sürdürür
         self._form.Hide()
 
@@ -328,11 +351,20 @@ class Shell:
         form.Activate()
         form.webview.Focus()
 
+    def _apply_theme(self) -> None:
+        """Sayfa seçimi, Windows'un temasını sorduğu yerden öğrenir."""
+        from Microsoft.Web.WebView2.Core import CoreWebView2PreferredColorScheme as Scheme
+
+        if self._core:
+            schemes = {"sistem": Scheme.Auto, "açık": Scheme.Light, "koyu": Scheme.Dark}
+            self._core.Profile.PreferredColorScheme = schemes[self._theme]
+        self._paint_title()
+
     def _paint_title(self, *_: Any) -> None:
         """Başlık çubuğu sayfanın devamı gibi durur. Bu renkleri bilmeyen Windows 10 çağrıyı yok sayar."""
         if self._form is None:
             return
-        page = _background()
+        page = _background(self._theme)
         for attribute, color in ((_CAPTION_COLOR, page), (_CAPTION_TEXT, _LIGHT if page == _DARK else _DARK)):
             value = wintypes.DWORD(int.from_bytes(bytes.fromhex(color[1:]), "little"))
             _dwmapi.DwmSetWindowAttribute(self._form.Handle.ToInt64(), attribute, ctypes.byref(value), 4)
@@ -350,19 +382,27 @@ class Shell:
         import System.Windows.Forms as WinForms
         from System.Drawing import Icon
 
-        menu = WinForms.ContextMenuStrip()
-        for text, work in (
-            ("Doti'yi aç", self.show),
-            ("Çalışan işi durdur", self._on_stop),
-            ("Çık", self._on_exit),
-        ):
-            menu.Items.Add(text).Click += _guarded(lambda *_, work=work: work())
         self._tray = tray = WinForms.NotifyIcon()
         tray.Icon = Icon(str(_ICON), WinForms.SystemInformation.SmallIconSize)
-        tray.Text, tray.ContextMenuStrip = _TITLE, menu
+        tray.Text = _TITLE
+        self._fill_tray()
         tray.MouseClick += _guarded(lambda _, args: args.Button == WinForms.MouseButtons.Left and self.show())
         tray.BalloonTipClicked += _guarded(lambda *_: self.show())
         tray.Visible = True
+
+    def _fill_tray(self) -> None:
+        import System.Windows.Forms as WinForms
+
+        menu, old = WinForms.ContextMenuStrip(), self._tray.ContextMenuStrip
+        for text, work in (
+            (t("Doti'yi aç"), self.show),
+            (t("Çalışan işi durdur"), self._on_stop),
+            (t("Çık"), self._on_exit),
+        ):
+            menu.Items.Add(text).Click += _guarded(lambda *_, work=work: work())
+        self._tray.ContextMenuStrip = menu
+        if old:
+            old.Dispose()
 
     def _remove_tray(self, *_: Any) -> None:
         self._tray.Visible = False  # yoksa simge, fare üstünden geçene kadar kalır
@@ -375,8 +415,10 @@ def _forget_overrides() -> None:
         del os.environ[name]
 
 
-def _background() -> str:
+def _background(theme: Theme) -> str:
     """Sayfanın zemin rengi. Koyu temada, sayfa çizilene kadar beyaz bir pencere parlamasın."""
+    if theme != "sistem":
+        return _LIGHT if theme == "açık" else _DARK
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _THEME_KEY) as key:
             is_light = winreg.QueryValueEx(key, "AppsUseLightTheme")[0]

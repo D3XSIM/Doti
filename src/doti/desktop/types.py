@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Self
 
+from doti.core.language import later
+
 
 @dataclass(frozen=True, slots=True)
 class Box:
@@ -45,23 +47,23 @@ class Box:
 
 
 class Role(StrEnum):
-    """Değerler modele giden listede geçer."""
+    """Değerler modele giden listede ve izin kurallarında geçer; gösterilirken ``t`` ile çevrilir."""
 
-    BUTTON = "düğme"
-    EDIT = "yazı alanı"
-    CHECK = "onay kutusu"
-    RADIO = "seçenek"
-    COMBO = "açılır liste"
-    ITEM = "liste öğesi"
-    TREE = "ağaç öğesi"
-    MENU = "menü öğesi"
-    TAB = "sekme"
-    LINK = "bağlantı"
-    SLIDER = "kaydırıcı"
-    DOCUMENT = "belge"
-    TEXT = "etiket"  # "yazı" olsaydı model yaz aracını buna yöneltirdi
-    IMAGE = "resim"
-    OTHER = "öğe"
+    BUTTON = later("düğme")
+    EDIT = later("yazı alanı")
+    CHECK = later("onay kutusu")
+    RADIO = later("seçenek")
+    COMBO = later("açılır liste")
+    ITEM = later("liste öğesi")
+    TREE = later("ağaç öğesi")
+    MENU = later("menü öğesi")
+    TAB = later("sekme")
+    LINK = later("bağlantı")
+    SLIDER = later("kaydırıcı")
+    DOCUMENT = later("belge")
+    TEXT = later("etiket")  # "yazı" olsaydı model yaz aracını buna yöneltirdi
+    IMAGE = later("resim")
+    OTHER = later("öğe")
 
 
 @dataclass(frozen=True, slots=True)

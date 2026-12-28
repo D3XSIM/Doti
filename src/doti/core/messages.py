@@ -66,6 +66,7 @@ class Message:
     tool_call_id: str = ""  # yalnızca tool
     tool_name: str = ""  # yalnızca tool
     is_error: bool = False  # yalnızca tool
+    asks_again: bool = False  # yalnızca tool: hata değil, modele geri çevrildi (``ToolResult.asks_again``)
     is_note: bool = False  # yalnızca user: Doti'nin modele notu, kullanıcıya gösterilmez
     provider_state: ProviderState | None = None  # yalnızca assistant
 

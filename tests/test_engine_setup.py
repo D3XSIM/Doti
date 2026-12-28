@@ -132,7 +132,7 @@ def _file(name: str) -> RemoteFile:
 def requests(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setenv("DOTI_HOME", str(tmp_path))
     build = EngineBuild(Backend.CPU, (_file("motor.zip"),), 5)
-    model = LocalModel("kucuk", "Küçük", _file("model.gguf"), _file("mmproj.gguf"))
+    model = LocalModel("kucuk", "Küçük", "", _file("model.gguf"), _file("mmproj.gguf"))
     monkeypatch.setitem(setup.ENGINE_BUILDS, Backend.CPU, build)
     monkeypatch.setitem(catalog.LOCAL_MODELS, "kucuk", model)
     return []
@@ -173,6 +173,18 @@ async def test_full_install_then_ready(requests: list[str]) -> None:
     assert installed.mmproj_path.parent.name == "kucuk"
     assert list(downloads_dir().iterdir()) == []
     assert (await setup.prepare(SETTINGS, hardware=NO_GPU)).is_ready
+
+
+async def test_a_model_counts_as_installed_only_when_all_of_it_is_here(requests: list[str]) -> None:
+    model = catalog.LOCAL_MODELS["kucuk"]
+    assert model not in setup.installed_models() and setup.remaining_bytes(model) == model.size
+    model.folder.mkdir(parents=True)
+    model.weights_path.write_bytes(CONTENT["model.gguf"])
+    part_path(model.mmproj_path).write_bytes(CONTENT["mmproj.gguf"][:100])
+    assert model not in setup.installed_models()
+    assert setup.remaining_bytes(model) == len(CONTENT["mmproj.gguf"]) - 100
+    model.mmproj_path.write_bytes(CONTENT["mmproj.gguf"])
+    assert model in setup.installed_models() and setup.remaining_bytes(model) == 0
 
 
 async def test_verified_files_in_downloads_are_reused(requests: list[str]) -> None:

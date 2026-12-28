@@ -12,10 +12,12 @@ from hidden_desktop import run_hidden
 
 from doti.app.backend import Backend
 from doti.app.errors import AppError
+from doti.app.update import UpdateError
 from doti.core.config import Settings, home_dir
 from doti.core.paths import known_folder
 from doti.gui import app
 from doti.gui.shell import ShellError
+from doti.gui.single import SingleInstance
 
 _WHOLE = r"""
 import json, os, socket, sys, threading, time, urllib.request
@@ -182,6 +184,71 @@ def test_stuck_work_does_not_keep_it_open(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(Backend, "open", no_model)
     app.run()
     assert codes == [1]
+
+
+class FakeSetup:
+    reopen = False
+
+    def __init__(self, seen: list[str]) -> None:
+        self.seen = seen
+
+    def start(self) -> None:
+        self.seen.append("kurulum")
+        if "bozuk" in self.seen:
+            raise UpdateError("Başlamadı.")
+
+
+@pytest.fixture
+def leaving(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Pencere açılır açılmaz kapanır; olanların sırası."""
+    seen: list[str] = []
+
+    def quit_bridge(bridge: app.Bridge, *, may_update: bool = False) -> None:
+        seen.append("çık" if may_update else "kapan")
+        if may_update:
+            bridge.setup = FakeSetup(seen)  # type: ignore[assignment]
+        leave(bridge)
+
+    def close(instance: SingleInstance) -> None:
+        seen.append("tek pencere kilidi")
+        release(instance)
+
+    leave, release = app.Bridge.quit, app.SingleInstance.close
+    monkeypatch.setattr(app.Bridge, "quit", quit_bridge)
+    monkeypatch.setattr(app.SingleInstance, "close", close)
+    monkeypatch.setattr(app.Shell, "close", lambda self: None)
+    monkeypatch.setattr(Backend, "open", no_model)
+    return seen
+
+
+def test_update_starts_only_after_everything_is_closed(
+    monkeypatch: pytest.MonkeyPatch, leaving: list[str], told: list[str]
+) -> None:
+    monkeypatch.setattr(app.Shell, "run", lambda shell: shell.leave())
+    assert app.open_window(None) == 0
+    assert leaving == ["çık", "kapan", "tek pencere kilidi", "kurulum"]
+
+    leaving[:] = ["bozuk"]
+    assert app.open_window(None) == 0 and told == []  # kullanıcı yalnızca çıkmak istemişti
+    monkeypatch.setattr(FakeSetup, "reopen", True)
+    assert app.open_window(None) == 1 and told == ["Başlamadı."]
+
+
+def test_update_does_not_start_while_windows_is_closing(
+    monkeypatch: pytest.MonkeyPatch, leaving: list[str]
+) -> None:
+    monkeypatch.setattr(app.Shell, "run", lambda shell: None)
+    assert app.open_window(None) == 0
+    assert leaving == ["kapan", "tek pencere kilidi"]
+
+
+def test_program_ends_without_the_slow_goodbye(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    ended: list[int] = []
+    monkeypatch.setattr(app.os, "_exit", ended.append)
+    monkeypatch.setattr(app, "open_window", lambda folder: 3 if folder == tmp_path else 0)
+    monkeypatch.setattr(app.sys, "argv", ["doti-pencere", "--klasor", str(tmp_path)])
+    app.main()
+    assert ended == [3]
 
 
 def test_folder(tmp_path: Path) -> None:

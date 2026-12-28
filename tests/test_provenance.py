@@ -372,7 +372,7 @@ def test_program_opened_by_its_path(said, path, known) -> None:
     provenance = Provenance()
     provenance.hear(said)
     provenance.quote("metin")
-    opened = Action(ActionKind.COMMAND, path, f"Aç (açılınca kod çalıştırabilir): {path}")
+    opened = Action(ActionKind.COMMAND, path, f"Aç (açılınca kod çalıştırabilir): {path}", opens=True)
     assert (provenance.unsaid_name([opened]) == "") == known
 
 

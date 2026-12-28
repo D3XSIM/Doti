@@ -1,8 +1,11 @@
 // Doti'nin penceresi. Mesajların biçimi: gui/protocol.py
 
 import { Wave, light, sweep } from "./dots.js";
-import { $, button, dotted, host, icon, make, send } from "./page.js";
-import { chip, fenceAfter, formatted, link } from "./text.js";
+import { $, GUARD_MS, LEVELS, button, deleteButton, dotted, fillList, fillSelect, host, icon, keyed, make, onClick, onSubmit, send } from "./page.js";
+import { keepLanguage, labelled, language, phrase, t } from "./language.js";
+import { chooseModel, fillModels, showModelState } from "./models.js";
+import * as settings from "./settings.js";
+import { chip, fenceAfter, formatted } from "./text.js";
 
 // Basılı tutulan Enter bir düğmeye ikinci kez basmasın: "Sil"den sonraki soru da onaylanmış olurdu.
 document.addEventListener("keydown", (event) => {
@@ -16,37 +19,42 @@ let state = null;
 
 /** Araç adı -> yapılırken, yapılınca, adı, simgesi ve izin metninde aynı işi anlatan söz. */
 const TOOLS = {
-  dosya_oku: ["Dosyayı okuyor", "Dosyayı okudu", "Dosya okuma", "file", "Dosyayı oku"],
-  dosya_yaz: ["Dosyaya yazıyor", "Dosyaya yazdı", "Dosya yazma", "pen", "Dosyaya yaz"],
-  dosya_duzenle: ["Dosyayı düzenliyor", "Dosyayı düzenledi", "Dosya düzenleme", "pen", "Dosyayı düzenle"],
-  klasor_listele: ["Klasöre bakıyor", "Klasöre baktı", "Klasöre bakma", "folder", "Klasörü listele"],
-  klasor_olustur: ["Klasörü hazırlıyor", "Klasörü hazırladı", "Klasör oluşturma", "folder", "Klasör oluştur"],
-  dosya_ara: ["Dosyalarda arıyor", "Dosyalarda aradı", "Dosya arama", "search"],
-  dosya_tasi: ["Taşıyor", "Taşıdı", "Taşıma", "folder", "Taşı"],
-  dosya_sil: ["Siliyor", "Sildi", "Silme", "trash", "Sil"],
-  komut_calistir: ["Komut çalıştırıyor", "Komut çalıştırdı", "Komut", "terminal", "Komut çalıştır"],
-  uygulama_ac: ["Açıyor", "Açtı", "Açma", "window", "Aç"],
-  web_ara: ["İnternette arıyor", "İnternette aradı", "İnternet araması", "search", "İnternette ara"],
-  sayfa_oku: ["Sayfayı okuyor", "Sayfayı okudu", "Sayfa okuma", "globe", "Sayfayı oku"],
-  hafiza: ["Hafızasını güncelliyor", "Hafızasını güncelledi", "Hafıza", "memory"],
-  arac_seti_ac: ["Yeni araçlar açıyor", "Yeni araçlar açtı", "Araç açma", "plug"],
-  pencereler: ["Pencerelerle ilgileniyor", "Pencerelerle ilgilendi", "Pencereler", "window"],
-  ekrani_oku: ["Ekranı okuyor", "Ekranı okudu", "Ekran okuma", "window"],
-  ekran_goruntusu: ["Ekran görüntüsü alıyor", "Ekran görüntüsü aldı", "Ekran görüntüsü", "camera"],
-  tikla: ["Tıklıyor", "Tıkladı", "Tıklama", "mouse", "Tıkla"],
-  yaz: ["Klavyeyle yazıyor", "Klavyeyle yazdı", "Klavyeyle yazma", "keyboard", "Yaz"],
-  tus: ["Tuşa basıyor", "Tuşa bastı", "Tuşa basma", "keyboard", "Tuşa bas"],
-  kaydir: ["Kaydırıyor", "Kaydırdı", "Kaydırma", "mouse"],
-  tarayici_git: ["Siteye gidiyor", "Siteye gitti", "Siteye gitme", "globe", "Tarayıcıda aç"],
-  tarayici_oku: ["Açık sayfayı okuyor", "Açık sayfayı okudu", "Açık sayfayı okuma", "globe", "Açık sayfayı oku"],
-  tarayici_tikla: ["Sayfada tıklıyor", "Sayfada tıkladı", "Sayfada tıklama", "mouse", "Tıkla"],
-  tarayici_doldur: ["Formu dolduruyor", "Formu doldurdu", "Form doldurma", "keyboard", "Doldur"],
-  tarayici_sekme: ["Sekmelerle ilgileniyor", "Sekmelerle ilgilendi", "Sekmeler", "globe"],
-  tarayici_indir: ["İndiriyor", "İndirdi", "İndirme", "download", "İndir"],
-  gorev_zamanla: ["Görev zamanlıyor", "Görevi zamanladı", "Görev zamanlama", "clock", "Görev zamanla"],
-  gorev_listele: ["Görevlere bakıyor", "Görevlere baktı", "Görevler", "clock"],
-  gorev_sil: ["Görevi iptal ediyor", "Görevi iptal etti", "Görev iptali", "clock", "Görevi iptal et"],
-  alt_gorev: ["Yardımcısı çalışıyor", "Yardımcısı bitirdi", "Yardımcı", "branch", "Alt görev"],
+  dosya_oku: [t("Dosyayı okuyor"), t("Dosyayı okudu"), t("Dosya okuma"), "file", t("Dosyayı oku")],
+  dosya_yaz: [t("Dosyaya yazıyor"), t("Dosyaya yazdı"), t("Dosya yazma"), "pen", t("Dosyaya yaz")],
+  dosya_duzenle: [t("Dosyayı düzenliyor"), t("Dosyayı düzenledi"), t("Dosya düzenleme"), "pen", t("Dosyayı düzenle")],
+  klasor_listele: [t("Klasöre bakıyor"), t("Klasöre baktı"), t("Klasöre bakma"), "folder", t("Klasörü listele")],
+  klasor_olustur: [
+    t("Klasörü hazırlıyor"), t("Klasörü hazırladı"), t("Klasör oluşturma"), "folder", t("Klasör oluştur"),
+  ],
+  dosya_ara: [t("Dosyalarda arıyor"), t("Dosyalarda aradı"), t("Dosya arama"), "search"],
+  dosya_tasi: [t("Taşıyor"), t("Taşıdı"), t("Taşıma"), "folder", t("Taşı")],
+  dosya_sil: [t("Siliyor"), t("Sildi"), t("Silme"), "trash", t("Sil")],
+  komut_calistir: [t("Komut çalıştırıyor"), t("Komut çalıştırdı"), t("Komut"), "terminal", t("Komut çalıştır")],
+  uygulama_ac: [t("Açıyor"), t("Açtı"), t("Açma"), "window", t("Aç")],
+  web_ara: [t("İnternette arıyor"), t("İnternette aradı"), t("İnternet araması"), "search", t("İnternette ara")],
+  sayfa_oku: [t("Sayfayı okuyor"), t("Sayfayı okudu"), t("Sayfa okuma"), "globe", t("Sayfayı oku")],
+  hafiza: [t("Hafızasını güncelliyor"), t("Hafızasını güncelledi"), t("Hafıza"), "memory"],
+  gecmis_ara: [t("Eski sohbetlere bakıyor"), t("Eski sohbetlere baktı"), t("Eski sohbetler"), "memory", t("Eski sohbetlerde ara")],
+  arac_seti_ac: [t("Yeni araçlar açıyor"), t("Yeni araçlar açtı"), t("Araç açma"), "plug"],
+  pencereler: [t("Pencerelerle ilgileniyor"), t("Pencerelerle ilgilendi"), t("Pencereler"), "window"],
+  ekrani_oku: [t("Ekranı okuyor"), t("Ekranı okudu"), t("Ekran okuma"), "window"],
+  ekran_goruntusu: [t("Ekran görüntüsü alıyor"), t("Ekran görüntüsü aldı"), t("Ekran görüntüsü"), "camera"],
+  tikla: [t("Tıklıyor"), t("Tıkladı"), t("Tıklama"), "mouse", t("Tıkla")],
+  yaz: [t("Klavyeyle yazıyor"), t("Klavyeyle yazdı"), t("Klavyeyle yazma"), "keyboard", t("Klavyeyle yaz")],
+  tus: [t("Tuşa basıyor"), t("Tuşa bastı"), t("Tuşa basma"), "keyboard", t("Tuşa bas")],
+  kaydir: [t("Kaydırıyor"), t("Kaydırdı"), t("Kaydırma"), "mouse"],
+  tarayici_git: [t("Siteye gidiyor"), t("Siteye gitti"), t("Siteye gitme"), "globe", t("Tarayıcıda aç")],
+  tarayici_oku: [
+    t("Açık sayfayı okuyor"), t("Açık sayfayı okudu"), t("Açık sayfayı okuma"), "globe", t("Açık sayfayı oku"),
+  ],
+  tarayici_tikla: [t("Sayfada tıklıyor"), t("Sayfada tıkladı"), t("Sayfada tıklama"), "mouse", t("Tıkla")],
+  tarayici_doldur: [t("Formu dolduruyor"), t("Formu doldurdu"), t("Form doldurma"), "keyboard", t("Doldur")],
+  tarayici_sekme: [t("Sekmelerle ilgileniyor"), t("Sekmelerle ilgilendi"), t("Sekmeler"), "globe"],
+  tarayici_indir: [t("İndiriyor"), t("İndirdi"), t("İndirme"), "download", t("İndir")],
+  gorev_zamanla: [t("Görev zamanlıyor"), t("Görevi zamanladı"), t("Görev zamanlama"), "clock", t("Görev zamanla")],
+  gorev_listele: [t("Görevlere bakıyor"), t("Görevlere baktı"), t("Görevler"), "clock"],
+  gorev_sil: [t("Görevi iptal ediyor"), t("Görevi iptal etti"), t("Görev iptali"), "clock", t("Görevi iptal et")],
+  alt_gorev: [t("Yardımcısı çalışıyor"), t("Yardımcısı bitirdi"), t("Yardımcı"), "branch", t("Alt görev")],
 };
 
 function toolNamed(name) {
@@ -57,8 +65,10 @@ function toolNamed(name) {
 /** "Dosyayı oku: C:\a.txt" satırında başlığın söylediği kısım yinelenmez; fazlası varsa satır aynen kalır. */
 function objectOf(line, verb) {
   if (!verb) return line;
-  if (line.startsWith(`${verb}: `)) return line.slice(verb.length + 2);
-  return line.startsWith(`${verb} (klasör: `) ? line.slice(verb.length + 2, -1) : line;
+  const colon = line.indexOf(": ");
+  if (line.slice(0, colon).trim() === verb) return line.slice(colon + 2); // Fransızcada ":" önünde boşluk olur
+  const [before, after] = t("Komut çalıştır (klasör: {folder})").split("{folder}");
+  return line.startsWith(before) ? t("klasör: {folder}", { folder: line.slice(before.length, -after.length) }) : line;
 }
 
 // --- konuşma --------------------------------------------------------------------------------
@@ -66,16 +76,15 @@ function objectOf(line, verb) {
 const CHUNK = 2000;
 const FRESH = 10; // belirerek gelen son parçaların sayısı
 const OUTCOMES = {
-  run: "çalışıyor",
-  side: "yardımcı",
-  ok: "bitti",
-  error: "hata",
-  denied: "reddedildi",
-  held: "istekte geçmiyor, modele yeniden soruldu",
-  stopped: "yarıda kaldı",
+  run: t("çalışıyor"),
+  side: t("yardımcı"),
+  ok: t("bitti"),
+  error: t("hata"),
+  denied: t("reddedildi"),
+  held: t("istekte geçmiyor, modele yeniden soruldu"),
+  again: t("atlandı"),
+  stopped: t("yarıda kaldı"),
 };
-const LEVELS = { bilgi: "", uyarı: "Uyarı: ", hata: "Hata: " };
-
 let log = $("log");
 let open = null; // yazılmakta olan cevap ya da düşünme
 let work = null; // art arda gelen adımların kutusu
@@ -95,6 +104,7 @@ const scrollToBottom = () => {
 // Yazma kutusu büyüyünce ya da yan bölüm açılınca son satır görünür kalsın.
 let isFollowing = true;
 $("scroller").addEventListener("scroll", () => (isFollowing = isAtBottom()));
+new ResizeObserver(fitHint).observe($("hint"));
 new ResizeObserver(() => isFollowing && scrollToBottom()).observe($("scroller"));
 
 const spoken = (name) => make("span", { className: "unseen who" }, name);
@@ -109,9 +119,31 @@ function append(kind, ...children) {
 
 const folded = (title, text) =>
   make("details", {}, make("summary", {}, title), make("pre", { tabIndex: 0 }, text));
-const showUser = (text) => append("user", spoken("Sen"), make("div", { className: "text" }, text));
+const showUser = (text) => append("user", spoken(t("Sen")), make("div", { className: "text" }, text));
 const showNote = (text, level = "bilgi") =>
   append(`note ${level}`, make("p", { className: "text" }, LEVELS[level] + text));
+
+const undoable = new Map(); // notun numarası ve yazısı -> sohbetteki satırı
+const noteKey = ({ number, text }) => `${number} ${text}`;
+
+/** Doti kendiliğinden not aldı: ne yazdığı görünür, tek basışla geri alınır. */
+function showRemembered({ number, text, before }) {
+  const takeBack = () => send({ type: "undo_note", number, text, before });
+  const node = button(t("Geri al"), takeBack, { className: "small-button", ariaLabel: labelled(t("Geri al"), text) });
+  const said = make("p", { className: "text" }, before ? t("Not değişti: {text}", { text }) : t("Not aldı: {text}", { text }));
+  append("note memory", icon("memory"), said, node);
+  undoable.set(noteKey({ number, text }), { said, node });
+}
+
+function showUndone(event) {
+  const line = undoable.get(noteKey(event));
+  if (!line) return; // düğmeye iki kez basıldı ya da sohbet değişti
+  undoable.delete(noteKey(event));
+  const { said, node } = line;
+  said.textContent = event.done ? t("Geri alındı: {text}", { text: event.text }) : t("Bu not sonradan değişti, dokunulmadı.");
+  if (node === document.activeElement) $("prompt").focus();
+  node.remove();
+}
 
 const answerEntry = (...children) => append("assistant", logo(), spoken("Doti"), ...children);
 const showAnswer = (text) => answerEntry(...formatted(text));
@@ -213,13 +245,15 @@ function keepingPlace(entry, work) {
 
 const seconds = (from) => {
   const spent = Math.max(1, Math.round((performance.now() - from) / 1000));
-  return spent < 60 ? `${spent} sn` : `${Math.floor(spent / 60)} dk ${spent % 60} sn`;
+  return spent < 60
+    ? t("{seconds} sn", { seconds: spent })
+    : t("{minutes} dk {seconds} sn", { minutes: Math.floor(spent / 60), seconds: spent % 60 });
 };
 
 function openWork() {
   closeOpen();
   if (work) return work;
-  const label = make("span", { className: "label" }, "Çalışıyor");
+  const label = make("span", { className: "label" }, t("Çalışıyor"));
   const time = make("span", { className: "time", ariaHidden: "true" }); // her saniye okunmasın
   const box = make("div", { className: "steps" });
   const node = make("details", { open: !isPast }, make("summary", {}, icon("chevron"), label, " ", time), box);
@@ -235,7 +269,7 @@ function closeWork() {
   work = null;
   const count = box.querySelectorAll(".tool").length;
   entry.dataset.state = "ok";
-  label.textContent = count ? `${count} adım` : "Düşündü";
+  label.textContent = count ? t("{count} adım", { count }) : t("Düşündü");
   time.textContent = isPast ? "" : seconds(from);
 }
 
@@ -278,12 +312,12 @@ function endStep(step, status, text = "") {
   setOutcome(step, status);
   if (!text.trim()) return;
   const first = text.trim().split("\n", 1)[0].slice(0, 160);
-  step.what.append(folded(`Sonuç: ${first}`, text));
+  step.what.append(folded(t("Sonuç: {first}", { first }), text));
 }
 
 function addThought(box) {
-  const thought = { doing: "Düşünüyor", done: "Düşündü", title: "Düşünme", picture: "spark" };
-  const text = make("details", {}, make("summary", {}, "Ne düşündü?"), box);
+  const thought = { doing: t("Düşünüyor"), done: t("Düşündü"), title: t("Düşünme"), picture: "spark" };
+  const text = make("details", {}, make("summary", {}, t("Ne düşündü?")), box);
   return addStep("thinking", thought, "run", text).entry;
 }
 
@@ -301,11 +335,11 @@ function settle() {
   closeWork();
 }
 
-function showItem({ kind, text, name, ok }) {
+function showItem({ kind, text, name, outcome }) {
   if (kind === "user") showUser(text);
   else if (kind === "assistant") showAnswer(text);
-  else if (kind === "tool") endStep(addTool(name, [], ""), ok ? "ok" : "error", text);
-  else append("summary", folded("Önceki konuşmanın özeti", text));
+  else if (kind === "tool") endStep(addTool(name, [], ""), outcome, text);
+  else append("summary", folded(t("Önceki konuşmanın özeti"), text));
 }
 
 /** Kayıtlar yeni bir kutuda hazırlanır: ekran okuyucu eski konuşmayı baştan sona okumasın. */
@@ -331,15 +365,16 @@ function showView() {
 }
 
 const IDEAS = [
-  ["pen", "Masaüstüne notlar.txt aç, içine alışveriş listesi yaz"],
-  ["search", "Bu hafta çıkan açık kaynak yapay zekâ modellerini araştır"],
-  ["folder", "İndirilenler klasörüme bak, nasıl düzenleyeceğimi söyle"],
-  ["window", "Hesap Makinesi'ni aç, 1250'nin yüzde 18'ini bul"],
+  ["pen", t("Masaüstüne notlar.txt aç, içine alışveriş listesi yaz")],
+  ["search", t("Bu hafta çıkan açık kaynak yapay zekâ modellerini araştır")],
+  ["folder", t("İndirilenler klasörüme bak, nasıl düzenleyeceğimi söyle")],
+  ["window", t("Hesap Makinesi'ni aç, 1250'nin yüzde 18'ini bul")],
 ];
 
 function fillIdeas() {
   const use = (text) => () => {
     $("prompt").value = text; // gönderilmez: kullanıcı önce okuyup değiştirebilir
+    isTyped = true;
     $("prompt").focus();
     showBusy();
   };
@@ -354,7 +389,14 @@ function fillIdeas() {
 // --- ne yapıyor -----------------------------------------------------------------------------
 
 const wave = new Wave($("wave"), $("composer"));
-let doing = { shape: "think", text: "Düşünüyor" };
+const VOICE = {
+  preparing: ["think", t("Mikrofon hazırlanıyor")],
+  listening: ["listen", t("Dinliyor. Bitirince düğmeye yeniden bas, vazgeçmek için Esc")],
+  writing: ["think", t("Söylediklerini yazıya çeviriyor")],
+};
+let voice = "off"; // mikrofonun durumu
+let isTyped = false; // söylenen yazıya çevrilirken kutuya yazıldı
+let doing = { shape: "think", text: t("Düşünüyor") };
 let busySince = 0;
 
 function nowDoing(shape, text) {
@@ -366,14 +408,17 @@ function showActivity() {
   const isBusy = Boolean(state?.busy);
   const isWaiting = waiting.length > 0;
   let { shape, text } = doing;
-  if (isWaiting) [shape, text] = ["wait", "Cevabını bekliyor"];
-  else if (!isBusy) [shape, text] = ["off", state?.provider === "yok" ? "Önce bir model seç" : ""];
-  else if (state.busy !== "Çalışıyor") [shape, text] = ["think", state.busy];
+  // Konuşma modeli dakikalarca iner; o sırada çalışan ajanın ne yaptığı görünmeli.
+  if (voice !== "off" && !isWaiting && !(voice === "preparing" && isBusy)) [shape, text] = VOICE[voice];
+  else if (isWaiting) [shape, text] = ["wait", t("Cevabını bekliyor")];
+  else if (!isBusy) [shape, text] = ["off", state?.provider === "yok" ? t("Önce bir model seç") : ""];
+  else if (state.busy !== "Çalışıyor") [shape, text] = ["think", state.busy_text];
   $("status").hidden = !text;
   if ($("activity").textContent !== text) $("activity").textContent = text;
-  if (text) light($("glow"), shape === "off" ? "wait" : shape);
-  wave.shape = isBusy || isWaiting ? shape : "off";
-  document.body.dataset.doing = isBusy || isWaiting ? shape : "off";
+  if (text) light($("glow"), { off: "wait", listen: "write" }[shape] ?? shape);
+  const isActive = isBusy || isWaiting || voice !== "off";
+  wave.shape = isActive ? shape : "off";
+  document.body.dataset.doing = isActive ? shape : "off";
 }
 
 function showTime() {
@@ -385,9 +430,45 @@ function showTime() {
 }
 setInterval(showTime, 1000);
 
+// --- mikrofon -------------------------------------------------------------------------------
+
+function showVoice({ stage, level }) {
+  if (stage === "listening") wave.hear(level);
+  if (stage === voice) return;
+  voice = stage;
+  isTyped = false;
+  const isOn = stage !== "off";
+  const name = !isOn ? t("Konuşarak yaz") : stage === "listening" ? t("Konuşmayı bitir") : t("Vazgeç");
+  Object.assign($("talk"), { ariaLabel: name, title: name, ariaPressed: String(isOn) });
+  $("talk").dataset.stage = stage;
+  showActivity();
+}
+
+/** Yazılmakta olan mesaj silinmez, söylenen sonuna eklenir. */
+function showHeard({ text, sends }) {
+  const box = $("prompt");
+  box.value = [box.value.trimEnd(), text].filter(Boolean).join(" ");
+  const { activeElement } = document;
+  const isElsewhere = settings.isSettingsOpen() || dialog || $("models").matches(":popover-open");
+  // Başka bir düğmede gezenin odağı alınmaz: basacağı Enter, okumadığı metni gönderirdi.
+  if (!isElsewhere && (activeElement === document.body || $("composer").contains(activeElement))) box.focus();
+  if (sends && !isTyped) sendPrompt(); // yarım kalan cümle gitmesin
+}
+$("prompt").addEventListener("input", () => (isTyped = true));
+
+const talk = (action) => send({ type: "talk", action });
+// Çift tıklamanın ikincisi sayılmaz: başlayan konuşmayı bitirir, bitirileni atardı.
+onClick("talk", ({ detail }) => detail < 2 && talk({ off: "start", listening: "finish" }[voice] ?? "cancel"));
+document.addEventListener("keydown", (event) => {
+  const isTaken = event.repeat || event.defaultPrevented || event.target.closest("select:open");
+  if (event.key !== "Escape" || isTaken || dialog || settings.isSettingsOpen() || $("models").matches(":popover-open")) return;
+  if (isNarrow.matches && !$("side").hidden) toggleSide(false); // dar pencerede sohbetin üstünü örter
+  else if (voice !== "off") talk("cancel");
+});
+
 function offerPlan(offered) {
   $("plan").hidden = !offered;
-  $("say").textContent = offered ? "Plan hazır. Uygulansın mı?" : "";
+  $("say").textContent = offered ? t("Plan hazır. Uygulansın mı?") : "";
   if (offered) guard($("plan"));
 }
 
@@ -408,7 +489,7 @@ function showProgress({ name, phase, done, total }) {
   if (isNew) $("progress").scrollTop = $("progress").scrollHeight;
   if (!total) return;
   Object.assign(bar, { max: total, value: done });
-  share.textContent = `%${Math.floor((100 * done) / total)}`;
+  share.textContent = t("%{percent}", { percent: Math.floor((100 * done) / total) });
 }
 
 function endProgress() {
@@ -419,7 +500,6 @@ function endProgress() {
 // --- izin ve soru pencereleri ---------------------------------------------------------------
 
 const DOUBLE_CLICK_MS = 300;
-const GUARD_MS = 600; // yanlışlıkla onay olmasın: o sırada başka yere tıklayan ya da yazan olabilir
 const guards = new WeakMap(); // kutunun kaçıncı beklemesinde olduğu
 const waiting = []; // cevap bekleyenler, en eskisi önde
 let dialog = null;
@@ -460,8 +540,8 @@ function showOldest() {
 function countWaiting() {
   const others = waiting.length - 1;
   dialog.querySelector(".waiting").textContent = others
-    ? `Sırada ${others} soru daha var.`
-    : "Sırada başka soru yok.";
+    ? t("Sırada {others} soru daha var.", { others })
+    : t("Sırada başka soru yok.");
 }
 
 /** Yalnızca ekrana çizilen süre sayılır: yeni açılan ya da görünmeyen pencerede düğmeler kapalı bekler. */
@@ -524,9 +604,9 @@ function questionFrame({ title, body, before = [], refuse, allowing, onRefuse })
     event.preventDefault();
     onRefuse();
   };
-  const box = make("div", { className: "body", tabIndex: 0, role: "group", ariaLabel: "Ayrıntılar" }, ...body);
+  const box = make("div", { className: "body", tabIndex: 0, role: "group", ariaLabel: t("Ayrıntılar") }, ...body);
   const allow = make("fieldset", {}, ...allowing);
-  const hint = make("p", { id: "read-first", className: "read", hidden: true }, "İzin verebilmek için sonuna kadar kaydır.");
+  const hint = make("p", { id: "read-first", className: "read", hidden: true }, t("İzin verebilmek için sonuna kadar kaydır."));
   if (body.length) openWhenRead(box, allow, hint);
   const canvas = make("canvas", { ariaHidden: "true" });
   const answers = make("div", { className: "answers" }, make("button", {}, refuse), stopButton(), allow);
@@ -557,7 +637,7 @@ function questionFrame({ title, body, before = [], refuse, allowing, onRefuse })
 }
 
 const stopButton = () =>
-  button("İşi durdur", () => send({ type: "stop" }), { className: "quiet", hidden: !state?.busy });
+  button(t("İşi durdur"), () => send({ type: "stop" }), { className: "quiet", hidden: !state?.busy });
 const warning = (text) => make("p", { className: "warning gist" }, text);
 
 function approvalDialog({ id, cards, warnings, rules }) {
@@ -566,20 +646,21 @@ function approvalDialog({ id, cards, warnings, rules }) {
     dismiss(id);
   };
   const kinds = [...new Set(cards.flatMap((card) => card.kinds))].join(", ");
-  const reason = make("input", { maxLength: 2000, autocomplete: "off", placeholder: "Boş kalabilir" });
-  const rule = make("p", { className: "rules exact" }, ...inOrder(`Hep izin verilirse eklenecek kural: ${rules.join(", ")}`));
+  const reason = make("input", { maxLength: 2000, autocomplete: "off", placeholder: t("Boş kalabilir") });
+  const added = t("Hep izin verilirse eklenecek kural: {rules}", { rules: rules.join(", ") });
+  const rule = make("p", { className: "rules exact" }, ...inOrder(added));
   const lasting = [
-    button("Bu oturumda hep", () => answer("session")),
-    button("Her zaman", () => answer("always")),
+    button(t("Bu oturumda hep"), () => answer("session")),
+    button(t("Her zaman"), () => answer("always")),
   ];
   return questionFrame({
-    title: `İzin gerekiyor: ${kinds}`,
+    title: t("İzin gerekiyor: {kinds}", { kinds }),
     body: [...warnings.map(warning), ...cards.map(showCard), ...(rules.length ? [rule] : [])],
-    before: [make("label", {}, make("span", {}, "Reddetme nedeni"), reason)],
-    refuse: "Reddet",
+    before: [make("label", {}, make("span", {}, t("Reddetme nedeni")), reason)],
+    refuse: t("Reddet"),
     allowing: [
       ...(rules.length ? lasting : []),
-      button("Bir kez izin ver", () => answer("once"), { className: "main" }),
+      button(t("Bir kez izin ver"), () => answer("once"), { className: "main" }),
     ],
     onRefuse: () => answer("deny", reason.value.trim().toWellFormed()),
   });
@@ -588,18 +669,18 @@ function approvalDialog({ id, cards, warnings, rules }) {
 function showCard({ kinds, summary, targets, beside, folder, hosts, details }) {
   const line = (text) => make("p", { className: "exact" }, ...inOrder(text));
   const detail = (text) => [
-    make("p", { className: "small" }, `Ayrıntı (${text.split("\n").length} satır):`),
+    make("p", { className: "small" }, t("Ayrıntı ({lines} satır):", { lines: text.split("\n").length })),
     make("pre", { tabIndex: 0 }, ...inOrder(text)),
   ];
   return make(
     "section",
     {},
-    make("p", { className: "exact gist" }, make("strong", {}, `${kinds.join(", ")}: `), ...inOrder(summary)),
+    make("p", { className: "exact gist" }, make("strong", {}, labelled(kinds.join(", "), "")), ...inOrder(summary)),
     ...targets.map((text) => make("p", { className: "exact target gist" }, ...inOrder(text))),
-    ...beside.map((text) => line(`Yanında yazan: ${text}`)),
-    ...(folder ? [line(`Klasör: ${folder}`)] : []),
+    ...beside.map((text) => line(t("Yanında yazan: {text}", { text }))),
+    ...(folder ? [line(t("Klasör: {folder}", { folder }))] : []),
     ...hosts.map((name) =>
-      warning(`Bağlanılacak site: ${name} (adında İngiliz alfabesinde olmayan harf var)`),
+      warning(t("Bağlanılacak site: {name} (adında İngiliz alfabesinde olmayan harf var)", { name })),
     ),
     ...details.flatMap(detail),
   );
@@ -618,15 +699,14 @@ function questionDialog({ id, text, about, body, files }) {
       ...(files.length ? [make("ul", { className: "files" }, ...sizes)] : []),
       ...(body ? [make("pre", {}, ...inOrder(body))] : []),
     ],
-    refuse: "Hayır",
-    allowing: [button("Evet", () => answer(true), { className: "main" })],
+    refuse: t("Hayır"),
+    allowing: [button(t("Evet"), () => answer(true), { className: "main" })],
     onRefuse: () => answer(false),
   });
 }
 
 // --- üst bölüm ------------------------------------------------------------------------------
 
-const LAST_USED = { id: "", name: "En son kullanılan" };
 const LETTERS = {
   openai: [14, 17, 17, 17, 14], // O
   gemini: [15, 16, 19, 17, 15], // G
@@ -634,21 +714,6 @@ const LETTERS = {
   grok: [17, 10, 4, 10, 17], // X
   uyumlu: [4, 4, 31, 4, 4], // +
 };
-
-/** Seçenekler değişmediyse dokunulmaz: açık liste her durum mesajında kapanmasın. */
-function fillSelect(select, choices) {
-  const wanted = JSON.stringify(choices);
-  if (select.dataset.choices === wanted) return;
-  select.dataset.choices = wanted;
-  const { value } = select;
-  select.replaceChildren(...choices.map(({ id, name }) => new Option(name, id)));
-  pick(select, value);
-}
-
-function pick(select, value) {
-  select.value = value;
-  if (select.selectedIndex < 0) select.selectedIndex = 0;
-}
 
 /** Kullanılan sağlayıcı önde, öbürleri arkasında durur. */
 function showFaces({ provider, providers }) {
@@ -661,37 +726,45 @@ function showFaces({ provider, providers }) {
 }
 
 function showState(next) {
+  // Süren iş ve uyarıları sayfayla birlikte gitmesin: yenilemek işin bitmesini bekler
+  const canReload = !next.busy && voice === "off" && !settings.isFilling();
+  if (next.language !== language && canReload && keepLanguage(next.language)) {
+    settings.keepPlace();
+    return location.reload(); // Python durumun tamamını yeniden gönderir
+  }
   const before = state;
   state = next;
-  document.title = `${next.title || "Yeni sohbet"} - Doti`;
-  $("title").textContent = next.title || "Yeni sohbet";
-  $("cloud").hidden = !next.is_cloud;
+  const title = next.title || t("Yeni sohbet");
+  document.title = `${title} - Doti`;
+  $("title").textContent = title;
+  for (const each of document.querySelectorAll(".cloud")) each.hidden = !next.is_cloud;
   const missing = next.provider === "yok" && !isOpening(next);
-  const none = missing ? "Model seçilmedi" : "Model hazırlanıyor";
-  const model = next.model ? `${next.provider_name}: ${next.model}` : none;
-  const maker = make("span", { className: "maker" }, `${next.provider_name}: `);
+  const none = missing ? t("Model seçilmedi") : t("Model hazırlanıyor");
+  const model = next.model ? labelled(next.provider_name, next.model) : none;
+  const maker = make("span", { className: "maker" }, labelled(next.provider_name, ""));
   $("model-name").replaceChildren(...(next.model ? [maker, next.model] : [model]));
-  $("model-pill").title = `${model} (değiştirmek için tıkla)`;
+  $("model-pill").title = t("{model} (değiştirmek için tıkla)", { model });
   showFaces(next);
-  const folder = `Klasör: ${next.folder}`;
+  const folder = t("Klasör: {folder}", { folder: next.folder });
   $("folder").lastElementChild.textContent = next.folder.split(/[\\/]/).filter(Boolean).at(-1) ?? next.folder;
-  Object.assign($("folder"), { ariaLabel: folder, title: `${folder}\nBaşka klasör seçmek için tıkla` });
+  Object.assign($("folder"), { ariaLabel: folder, title: `${folder}\n${t("Başka klasör seçmek için tıkla")}` });
   if (!next.can_undo && document.activeElement === $("undo")) $("prompt").focus();
   $("undo").disabled = !next.can_undo;
   $("version").textContent = `Doti ${next.version}`;
   $("where").textContent = whereItRuns(next);
+  if (!missing && document.activeElement === $("choose-model")) $("prompt").focus();
   $("choose-model").hidden = !missing;
   $("ideas").hidden = missing;
   showHint(next);
   fillSelect($("mode"), next.modes);
   showChosen();
-  fillSelect($("provider"), next.providers);
-  if (next.provider !== before?.provider) chooseProvider(next.provider);
+  settings.showSettings(next);
+  showModelState(next);
   markChat();
   if (next.busy && !before?.busy) {
     offerPlan(false);
     busySince = performance.now();
-    doing = { shape: "think", text: "Düşünüyor" };
+    doing = { shape: "think", text: t("Düşünüyor") };
   }
   showBusy();
 }
@@ -700,23 +773,33 @@ function showState(next) {
 const isOpening = ({ busy }) => busy === "Model açılıyor";
 
 function whereItRuns({ busy, provider, provider_name, is_cloud }) {
-  if (provider === "yok" && isOpening({ busy })) return "Model hazırlanıyor. İsteğini şimdiden yazabilirsin.";
-  if (provider === "yok") return "Başlamak için bir model gerekiyor.";
+  if (provider === "yok" && isOpening({ busy })) return t("Model hazırlanıyor. İsteğini şimdiden yazabilirsin.");
+  if (provider === "yok") return t("Başlamak için bir model gerekiyor.");
   return is_cloud
-    ? `Yazdıkların ve okunan dosyalar ${provider_name} sunucusuna gider.`
-    : "Model bu bilgisayarda çalışıyor.";
+    ? t("Yazdıkların ve okunan dosyalar {provider} sunucusuna gider.", { provider: provider_name })
+    : t("Model bu bilgisayarda çalışıyor.");
 }
 
 function showHint({ stop_key, show_key, tokens }) {
   const key = (name) => make("kbd", {}, name);
   $("hint").replaceChildren(
-    make("span", {}, key("Enter"), " gönderir, ", key("Shift+Enter"), " alt satır"),
+    make("span", {}, ...phrase("{send} gönderir, {newline} alt satır", { send: key("Enter"), newline: key("Shift+Enter") })),
     stop_key
-      ? make("span", {}, key(stop_key), " her yerde durdurur")
-      : make("span", { className: "missing" }, "Her pencerede çalışan durdurma kısayolu kullanılamıyor"),
-    ...(show_key ? [make("span", {}, key(show_key), " Doti'yi öne getirir")] : []),
-    make("span", { className: "tokens" }, `${tokens.toLocaleString("tr")} token`),
+      ? make("span", {}, ...phrase("{key} her yerde durdurur", { key: key(stop_key) }))
+      : make("span", { className: "missing" }, t("Her pencerede çalışan durdurma kısayolu kullanılamıyor")),
+    ...(show_key ? [make("span", {}, ...phrase("{key} Doti'yi öne getirir", { key: key(show_key) }))] : []),
+    make("span", { className: "tokens" }, t("{tokens} token", { tokens: tokens.toLocaleString(language) })),
   );
+  fitHint();
+}
+
+/** Tek satırda kalsın: alt satıra inerse yazma kutusu yerinden oynar. Önce Doti'yi getiren, sonra gönderen
+ * kısayol gizlenir; durdurma kısayolu hep yazar. Yazıların boyu dile göre değiştiği için ölçülür. */
+function fitHint() {
+  const [sends, stops, ...others] = $("hint").children;
+  const canHide = [...others.slice(0, -1), ...(sends ? [sends] : [])];
+  for (const part of canHide) part.hidden = false;
+  for (const part of canHide) if ($("hint").offsetHeight > stops.offsetHeight * 1.5) part.hidden = true;
 }
 
 /** Ekranda seçilmek istenen değil, geçerli olan durur: Python kabul edince yeni durumu gönderir. */
@@ -743,66 +826,14 @@ function showBusy() {
   showActivity();
 }
 
-/** "Model yükleniyor…" gibi süren bir işi bildiren not, iş bitince yanlış olur. */
+const PASSING = [t("Model yükleniyor…"), t("Görüntü dosyası yükleniyor…")];
+
+/** Süren bir işi bildiren not, iş bitince yanlış olur. */
 function dropPassing() {
-  for (const note of log.querySelectorAll(".note.bilgi")) if (note.textContent.endsWith("yükleniyor…")) note.remove();
+  for (const note of log.querySelectorAll(".note.bilgi")) if (PASSING.includes(note.textContent)) note.remove();
 }
-
-function chooseProvider(id) {
-  pick($("provider"), id);
-  fillSelect($("model"), [LAST_USED]);
-}
-
-function showModels({ provider, current, items }) {
-  if (provider !== $("provider").value) return; // bu arada başka sağlayıcı seçildi
-  fillSelect($("model"), [LAST_USED, ...items]);
-  pick($("model"), current);
-}
-
-const listModels = () => send({ type: "list_models", provider: $("provider").value });
 
 // --- listeler -------------------------------------------------------------------------------
-
-/** Liste yenilenince klavyeyle gezen yerini kaybetmesin; seçili satır silindiyse yakınındakine geçilir. */
-function fillList(id, items) {
-  const list = $(id);
-  const key = list.contains(document.activeElement) ? document.activeElement.dataset.key : "";
-  list.replaceChildren(...(items.length ? items : [make("li", { className: "none" }, "Yok")]));
-  if (!key) return;
-  const same = [...list.querySelectorAll("button")].find((each) => each.dataset.key === key);
-  (same ?? list.closest("details")?.querySelector("summary") ?? $("new-chat")).focus();
-}
-
-function keyed(key, node) {
-  node.dataset.key = key;
-  return node;
-}
-
-/** Silinen geri gelmez; ilk basış yalnızca sorar, çift tıklama da ilk basıştır. */
-function deleteButton(what, command) {
-  let askedAt = 0;
-  const name = (label) => {
-    node.textContent = label;
-    node.ariaLabel = `${label}: ${what}`;
-    node.classList.toggle("sure", label !== "Sil");
-  };
-  const press = ({ timeStamp }) => {
-    if (node.textContent === "Sil") {
-      askedAt = timeStamp;
-      return name("Silinsin mi?");
-    }
-    if (timeStamp - askedAt < GUARD_MS) return;
-    name("Sil");
-    send(command);
-  };
-  const node = button("", press, { className: "delete" });
-  node.addEventListener("blur", () => name("Sil"));
-  name("Sil");
-  return keyed(JSON.stringify(command), node);
-}
-
-const numbered = (type) => ({ number, text }) =>
-  make("li", {}, make("span", {}, text), deleteButton(text, { type, number }));
 
 const showChat = ({ id, title, when }) =>
   make(
@@ -813,23 +844,6 @@ const showChat = ({ id, title, when }) =>
     deleteButton(title, { type: "delete_chat", id }),
   );
 
-const showServer = ({ name, where, is_open }) =>
-  make(
-    "li",
-    { className: is_open ? "on" : "off" },
-    make("span", {}, `${name} (${is_open ? "bağlı" : "bağlı değil"}): ${where}`),
-    deleteButton(name, { type: "delete_server", name }),
-  );
-
-const showKey = ({ name, title, exists, url }) =>
-  make(
-    "li",
-    { className: exists ? "on" : "off" },
-    make("span", {}, `${title}: ${exists ? "kayıtlı" : "yok"}`),
-    ...(url ? [link("Anahtar al", url)] : []),
-    ...(exists ? [deleteButton(`${title} anahtarı`, { type: "delete_key", name })] : []),
-  );
-
 function markChat() {
   for (const each of $("chats").querySelectorAll("button")) {
     each.ariaCurrent = each.dataset.key === `chat:${state?.chat}` ? "true" : null;
@@ -837,21 +851,12 @@ function markChat() {
 }
 
 function showLists(lists) {
-  fillList("chats", lists.chats.map(showChat));
+  fillList($("chats"), lists.chats.map(showChat), $("new-chat"));
   markChat();
   if (!lists.chats.length && document.activeElement === $("delete-chats")) $("new-chat").focus();
   $("delete-chats").hidden = !lists.chats.length;
-  fillList("notes", lists.notes.map(numbered("delete_note")));
-  fillList("jobs", lists.jobs.map(numbered("delete_job")));
-  fillList("servers", lists.servers.map(showServer));
-  fillList("keys", lists.keys.map(showKey));
-  fillSelect($("key-name"), lists.keys.map(({ name, title }) => ({ id: name, name: title })));
-  for (const id of ["allow", "session", "ask", "deny"]) {
-    fillList(id, lists[id].map((rule) => make("li", {}, rule)));
-  }
-  // Varsayılan değer değişir: kullanıcının o sırada yazdığı silinmez.
-  $("address-form").elements.url.defaultValue = lists.address;
-  $("address-form").elements.model.defaultValue = lists.address_model;
+  settings.showSettingLists(lists);
+  fillModels(lists);
 }
 
 // --- Python'dan gelenler --------------------------------------------------------------------
@@ -868,15 +873,15 @@ const handlers = new Map(
     text({ text }) {
       write("text", text);
       wave.feed(text.length);
-      nowDoing("write", "Yazıyor");
+      nowDoing("write", t("Yazıyor"));
     },
     thinking({ text }) {
       write("thinking", text);
-      nowDoing("think", "Düşünüyor");
+      nowDoing("think", t("Düşünüyor"));
     },
     tool_draft({ name }) {
       closeOpen();
-      nowDoing("work", `${toolNamed(name).title} hazırlanıyor`);
+      nowDoing("work", t("{tool} hazırlanıyor", { tool: toolNamed(name).title }));
     },
     tool_start({ id, name, lines, side }) {
       const step = addTool(name, lines, side ? "side" : "run");
@@ -886,9 +891,18 @@ const handlers = new Map(
     tool_end({ id, name, outcome, text }) {
       endStep(running.get(id) ?? addTool(name, [], ""), outcome, text);
       running.delete(id);
-      nowDoing("think", "Düşünüyor");
+      nowDoing("think", t("Düşünüyor"));
     },
-    note: ({ text, level }) => showNote(text, level),
+    note({ text, level }) {
+      const isHidden = settings.isSettingsOpen();
+      if (isHidden) settings.tell(text, level);
+      // Süren işin notu, uyarılar ve hatalar sohbette de kalır: ayarlardaki birazdan kaybolur. Yazılmakta
+      // olan cevabı ise ayarda yapılan işin notu bölmez.
+      const isDoing = state?.busy && open?.kind !== "text";
+      if (!isHidden || isDoing || level !== "bilgi") showNote(text, level);
+    },
+    remembered: showRemembered,
+    note_undone: showUndone,
     turn_end({ note, plan }) {
       settle();
       if (note) showNote(note);
@@ -899,7 +913,10 @@ const handlers = new Map(
     closed: ({ id }) => dismiss(id),
     progress: showProgress,
     progress_end: endProgress,
-    models: showModels,
+    models: settings.showModels,
+    voice: showVoice,
+    heard: showHeard,
+    update: settings.showUpdate,
   }),
 );
 
@@ -923,17 +940,6 @@ host.addEventListener("message", ({ data: events }) => {
 
 // --- düğmeler ve formlar --------------------------------------------------------------------
 
-const onClick = (id, action) => $(id).addEventListener("click", action);
-
-function onSubmit(id, action) {
-  $(id).addEventListener("submit", (event) => {
-    event.preventDefault();
-    const form = event.target;
-    const values = Object.fromEntries([...new FormData(form)].map(([name, value]) => [name, value.trim().toWellFormed()]));
-    action(values, form);
-  });
-}
-
 const MAX_TEXT = 200_000; // protocol.py ile aynı
 
 /** İstek reddedileceği baştan belliyse yazılan metin kutuda kalır. */
@@ -943,9 +949,10 @@ function sendPrompt() {
   const box = $("prompt");
   const text = box.value.trim().toWellFormed(); // yarım emoji köprüden geçmiyor
   if (!text || !canSend()) return;
-  box.setCustomValidity(text.length > MAX_TEXT ? "Mesaj çok uzun: en fazla 200.000 karakter olabilir." : "");
+  box.setCustomValidity(text.length > MAX_TEXT ? t("Mesaj çok uzun: en fazla {limit} karakter olabilir.", { limit: MAX_TEXT.toLocaleString(language) }) : "");
   if (!box.reportValidity()) return;
   send({ type: "send", text });
+  settings.dropDraft(); // güncelleme başlamadıysa eskisi bir gün geri gelmesin
   wave.burst($("send"));
   box.value = "";
   box.focus();
@@ -953,28 +960,18 @@ function sendPrompt() {
 
 const isNarrow = window.matchMedia("(max-width: 1000px)");
 
-/** Dar pencerede iki yan bölüm konuşmanın üstüne açılır; ikisi birden sığmaz. */
-function togglePanel(id, isOpen = $(id).hidden) {
-  const other = id === "side" ? "settings" : "side";
-  if (isOpen && isNarrow.matches && !$(other).hidden) togglePanel(other, false);
-  const hadFocus = $(id).contains(document.activeElement);
-  $(id).hidden = !isOpen;
-  $(`${id}-toggle`).ariaExpanded = String(isOpen);
-  if (!isOpen && hadFocus) $(`${id}-toggle`).focus();
-  if (isOpen && isNarrow.matches) $(id).querySelector("button").focus(); // arkada kalan düğmelerde gezilmesin
+/** Dar pencerede sohbet listesi konuşmanın üstüne açılır. */
+function toggleSide(isOpen = $("side").hidden) {
+  const hadFocus = $("side").contains(document.activeElement);
+  $("side").hidden = !isOpen;
+  $("side-toggle").ariaExpanded = String(isOpen);
+  if (!isOpen && hadFocus) $("side-toggle").focus();
+  if (isOpen && isNarrow.matches) $("side").querySelector("button").focus(); // arkada kalan düğmelerde gezilmesin
 }
 
-/** Dar pencerede konuşmaya dönülünce üstündeki bölüm kapanır. */
+/** Dar pencerede konuşmaya dönülünce üstündeki liste kapanır. */
 function uncover() {
-  if (!isNarrow.matches) return;
-  togglePanel("side", false);
-  togglePanel("settings", false);
-}
-
-function openModelSettings() {
-  togglePanel("settings", true);
-  $("model-settings").open = true;
-  $("provider").focus();
+  if (isNarrow.matches) toggleSide(false);
 }
 
 /** Renk halkası imlecin girdiği yerden yayılır. */
@@ -1004,26 +1001,22 @@ $("prompt").addEventListener("keydown", (event) => {
   sendPrompt();
 });
 onClick("stop", () => send({ type: "stop" }));
-onClick("side-toggle", () => togglePanel("side"));
-onClick("settings-toggle", () => togglePanel("settings"));
-onClick("settings-close", () => togglePanel("settings", false));
-onClick("model-pill", openModelSettings);
-onClick("choose-model", openModelSettings);
-for (const id of ["side", "settings"]) {
-  for (const node of [$(id), $(`${id}-toggle`)]) {
-    node.addEventListener("keydown", ({ key, target }) => {
-      const isClosingList = target.closest("select:open");
-      if (key === "Escape" && !isClosingList && !$(id).hidden) togglePanel(id, false);
-    });
-  }
+onClick("side-toggle", () => toggleSide());
+onClick("settings-toggle", () => settings.openSettings());
+onClick("choose-model", chooseModel);
+for (const id of ["side", "side-toggle"]) {
+  $(id).addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || $("side").hidden) return;
+    event.preventDefault(); // aynı tuş konuşmadan da vazgeçirmesin
+    toggleSide(false);
+  });
 }
 $("stage").addEventListener("pointerdown", ({ target }) => target.closest("[aria-expanded]") || uncover());
-isNarrow.addEventListener("change", () => togglePanel("side", !isNarrow.matches));
+isNarrow.addEventListener("change", () => toggleSide(!isNarrow.matches));
 onClick("new-chat", () => send({ type: "new_chat" }));
 onClick("undo", () => send({ type: "undo" }));
 onClick("folder", () => send({ type: "pick_folder" }));
 onClick("delete-chats", () => send({ type: "delete_chat", id: "" }));
-onClick("list-models", listModels);
 onClick("plan", ({ target }) => {
   if (!target.matches("button:enabled")) return;
   if (target.value) send({ type: "run_plan", mode: target.value });
@@ -1039,30 +1032,9 @@ $("thinking").addEventListener("change", ({ target }) => {
   send({ type: "set_thinking", on: target.checked });
   showChosen();
 });
-$("provider").addEventListener("change", ({ target }) => {
-  chooseProvider(target.value);
-  listModels();
-});
-
-onSubmit("model-form", ({ provider, model }) => send({ type: "use_model", provider, model }));
-onSubmit("key-form", ({ name, key }, form) => {
-  send({ type: "set_key", name, key });
-  form.elements.key.value = "";
-});
-onSubmit("address-form", ({ url, model }, form) => {
-  send({ type: "set_address", url, model });
-  form.reset();
-});
-onSubmit("note-form", ({ text }, form) => {
-  send({ type: "add_note", text });
-  form.reset();
-});
-onSubmit("server-form", ({ name, target, args }, form) => {
-  const lines = args.split("\n").map((each) => each.trim());
-  send({ type: "add_server", name, target, args: lines.filter(Boolean) });
-  form.reset();
-});
 
 fillIdeas();
-if (!isNarrow.matches) togglePanel("side", true);
+if (!isNarrow.matches) toggleSide(true);
+settings.restoreDraft();
+settings.restorePlace();
 send({ type: "ready" });

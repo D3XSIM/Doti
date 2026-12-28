@@ -26,6 +26,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 from send2trash import send2trash
 
+from doti.core.language import date_text, decimal, labelled, old_file_encoding, t
 from doti.core.links import SeenLinks
 from doti.core.paths import (
     alias_folder,
@@ -55,7 +56,8 @@ MAX_READ_CHARS = 16_000
 MAX_PDF_BYTES = 100 * 1024 * 1024
 MIN_REPORT_CHARS = 300  # daha kısa yazı rapor sayılmaz
 _SITE_NAME = re.compile(
-    r"(?i)(?:[\w-]+\.)+(?:com|net|org|edu|gov|info|biz|io|app|dev|co|shop|online|site|store|blog|tv|tr)"
+    r"(?i)(?:[\w-]+\.)+(?:com|net|org|edu|gov|info|biz|io|app|dev|co|shop|online|site|store|blog|tv|eu"
+    r"|tr|de|at|ch|es|mx|ar|fr|be|br|pt|ru|cn|uk)"
 )
 _REPORT_SUFFIXES = (".txt", ".md", ".html", ".htm")
 MAX_DETAIL_CHARS = 8_000
@@ -95,15 +97,19 @@ class TextFile:
 
     @property
     def label(self) -> str:
-        return f"{self.codec} (BOM'lu)" if self.bom else self.codec
+        return t("{codec} (BOM'lu)", codec=self.codec) if self.bom else self.codec
 
     def encode(self, text: str) -> bytes:
         try:
             return self.bom + text.encode(self.codec)
         except UnicodeEncodeError as exc:
             raise ToolError(
-                f"Dosyanın kodlaması {self.codec}; şu karakter bu kodlamada yok: {text[exc.start]!r}. "
-                "Bu karakteri kullanmadan dene."
+                t(
+                    "Dosyanın kodlaması {codec}; şu karakter bu kodlamada yok: {text!r}. Bu "
+                    "karakteri kullanmadan dene.",
+                    codec=self.codec,
+                    text=text[exc.start],
+                )
             ) from exc
 
 
@@ -120,11 +126,11 @@ def decode_text(data: bytes) -> TextFile | None:
             return None
         with contextlib.suppress(UnicodeDecodeError):
             return TextFile(data.decode("utf-8"), "utf-8")
-        text = data.decode("cp1254")
+        text = data.decode(codec := old_file_encoding())
     except UnicodeDecodeError:
         return None
     controls = sum(c < " " and c not in "\t\r\n\f\x1b" for c in text)
-    return None if controls * 100 > len(text) else TextFile(text, "cp1254")
+    return None if controls * 100 > len(text) else TextFile(text, codec)
 
 
 def _starts_as_utf8(path: Path) -> bool:
@@ -144,15 +150,25 @@ def _load_text(path: Path, max_bytes: int, ctx: ToolContext) -> tuple[bytes, Tex
     if size > max_bytes:
         encoding = " -Encoding UTF8" if _starts_as_utf8(path) else ""
         raise ToolError(
-            f"Dosya çok büyük ({human_size(size)}): {path}. Bir bölümünü komut_calistir ile al: "
-            f"Get-Content -LiteralPath '{path}' -TotalCount 100{encoding}"
+            t(
+                "Dosya çok büyük ({size}): {path}. Bir bölümünü komut_calistir ile al: "
+                "Get-Content -LiteralPath '{path}' -TotalCount 100{encoding}",
+                size=human_size(size),
+                path=path,
+                encoding=encoding,
+            )
         )
     data = path.read_bytes()
     decoded = decode_text(data)
     if decoded is None:
         raise ToolError(
-            f"Bu bir metin dosyası değil ({path.suffix or 'uzantısız'}, {human_size(size)}): {path}. "
-            "Kullanıcıya göstermek için uygulama_ac kullan."
+            t(
+                "Bu bir metin dosyası değil ({suffix}, {size}): {path}. Kullanıcıya göstermek "
+                "için uygulama_ac kullan.",
+                suffix=path.suffix or t("uzantısız"),
+                size=human_size(size),
+                path=path,
+            )
         )
     return data, decoded
 
@@ -165,7 +181,13 @@ def _is_pdf(path: Path, ctx: ToolContext) -> bool:
 
 def _load_pdf(path: Path) -> _extract.Page:
     if (size := path.stat().st_size) > MAX_PDF_BYTES:
-        raise ToolError(f"PDF çok büyük ({human_size(size)}): {path}. uygulama_ac ile açabilirsin.")
+        raise ToolError(
+            t(
+                "PDF çok büyük ({size}): {path}. uygulama_ac ile açabilirsin.",
+                size=human_size(size),
+                path=path,
+            )
+        )
     return _extract.read_pdf(path.read_bytes())
 
 
@@ -189,18 +211,18 @@ def _site_hint(name: str) -> str:
     """Model "havam.com'dan bak" isteğindeki siteyi dosya sanıp bütün klasörlerde arayabiliyor."""
     if not _SITE_NAME.fullmatch(name):
         return ""
-    return f" {name} bir site adıysa dosyalarda arama, sayfa_oku ile aç."
+    return t(" {name} bir site adıysa dosyalarda arama, sayfa_oku ile aç.", name=name)
 
 
 def human_size(size: int) -> str:
     if size < 1024:
-        return f"{size} bayt"
+        return t("{size} bayt", size=size)
     value = float(size)
     for unit in ("KB", "MB", "GB"):
         value /= 1024
         if value < 1024 or unit == "GB":
             break
-    return f"{value:.1f} {unit}".replace(".", ",")
+    return f"{decimal(f'{value:.1f}')} {unit}"
 
 
 @contextmanager
@@ -211,16 +233,21 @@ def _os_errors(path: Path) -> Iterator[None]:
         raise ToolError(str(exc)) from exc
     except PermissionError as exc:
         raise ToolError(
-            f"Erişim engellendi: {path}. Dosya başka bir programda açık, salt okunur ya da korumalı "
-            "olabilir; bu klasörde iznin de olmayabilir."
+            t(
+                "Erişim engellendi: {path}. Dosya başka bir programda açık, salt okunur ya da "
+                "korumalı olabilir; bu klasörde iznin de olmayabilir.",
+                path=path,
+            )
         ) from exc
     except OSError as exc:
-        raise ToolError(f"İşlem başarısız: {path} ({disk_error(exc)})") from exc
+        raise ToolError(t("İşlem başarısız: {path} ({exc})", path=path, exc=disk_error(exc))) from exc
 
 
 async def _change(work: Callable[[threading.Event], str]) -> ToolResult:
     """Değişiklik yapan iş; iptalde yarıda bırakılmaz, sonucu iptalin notuna yazılır."""
-    return ToolResult(await finish_in_thread(work, lambda text: f"İptal geldiğinde iş bitmişti. {text}"))
+    return ToolResult(
+        await finish_in_thread(work, lambda text: t("İptal geldiğinde iş bitmişti. {text}", text=text))
+    )
 
 
 def _find(text: str, ctx: ToolContext) -> Path:
@@ -238,12 +265,14 @@ def _require_exists(path: Path, ctx: ToolContext) -> None:
     if os.path.lexists(path):  # hedefi silinmiş bir bağlantının kendisi hâlâ vardır
         return
     if is_gone(path, ctx.removed):  # benzer adlar söylenseydi model onlardan birini silebilirdi
-        raise ToolError(f"Bu öğe bu oturumda zaten silindi ya da taşındı: {path}")
+        raise ToolError(t("Bu öğe bu oturumda zaten silindi ya da taşındı: {path}", path=path))
     similar = _similar_names(path, ctx.may_read)
     if not similar and (hint := _site_hint(path.name)):
-        raise ToolError(f"Bulunamadı: {path}.{hint}")
-    names = f" Benzer adlar: {', '.join(similar)}." if similar else ""
-    raise ToolError(f"Bulunamadı: {path}.{names} Yerini bilmiyorsan dosya_ara kullan.")
+        raise ToolError(t("Bulunamadı: {path}.{hint}", path=path, hint=hint))
+    names = t(" Benzer adlar: {similar}.", similar=", ".join(similar)) if similar else ""
+    raise ToolError(
+        t("Bulunamadı: {path}.{names} Yerini bilmiyorsan dosya_ara kullan.", path=path, names=names)
+    )
 
 
 def _similar_names(path: Path, may_read: Callable[[Path], bool]) -> list[str]:
@@ -260,18 +289,18 @@ def _similar_names(path: Path, may_read: Callable[[Path], bool]) -> list[str]:
 def _require_file(path: Path, ctx: ToolContext) -> None:
     _require_exists(path, ctx)
     if path.is_dir():
-        raise ToolError(f"Bu bir klasör: {path}. İçini görmek için klasor_listele kullan.")
+        raise ToolError(t("Bu bir klasör: {path}. İçini görmek için klasor_listele kullan.", path=path))
 
 
 def _require_folder(path: Path, ctx: ToolContext) -> None:
     _require_exists(path, ctx)
     if not path.is_dir():
-        raise ToolError(f"Bu bir klasör değil, dosya: {path}")
+        raise ToolError(t("Bu bir klasör değil, dosya: {path}", path=path))
 
 
 def _refuse_protected(path: Path) -> None:
     if is_protected(path):
-        raise ToolError(f"Bu klasör taşınamaz ve silinemez: {path}")
+        raise ToolError(t("Bu klasör taşınamaz ve silinemez: {path}", path=path))
 
 
 def _by_type(path: Path, file: str, folder: str, link: str) -> str:
@@ -284,7 +313,9 @@ def _by_type(path: Path, file: str, folder: str, link: str) -> str:
 def _clip(text: str, limit: int = MAX_DETAIL_CHARS) -> str:
     if len(text) <= limit:
         return text
-    return f"{text[:limit]}\n… ({len(text) - limit} karakter daha var, gösterilmedi)"
+    return t(
+        "{text}\n… ({count} karakter daha var, gösterilmedi)", text=text[:limit], count=len(text) - limit
+    )
 
 
 def _diff(old: str, new: str, path: Path) -> list[str]:
@@ -297,22 +328,25 @@ def _diff(old: str, new: str, path: Path) -> list[str]:
         before, after = before[:-tail], after[:-tail]
     if len(before) + len(after) > MAX_DIFF_LINES:
         return []
+    names = f"{t('eski')}/{path.name}", f"{t('yeni')}/{path.name}"
     diff = [
         re.sub(r"(?<=[-+])\d+", lambda m: str(int(m[0]) + skipped), line) if line.startswith("@@") else line
-        for line in difflib.unified_diff(before, after, f"eski/{path.name}", f"yeni/{path.name}", lineterm="")
+        for line in difflib.unified_diff(before, after, *names, lineterm="")
     ]
-    return diff or ["(satırlarda fark yok)"]
+    return diff or [t("(satırlarda fark yok)")]
 
 
 def _overwrite_detail(old: str, new: str, path: Path) -> str:
     diff = _diff(old, new, path)
     if not diff:
-        return _clip(f"(Değişiklik fark göstermek için çok uzun. Yeni içerik:)\n{new}")
+        return _clip(t("(Değişiklik fark göstermek için çok uzun. Yeni içerik:)\n{new}", new=new))
     if len("\n".join(diff)) > MAX_DETAIL_CHARS:
         # Farkta silinen satırlar önce gelir; onlar da kalsaydı yazılacak metin kesilip görünmezdi.
         header, body = diff[:2], diff[2:]
         removed = sum(line.startswith("-") for line in body)
-        note = f"(Fark çok uzun, yalnızca yeni satırlar gösteriliyor. Silinen: {removed} satır)"
+        note = t(
+            "(Fark çok uzun, yalnızca yeni satırlar gösteriliyor. Silinen: {removed} satır)", removed=removed
+        )
         diff = [*header, note, *(line for line in body if line.startswith(("+", "@@")))]
     return _clip("\n".join(diff))
 
@@ -326,7 +360,9 @@ def _same_lines(before: list[str], after: list[str]) -> int:
 def _write_verified(ctx: ToolContext, path: Path, old: bytes | None, new: bytes) -> None:
     def require_unchanged() -> None:
         if (path.read_bytes() if path.exists() else None) != old:
-            raise ToolError(f"Dosya bu arada değişti, üzerine yazılmadı: {path}. Yeniden okuyup dene.")
+            raise ToolError(
+                t("Dosya bu arada değişti, üzerine yazılmadı: {path}. Yeniden okuyup dene.", path=path)
+            )
 
     created = missing_parents(path)
     with _os_errors(path), ctx.undo.writing(ctx.session_id, path, old, new):
@@ -337,11 +373,17 @@ def _write_verified(ctx: ToolContext, path: Path, old: bytes | None, new: bytes)
             remove_empty_dirs(created)
             raise
     if path.read_bytes() != new:
-        raise ToolError(f"Dosya yazıldı ama diskteki içerik beklenenden farklı: {path}")
+        raise ToolError(t("Dosya yazıldı ama diskteki içerik beklenenden farklı: {path}", path=path))
 
 
 def _written_text(verb: str, path: Path, data: bytes, line_count: int) -> str:
-    return f"{verb}: {path} ({human_size(len(data))}, {line_count} satır). Diskten okunup doğrulandı."
+    return t(
+        "{verb}: {path} ({count}, {line_count} satır). Diskten okunup doğrulandı.",
+        verb=verb,
+        path=path,
+        count=human_size(len(data)),
+        line_count=line_count,
+    )
 
 
 # --- okuma ----------------------------------------------------------------------------------
@@ -360,7 +402,7 @@ class ReadTool(Tool[ReadArgs]):
 
     def describe(self, args: ReadArgs, ctx: ToolContext) -> list[Action]:
         path = _find(args.yol, ctx)
-        return [Action(ActionKind.READ, str(path), f"Dosyayı oku: {path}")]
+        return [Action(ActionKind.READ, str(path), t("Dosyayı oku: {path}", path=path))]
 
     async def run(self, args: ReadArgs, ctx: ToolContext) -> ToolResult:
         return ToolResult(await _extract.in_time(self._read, args, ctx), quoted=True)
@@ -377,19 +419,38 @@ class ReadTool(Tool[ReadArgs]):
             size = human_size(path.stat().st_size)
         lines = _lines(text)
         if not lines:
-            return f"{path} boş ({size})."
+            return t("{path} boş ({size}).", path=path, size=size)
         if args.baslangic > len(lines):
-            raise ToolError(f"Dosyada {len(lines)} satır var; baslangic={args.baslangic} çok büyük.")
+            raise ToolError(
+                t(
+                    "Dosyada {count} satır var; baslangic={baslangic} çok büyük.",
+                    count=len(lines),
+                    baslangic=args.baslangic,
+                )
+            )
         first = args.baslangic - 1
         shown, cut = _fit(lines[first : first + args.satir])
         last = first + len(shown)
         info = f"{size}, {label}"
-        header = f"{path} ({info}), satır {first + 1}-{last} / {len(lines)}:"
+        header = t(
+            "{path} ({info}), satır {first}-{last} / {count}:",
+            path=path,
+            info=info,
+            first=first + 1,
+            last=last,
+            count=len(lines),
+        )
         notes = []
         if cut:
-            notes.append(f"[{last}. satır çok uzun, yalnızca ilk {MAX_READ_CHARS} karakteri gösterildi]")
+            notes.append(
+                t(
+                    "[{last}. satır çok uzun, yalnızca ilk {max_read_chars} karakteri gösterildi]",
+                    last=last,
+                    max_read_chars=MAX_READ_CHARS,
+                )
+            )
         if last < len(lines):
-            notes.append(f"[Dosya bitmedi. Devamı için baslangic={last + 1} ver.]")
+            notes.append(t("[Dosya bitmedi. Devamı için baslangic={last} ver.]", last=last + 1))
         return "\n".join([header, *shown, *notes])
 
 
@@ -426,15 +487,16 @@ class WriteTool(Tool[WriteArgs]):
         path = resolve_path(args.yol, ctx.cwd)
         self._refuse_format(path)
         _ask_for_sources(args.icerik, path, ctx)
-        summary, detail = f"Yeni dosya oluştur: {path}", _clip(args.icerik)
+        summary, detail = t("Yeni dosya oluştur: {path}", path=path), _clip(args.icerik)
         if not ctx.may_read(path):
-            replaces = " (varsa bütün içeriği değişir)" if args.uzerine_yaz else ""
-            summary = f"Dosyaya yaz{replaces}: {path}"
+            summary = t("Dosyaya yaz: {path}", path=path)
+            if args.uzerine_yaz:
+                summary = t("Dosyaya yaz (varsa bütün içeriği değişir): {path}", path=path)
         else:
             with _os_errors(path):
                 old = self._current(args, path)
             if old is not None:
-                summary = f"Dosyanın bütün içeriğini değiştir: {path}"
+                summary = t("Dosyanın bütün içeriğini değiştir: {path}", path=path)
                 if decoded := decode_text(old):
                     detail = _overwrite_detail(decoded.text, args.icerik, path)
                     detail += _encode_like(old, args.icerik, path)[1]
@@ -450,31 +512,41 @@ class WriteTool(Tool[WriteArgs]):
             old = self._current(args, path)
         data, note = _encode_like(old or b"", args.icerik, path)
         _write_verified(ctx, path, old, data)
-        verb = "Dosya oluşturuldu" if old is None else "Dosyanın içeriği değiştirildi"
+        verb = t("Dosya oluşturuldu") if old is None else t("Dosyanın içeriği değiştirildi")
         return _written_text(verb, path, data, len(_lines(args.icerik))) + note
 
     @staticmethod
     def _refuse_format(path: Path) -> None:
         if path.suffix.lower() in _NOT_TEXT_SUFFIXES:
             raise ToolError(
-                f"dosya_yaz yalnızca düz metin yazar; {path.suffix} dosyası bozuk olur. "
-                ".txt, .md, .html ya da .csv kullan."
+                t(
+                    "dosya_yaz yalnızca düz metin yazar; {suffix} dosyası bozuk olur. .txt, .md, "
+                    ".html ya da .csv kullan.",
+                    suffix=path.suffix,
+                )
             )
 
     @staticmethod
     def _current(args: WriteArgs, path: Path) -> bytes | None:
         """Yazmaya engel yoksa dosyanın şimdiki içeriği; dosya yoksa None."""
         if path.is_dir():
-            raise ToolError(f"Burada aynı adda bir klasör var: {path}. Yola dosya adını da ekle.")
+            raise ToolError(
+                t("Burada aynı adda bir klasör var: {path}. Yola dosya adını da ekle.", path=path)
+            )
         if not path.exists():
             return None
         if not args.uzerine_yaz:
             raise ToolError(
-                f"Dosya zaten var: {path}. Bir bölümünü değiştirmek için dosya_duzenle kullan; "
-                "bütün içeriği değiştirmek istiyorsan uzerine_yaz=true ver."
+                t(
+                    "Dosya zaten var: {path}. Bir bölümünü değiştirmek için dosya_duzenle "
+                    "kullan; bütün içeriği değiştirmek istiyorsan uzerine_yaz=true ver.",
+                    path=path,
+                )
             )
         if path.stat().st_size > MAX_BLOB_BYTES:
-            raise ToolError(f"Dosya çok büyük, geri alma kopyası tutulamaz: {path}. Başka bir ad kullan.")
+            raise ToolError(
+                t("Dosya çok büyük, geri alma kopyası tutulamaz: {path}. Başka bir ad kullan.", path=path)
+            )
         return path.read_bytes()
 
 
@@ -495,9 +567,14 @@ def _ask_for_sources(text: str, path: Path, ctx: ToolContext) -> None:
         pages = "\n".join(f"- {url}" for url in dict.fromkeys(ctx.opened.values()))
         ctx.reminded[path] = len(ctx.opened)
         raise ToolError(
-            'Henüz yazılmadı: yazıda kaynak yok. Sonuna "Kaynaklar" başlığıyla yararlandığın sayfaların '
-            f"adresini ekleyip yeniden çağır:\n{pages}\nYazı internetteki bilgiye dayanmıyorsa ya da "
-            "kullanıcı kaynak istemediyse aynı çağrıyı yinele."
+            t(
+                'Henüz yazılmadı: yazıda kaynak yok. Sonuna "Kaynaklar" başlığıyla yararlandığın '
+                "sayfaların adresini ekleyip yeniden çağır:\n"
+                "{pages}\n"
+                "Yazı internetteki bilgiye dayanmıyorsa ya da kullanıcı kaynak istemediyse aynı "
+                "çağrıyı yinele.",
+                pages=pages,
+            )
         )
 
 
@@ -514,8 +591,9 @@ def _encode_like(old: bytes, text: str, path: Path) -> tuple[bytes, str]:
     try:
         return bom + current.bom + text.encode(current.codec), ""
     except UnicodeEncodeError:
-        note = (
-            f"\nKodlama {current.label} yerine UTF-8 (BOM'lu) olur: yeni içerikteki bir harf eskisinde yok."
+        note = t(
+            "\nKodlama {label} yerine UTF-8 (BOM'lu) olur: yeni içerikteki bir harf eskisinde yok.",
+            label=current.label,
         )
         return codecs.BOM_UTF8 + _encode_utf8(text), note
 
@@ -530,7 +608,7 @@ def _encode_utf8(text: str) -> bytes:
     try:
         return text.encode("utf-8")
     except UnicodeEncodeError as exc:
-        raise ToolError("İçerikte geçersiz bir karakter var (yarım emoji). Onu çıkarıp dene.") from exc
+        raise ToolError(t("İçerikte geçersiz bir karakter var (yarım emoji). Onu çıkarıp dene.")) from exc
 
 
 # --- düzenleme ------------------------------------------------------------------------------
@@ -560,17 +638,17 @@ class EditTool(Tool[EditArgs]):
     def describe(self, args: EditArgs, ctx: ToolContext) -> list[Action]:
         path = _find(args.yol, ctx)
         self._check_args(args)
-        summary = f"Dosyayı düzenle: {path}"
+        summary = t("Dosyayı düzenle: {path}", path=path)
         old = _clip(args.eski, MAX_DETAIL_CHARS // 2)
         new = _clip(args.yeni, MAX_DETAIL_CHARS - len(old))
-        detail = f"Değişecek metin:\n{old}\n\nYeni metin:\n{new}"
+        detail = t("Değişecek metin:\n{old}\n\nYeni metin:\n{new}", old=old, new=new)
         if ctx.may_read(path):
             edit = self._plan(args, path, ctx)
             diff = "\n".join(_diff(edit.old_text, edit.new_text, path))
             if 0 < len(diff) <= MAX_DETAIL_CHARS:  # kesilen farkta yeni metin görünmeyebilir
                 detail = diff
             if edit.count > 1:
-                summary = f"Dosyayı {edit.count} yerde düzenle: {path}"
+                summary = t("Dosyayı {count} yerde düzenle: {path}", count=edit.count, path=path)
         return [
             # Hata metinleri dosyadan satır gösterir; okuması yasak dosya düzenlenemez de.
             Action(ActionKind.READ, str(path), summary),
@@ -585,13 +663,13 @@ class EditTool(Tool[EditArgs]):
         self._check_args(args)
         edit = self._plan(args, path, ctx)
         _write_verified(ctx, path, edit.old_data, edit.new_data)
-        verb = f"{edit.count} yerde değiştirildi"
+        verb = t("{count} yerde değiştirildi", count=edit.count)
         return _written_text(verb, path, edit.new_data, len(_lines(edit.new_text)))
 
     @staticmethod
     def _check_args(args: EditArgs) -> None:
         if args.eski == args.yeni:
-            raise ToolError("eski ile yeni aynı; değişecek bir şey yok.")
+            raise ToolError(t("eski ile yeni aynı; değişecek bir şey yok."))
 
     @staticmethod
     def _plan(args: EditArgs, path: Path, ctx: ToolContext) -> _Edit:
@@ -599,7 +677,7 @@ class EditTool(Tool[EditArgs]):
             data, decoded = _load_text(path, MAX_EDIT_BYTES, ctx)
         text = decoded.text
         if text and not args.eski:  # boş dosyada ise "yerine yaz" demektir
-            raise ToolError("eski boş olamaz. Dosyada geçen metni aynen yaz.")
+            raise ToolError(t("eski boş olamaz. Dosyada geçen metni aynen yaz."))
         pattern = _newline_tolerant(args.eski)
         starts = [m.start() for m in pattern.finditer(text)]
         if not starts:
@@ -607,8 +685,12 @@ class EditTool(Tool[EditArgs]):
         if len(starts) > 1 and not args.hepsi:
             where = ", ".join(str(text.count("\n", 0, s) + 1) for s in starts[:10])
             raise ToolError(
-                f"Metin {len(starts)} yerde geçiyor (satır {where}). eski içine komşu satırları da ekle "
-                "ya da hepsini değiştirmek için hepsi=true ver."
+                t(
+                    "Metin {count} yerde geçiyor (satır {where}). eski içine komşu satırları da "
+                    "ekle ya da hepsini değiştirmek için hepsi=true ver.",
+                    count=len(starts),
+                    where=where,
+                )
             )
         replacement = args.yeni.replace("\r\n", "\n").replace("\n", _dominant_newline(text))
         new_text = pattern.sub(lambda _: replacement, text)
@@ -622,14 +704,19 @@ def _newline_tolerant(text: str) -> re.Pattern[str]:
 
 
 def _not_found_help(wanted: str, text: str, path: Path) -> str:
-    message = f"Metin dosyada yok: {path}. Boşluk ve büyük/küçük harf dahil aynen yazılmalı."
+    message = t("Metin dosyada yok: {path}. Boşluk ve büyük/küçük harf dahil aynen yazılmalı.", path=path)
     first = next((line.strip() for line in wanted.splitlines() if line.strip()), "")
     lines = _lines(text)[:5000]
     stripped = [line.strip() for line in lines]
     if first and (near := difflib.get_close_matches(first, stripped, n=1, cutoff=0.6)):
         number = stripped.index(near[0]) + 1
-        return f"{message} En yakın satır ({number}.): {lines[number - 1][:300]}"
-    return f"{message} dosya_oku ile dosyaya yeniden bak."
+        return t(
+            "{message} En yakın satır ({number}.): {lines}",
+            message=message,
+            number=number,
+            lines=lines[number - 1][:300],
+        )
+    return t("{message} dosya_oku ile dosyaya yeniden bak.", message=message)
 
 
 # --- listeleme ve arama ---------------------------------------------------------------------
@@ -646,7 +733,7 @@ class ListTool(Tool[ListArgs]):
 
     def describe(self, args: ListArgs, ctx: ToolContext) -> list[Action]:
         path = _find(args.yol, ctx)
-        return [Action(ActionKind.READ, str(path), f"Klasörü listele: {path}")]
+        return [Action(ActionKind.READ, str(path), t("Klasörü listele: {path}", path=path))]
 
     async def run(self, args: ListArgs, ctx: ToolContext) -> ToolResult:
         return ToolResult(await asyncio.to_thread(self._list, args, ctx))
@@ -658,12 +745,24 @@ class ListTool(Tool[ListArgs]):
             entries = sorted(scan, key=lambda e: (not e.is_dir(), fold(e.name)))
         visible = [e for e in entries if not _is_hidden(e)]
         folder_count = sum(e.is_dir() for e in visible)
-        lines = [f"{path}: {folder_count} klasör, {len(visible) - folder_count} dosya"]
+        lines = [
+            t(
+                "{path}: {folder_count} klasör, {count} dosya",
+                path=path,
+                folder_count=folder_count,
+                count=len(visible) - folder_count,
+            )
+        ]
         lines += [_entry_line(e) for e in visible[:MAX_LIST_ENTRIES]]
         if len(visible) > MAX_LIST_ENTRIES:
-            lines.append(f"[{len(visible) - MAX_LIST_ENTRIES} öğe daha var. Aradığını dosya_ara ile bul.]")
+            lines.append(
+                t(
+                    "[{count} öğe daha var. Aradığını dosya_ara ile bul.]",
+                    count=len(visible) - MAX_LIST_ENTRIES,
+                )
+            )
         if hidden := len(entries) - len(visible):
-            lines.append(f"[{hidden} gizli öğe gösterilmedi]")
+            lines.append(t("[{hidden} gizli öğe gösterilmedi]", hidden=hidden))
         return "\n".join(lines)
 
 
@@ -677,15 +776,18 @@ def _entry_line(entry: os.DirEntry[str]) -> str:
     if entry.is_dir():
         # "documents" yalın yazılınca Belgeler anlaşılır; bu klasöre tam yoluyla ulaşılır.
         shadowed = alias_folder(entry.name) not in (None, Path(entry.path))
-        return f"[klasör] {entry.name}" + (f" (yolunu tam yaz: {entry.path})" if shadowed else "")
+        return t("[klasör] {name}", name=entry.name) + (
+            t(" (yolunu tam yaz: {path})", path=entry.path) if shadowed else ""
+        )
     try:
         stat = entry.stat()
     except OSError:
-        return f"{entry.name} (bilgisi okunamadı)"
+        return t("{name} (bilgisi okunamadı)", name=entry.name)
     try:
-        modified = f"{datetime.fromtimestamp(stat.st_mtime):%d.%m.%Y %H:%M}"
+        moment = datetime.fromtimestamp(stat.st_mtime)
+        modified = f"{date_text(moment)} {moment:%H:%M}"
     except (OSError, OverflowError, ValueError):  # Windows'ta 1970 öncesi tarihler çevrilemiyor
-        modified = "tarihi okunamadı"
+        modified = t("tarihi okunamadı")
     return f"{entry.name} ({human_size(stat.st_size)}, {modified})"
 
 
@@ -718,7 +820,7 @@ class SearchTool(Tool[SearchArgs]):
     def describe(self, args: SearchArgs, ctx: ToolContext) -> list[Action]:
         root = _find(args.klasor, ctx)
         _name_pattern(args.ad)
-        summary = f"Klasörde ara ({args.icerik or args.ad}): {root}"
+        summary = t("Klasörde ara ({icerik}): {root}", icerik=args.icerik or args.ad, root=root)
         return [Action(ActionKind.READ, str(root), summary, recursive=True, filtered=True)]
 
     async def run(self, args: SearchArgs, ctx: ToolContext) -> ToolResult:
@@ -732,24 +834,43 @@ class SearchTool(Tool[SearchArgs]):
         deadline = time.monotonic() + MAX_SEARCH_SECONDS
         for entry in _walk(search):
             if time.monotonic() > deadline:
-                search.stopped = f"Süre doldu ({MAX_SEARCH_SECONDS:.0f} sn)"
+                search.stopped = t(
+                    "Süre doldu ({max_search_seconds:.0f} sn)", max_search_seconds=MAX_SEARCH_SECONDS
+                )
                 break
             search.hits += _matches(entry, search)
             if len(search.hits) >= MAX_SEARCH_RESULTS:
-                search.stopped = f"İlk {MAX_SEARCH_RESULTS} sonuç gösterildi"
+                search.stopped = t(
+                    "İlk {max_search_results} sonuç gösterildi", max_search_results=MAX_SEARCH_RESULTS
+                )
                 break
-        lines = [f"{search.root} içinde {len(search.hits)} sonuç:", *search.hits]
+        lines = [t("{root} içinde {count} sonuç:", root=search.root, count=len(search.hits)), *search.hits]
         if not search.hits:
-            lines = [f"{search.root} içinde eşleşen dosya bulunamadı.{_site_hint(name)}"]
+            lines = [
+                t("{root} içinde eşleşen dosya bulunamadı.{name}", root=search.root, name=_site_hint(name))
+            ]
         if search.stopped:
-            lines.append(f"[{search.stopped}; başka sonuç olabilir. Daha dar bir klasör ya da ad ver.]")
+            lines.append(
+                t(
+                    "[{stopped}; başka sonuç olabilir. Daha dar bir klasör ya da ad ver.]",
+                    stopped=search.stopped,
+                )
+            )
         if search.skipped_dirs:
-            lines.append(f"[Bakılmayan klasörler: {', '.join(sorted(search.skipped_dirs))}]")
+            lines.append(
+                t(
+                    "[Bakılmayan klasörler: {skipped_dirs}]",
+                    skipped_dirs=", ".join(sorted(search.skipped_dirs)),
+                )
+            )
         if search.unreadable:
-            lines.append(f"[{search.unreadable} klasöre erişilemedi]")
+            lines.append(t("[{unreadable} klasöre erişilemedi]", unreadable=search.unreadable))
         if search.withheld:
             lines.append(
-                f"[{search.withheld} öğe izin gerektirdiği için aranmadı; gerekliyse dosya_oku ile iste.]"
+                t(
+                    "[{withheld} öğe izin gerektirdiği için aranmadı; gerekliyse dosya_oku ile iste.]",
+                    withheld=search.withheld,
+                )
             )
         return "\n".join(lines)
 
@@ -757,7 +878,9 @@ class SearchTool(Tool[SearchArgs]):
 def _name_pattern(text: str) -> str:
     folder, _, name = text.strip().replace("\\", "/").rpartition("/")
     if folder not in ("", ".", "**"):
-        raise ToolError("ad alanına yol yazma; klasörü klasor alanına yaz. Örnek: ad=*.pdf, klasor=Belgeler")
+        raise ToolError(
+            t("ad alanına yol yazma; klasörü klasor alanına yaz. Örnek: ad=*.pdf, klasor=Belgeler")
+        )
     # Araç yalnızca * ve ? tanır; "Fatura [2024].pdf" adındaki köşeli ayraç kalıp değildir.
     folded = fold(name).replace("[", "[[]") or "*"
     return folded if any(c in folded for c in "*?") else f"*{folded}*"
@@ -790,7 +913,7 @@ def _matches(entry: os.DirEntry[str], search: _Search) -> list[str]:
         return []
     # Model aradığı adı içerik alanına yazabiliyor; adında geçen de sonuçtur.
     if not search.needle or search.needle in fold(entry.name):
-        return [f"{'[klasör] ' if entry.is_dir() else ''}{entry.path}"]
+        return [t("[klasör] {name}", name=entry.path) if entry.is_dir() else entry.path]
     try:
         # Bağlantı izin verilen klasörün dışını gösterebilir.
         if not entry.is_file(follow_symlinks=False) or entry.stat().st_size > MAX_SEARCHED_FILE_BYTES:
@@ -804,7 +927,10 @@ def _matches(entry: os.DirEntry[str], search: _Search) -> list[str]:
     if decoded is None or search.needle not in fold(decoded.text):
         return []
     found = [(n, line) for n, line in enumerate(_lines(decoded.text), 1) if search.needle in fold(line)]
-    shown = [f"{entry.path}, satır {n}: {line.strip()[:160]}" for n, line in found[:MAX_LINES_PER_FILE]]
+    shown = [
+        t("{path}, satır {n}: {strip}", path=entry.path, n=n, strip=line.strip()[:160])
+        for n, line in found[:MAX_LINES_PER_FILE]
+    ]
     return shown or [entry.path]
 
 
@@ -827,8 +953,8 @@ class MoveTool(Tool[MoveArgs]):
             _require_exists(source, ctx)
             if ctx.may_read(target):
                 self._check_target(source, target)
-        verb = _by_type(source, "Taşı", "Klasörü taşı", "Bağlantıyı taşı")
-        summary = f"{verb}: {source} → {target}"
+        verb = _by_type(source, t("Taşı"), t("Klasörü taşı"), t("Bağlantıyı taşı"))
+        summary = labelled(verb, f"{source} → {target}")
         whole_folder = source.is_dir() and not is_link(source)
         return [
             # Okuma da denetlenir: yasak dosya önce taşınıp yeni yerinden okunmasın.
@@ -854,11 +980,22 @@ class MoveTool(Tool[MoveArgs]):
                 raise
         renamed_in_place = source == target  # yalnızca harf büyüklüğü değişti
         if not os.path.lexists(target) or (os.path.lexists(source) and not renamed_in_place):
-            raise ToolError(f"Taşıma doğrulanamadı, iki yeri de kontrol et: {source} ve {target}")
+            raise ToolError(
+                t(
+                    "Taşıma doğrulanamadı, iki yeri de kontrol et: {source} ve {target}",
+                    source=source,
+                    target=target,
+                )
+            )
         ctx.removed.add(source)
         # Adında yalnızca Türkçe harfler düzeltilmiş olabilir; eski yazılış yeni dosyayı bulmalı.
         ctx.removed -= {p for p in ctx.removed if fold(str(p)) == fold(str(target))}
-        return f"Taşındı: {source} → {target}. Yeni yerinde olduğu doğrulandı. {warning}".rstrip()
+        return t(
+            "Taşındı: {source} → {target}. Yeni yerinde olduğu doğrulandı. {warning}",
+            source=source,
+            target=target,
+            warning=warning,
+        ).rstrip()
 
     @staticmethod
     def _locate(args: MoveArgs, ctx: ToolContext) -> tuple[Path, Path]:
@@ -872,7 +1009,7 @@ class MoveTool(Tool[MoveArgs]):
             return source, source.with_name(name) if name.lower() == source.name.lower() else source
         # Diske bakmadan önce ve yazılan yolla; yoksa hata, yasak klasörün içinde ne olduğunu söylerdi.
         if target.is_relative_to(source):
-            raise ToolError(f"Klasör kendi içine taşınamaz: {args.hedef}")
+            raise ToolError(t("Klasör kendi içine taşınamaz: {hedef}", hedef=args.hedef))
         if target.is_dir() or wanted.endswith("\\"):
             target = target / source.name
         return source, target
@@ -881,15 +1018,22 @@ class MoveTool(Tool[MoveArgs]):
     def _check_target(source: Path, target: Path) -> None:
         if source == target:
             if source.name == target.name:
-                raise ToolError(f"Kaynak ile hedef aynı: {source}")
+                raise ToolError(t("Kaynak ile hedef aynı: {source}", source=source))
             return
         if source.is_file() and source.suffix and not target.suffix and not target.exists():
             raise ToolError(
-                f"Hedef klasör yok: {target}. Klasöre taşımak için hedefin sonuna \\ koy; "
-                f"ad değiştirmek için uzantıyı da yaz ({target.name}{source.suffix})."
+                t(
+                    "Hedef klasör yok: {target}. Klasöre taşımak için hedefin sonuna \\ koy; ad "
+                    "değiştirmek için uzantıyı da yaz ({name}{suffix}).",
+                    target=target,
+                    name=target.name,
+                    suffix=source.suffix,
+                )
             )
         if os.path.lexists(target):
-            raise ToolError(f"Hedefte zaten var, üzerine yazılmadı: {target}. Başka bir ad ver.")
+            raise ToolError(
+                t("Hedefte zaten var, üzerine yazılmadı: {target}. Başka bir ad ver.", target=target)
+            )
 
 
 class MakeFolderArgs(BaseModel):
@@ -903,7 +1047,7 @@ class MakeFolderTool(Tool[MakeFolderArgs]):
 
     def describe(self, args: MakeFolderArgs, ctx: ToolContext) -> list[Action]:
         path = resolve_path(args.yol, ctx.cwd)
-        return [Action(ActionKind.WRITE, str(path), f"Klasör oluştur: {path}")]
+        return [Action(ActionKind.WRITE, str(path), t("Klasör oluştur: {path}", path=path))]
 
     async def run(self, args: MakeFolderArgs, ctx: ToolContext) -> ToolResult:
         return await _change(lambda _: self._make(args, ctx))
@@ -911,14 +1055,14 @@ class MakeFolderTool(Tool[MakeFolderArgs]):
     def _make(self, args: MakeFolderArgs, ctx: ToolContext) -> str:
         path = resolve_path(args.yol, ctx.cwd)
         if path.is_dir():
-            return f"Klasör zaten vardı, değişiklik yapılmadı: {path}"
+            return t("Klasör zaten vardı, değişiklik yapılmadı: {path}", path=path)
         if path.exists():
-            raise ToolError(f"Aynı adda bir dosya var: {path}")
+            raise ToolError(t("Aynı adda bir dosya var: {path}", path=path))
         with _os_errors(path), ctx.undo.making_folder(ctx.session_id, path):
             path.mkdir(parents=True)
         if not path.is_dir():
-            raise ToolError(f"Klasör oluşturulamadı: {path}")
-        return f"Klasör oluşturuldu: {path}"
+            raise ToolError(t("Klasör oluşturulamadı: {path}", path=path))
+        return t("Klasör oluşturuldu: {path}", path=path)
 
 
 # --- silme ----------------------------------------------------------------------------------
@@ -937,15 +1081,17 @@ class DeleteTool(Tool[DeleteArgs]):
         path = _find_entry(args.yol, ctx)
         if ctx.may_read(path):
             _require_exists(path, ctx)
-        what = _by_type(path, "", "Klasörü içindekilerle ", "Bağlantıyı ")
-        summary, detail = f"{what}Geri Dönüşüm Kutusu'na gönder: {path}", str(path)
+        file = t("Geri Dönüşüm Kutusu'na gönder: {path}", path=path)
+        folder = t("Klasörü içindekilerle Geri Dönüşüm Kutusu'na gönder: {path}", path=path)
+        link = t("Bağlantıyı Geri Dönüşüm Kutusu'na gönder: {path}", path=path)
+        summary, detail = _by_type(path, file, folder, link), str(path)
         if is_link(path):
-            detail += "\nBu bir bağlantı: yalnızca kendisi silinir, gösterdiği yer durur."
+            detail += t("\nBu bir bağlantı: yalnızca kendisi silinir, gösterdiği yer durur.")
             return [Action(ActionKind.DELETE, str(path), summary, detail)]
         if ctx.may_read(path):
             found = _measure(path, seconds=1.0)
-            at_least = "" if found.complete else "en az "
-            detail += f"\n{at_least}{found.files} dosya, {human_size(found.size)}"
+            count = t("{files} dosya, {size}") if found.complete else t("en az {files} dosya, {size}")
+            detail += "\n" + count.format(files=found.files, size=human_size(found.size))
         return [Action(ActionKind.DELETE, str(path), summary, detail, recursive=path.is_dir())]
 
     async def run(self, args: DeleteArgs, ctx: ToolContext) -> ToolResult:
@@ -957,24 +1103,36 @@ class DeleteTool(Tool[DeleteArgs]):
         found = _measure(path, stop=stop)
         if not found.complete:
             raise ToolError(
-                f"Silinmedi: klasörün tamamı okunamadı, Geri Dönüşüm Kutusu'na sığacağı bilinmiyor: {path}"
+                t(
+                    "Silinmedi: klasörün tamamı okunamadı, Geri Dönüşüm Kutusu'na sığacağı "
+                    "bilinmiyor: {path}",
+                    path=path,
+                )
             )
         if problem := recycle_bin_problem(path, found.size, found.longest):
-            raise ToolError(f"Silinmedi: {problem} Dosya kalıcı silinirdi: {path}")
-        what = "bağlantı; gösterdiği yer duruyor" if is_link(path) else human_size(found.size)
+            raise ToolError(
+                t("Silinmedi: {problem} Dosya kalıcı silinirdi: {path}", problem=problem, path=path)
+            )
+        what = t("bağlantı; gösterdiği yer duruyor") if is_link(path) else human_size(found.size)
         before = _recycle_bin_count(path)
         with _os_errors(path), ctx.undo.deleting(ctx.session_id, path) as undoable:
             send2trash(path)
             if os.path.lexists(path):
-                raise ToolError(f"Silinemedi, hâlâ yerinde: {path}. Açık bir program kullanıyor olabilir.")
+                raise ToolError(
+                    t("Silinemedi, hâlâ yerinde: {path}. Açık bir program kullanıyor olabilir.", path=path)
+                )
         ctx.removed.add(path)
         if _recycle_bin_count(path) > before:
-            text = f"Geri Dönüşüm Kutusu'na gönderildi: {path} ({what})."
-            manual = "Geri almak için Geri Dönüşüm Kutusu'nda sağ tıklayıp 'Geri yükle' denmeli."
+            text = t("Geri Dönüşüm Kutusu'na gönderildi: {path} ({what}).", path=path, what=what)
+            manual = t("Geri almak için Geri Dönüşüm Kutusu'nda sağ tıklayıp 'Geri yükle' denmeli.")
         else:
-            text = f"Silindi: {path} ({what}). Geri Dönüşüm Kutusu'nda olduğu doğrulanamadı."
-            manual = "Kalıcı silinmiş olabilir."
-        return f"{text} {'Geri alınabilir.' if undoable else manual}"
+            text = t(
+                "Silindi: {path} ({what}). Geri Dönüşüm Kutusu'nda olduğu doğrulanamadı.",
+                path=path,
+                what=what,
+            )
+            manual = t("Kalıcı silinmiş olabilir.")
+        return f"{text} {t('Geri alınabilir.') if undoable else manual}"
 
 
 @dataclass(slots=True)
@@ -1006,7 +1164,7 @@ def _measure(path: Path, *, seconds: float | None = None, stop: threading.Event 
         found.longest = max((found.longest, *lengths))
         dirs[:] = [name for name in dirs if not is_link(os.path.join(folder, name))]
         if stop is not None and stop.is_set():
-            raise ToolError("durduruldu, hiçbir şey silinmedi")
+            raise ToolError(t("durduruldu, hiçbir şey silinmedi"))
         if deadline is not None and time.monotonic() > deadline:
             found.complete = False
             return found
@@ -1045,25 +1203,27 @@ _POLICY_KEY = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
 def recycle_bin_problem(path: Path, size: int, longest: int) -> str:
     """Boş değilse Windows bu dosyayı kutuya koymaz, sormadan kalıcı siler."""
     if longest > _MAX_BIN_PATH:
-        return (
-            f"En uzun yol {longest} karakter, Geri Dönüşüm Kutusu en çok {_MAX_BIN_PATH} karakter alıyor. "
-            "Önce daha kısa bir yola taşımak gerekiyor."
+        return t(
+            "En uzun yol {longest} karakter, Geri Dönüşüm Kutusu en çok {max_bin_path} "
+            "karakter alıyor. Önce daha kısa bir yola taşımak gerekiyor.",
+            longest=longest,
+            max_bin_path=_MAX_BIN_PATH,
         )
     root = path.anchor
     if _kernel32.GetDriveTypeW(root) != _DRIVE_FIXED or _recycle_bin_count(path) < 0:
-        return f"{root} sürücüsünde Geri Dönüşüm Kutusu yok."
+        return t("{root} sürücüsünde Geri Dönüşüm Kutusu yok.", root=root)
     if any(_registry_int(hive, _POLICY_KEY, "NoRecycleFiles") for hive in _HIVES):
-        return "Geri Dönüşüm Kutusu bu bilgisayarda kapatılmış."
+        return t("Geri Dönüşüm Kutusu bu bilgisayarda kapatılmış.")
     name = ctypes.create_unicode_buffer(64)
     if not _kernel32.GetVolumeNameForVolumeMountPointW(root, name, len(name)):
         return ""
     volume_key = f"{_EXPLORER_KEY}\\{name.value[4:].rstrip(chr(92)).removeprefix('Volume')}"
     if _registry_int(winreg.HKEY_CURRENT_USER, volume_key, "NukeOnDelete"):
-        return f"{root} sürücüsünde Geri Dönüşüm Kutusu kapalı."
+        return t("{root} sürücüsünde Geri Dönüşüm Kutusu kapalı.", root=root)
     capacity = _registry_int(winreg.HKEY_CURRENT_USER, volume_key, "MaxCapacity") * 1024 * 1024
     # Windows bu değeri kutu ilk kullanılınca yazar; o zamana kadar varsayılan en az diskin %5'idir.
     if size > (capacity or shutil.disk_usage(root).total // 20):
-        return f"Öğe ({human_size(size)}) Geri Dönüşüm Kutusu'na sığmıyor."
+        return t("Öğe ({size}) Geri Dönüşüm Kutusu'na sığmıyor.", size=human_size(size))
     return ""
 
 

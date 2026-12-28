@@ -143,6 +143,8 @@ async def test_unreadable_file_is_not_revealed_before_the_decision(
         ("https://www.google.com/search?q=a", "https://www.google.com/search?q=a"),
         ("www.trt.net.tr", "https://www.trt.net.tr"),
         ("youtube.com", "https://youtube.com"),
+        ("mercadolivre.com.br", "https://mercadolivre.com.br"),
+        ("spiegel.de", "https://spiegel.de"),
         ("ms-settings:bluetooth", "ms-settings:bluetooth"),
     ],
 )
@@ -316,6 +318,12 @@ def test_opened_program_does_not_get_keys(ctx: ToolContext, monkeypatch: pytest.
     monkeypatch.setattr(apps, "_LAUNCHER", "import sys; sys.exit('Erişim yok')")
     with pytest.raises(OSError, match=r"^Erişim yok$"):
         REAL_LAUNCH(str(report))
+
+
+def test_remote_desktop_is_not_an_uninstaller() -> None:
+    """Rusçada "удал" hem silme hem uzaktan demektir."""
+    remote = App("Подключение к удалённому рабочему столу", "a")
+    assert apps._merge([remote, App("Удалить Steam", "b"), App("卸载 X", "c")], []) == [remote]
 
 
 def test_uninstallers_are_not_offered() -> None:

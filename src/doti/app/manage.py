@@ -10,6 +10,7 @@ from doti.app.backend import server_of
 from doti.app.errors import AppError
 from doti.core import schedule
 from doti.core.config import McpServer, Settings
+from doti.core.language import t
 from doti.core.store import Store, store_path
 from doti.providers import keys
 from doti.providers.base import ProviderError
@@ -51,9 +52,9 @@ def _same_server(old: str, new: str) -> bool:
 def add_server(settings: Settings, name: str, target: str, args: Sequence[str] = ()) -> None:
     is_url = "://" in target
     if is_url and args:
-        raise AppError("Adresten sonra bir şey yazılmaz. Başlık gerekiyorsa ayarlar.json: headers")
+        raise AppError(t("Adresten sonra bir şey yazılmaz. Başlık gerekiyorsa ayarlar.json: headers"))
     if name in _TOOL_SETS:
-        raise AppError(f"{name} Doti'nin kendi araç setinin adı. Başka ad seç.")
+        raise AppError(t("{name} Doti'nin kendi araç setinin adı. Başka ad seç.", name=name))
     before = settings.mcp_servers.get(name)
     try:
         settings.mcp_servers[name] = (
@@ -67,8 +68,8 @@ def add_server(settings: Settings, name: str, target: str, args: Sequence[str] =
             settings.mcp_servers[name] = before
         first = error.errors()[0]
         wrong_name = "[key]" in first["loc"]
-        why = "Ad küçük İngiliz harfi, rakam, - ve _ içerebilir." if wrong_name else first["msg"]
-        raise AppError(f"Eklenmedi: {why}") from None
+        why = t("Ad küçük İngiliz harfi, rakam, - ve _ içerebilir.") if wrong_name else first["msg"]
+        raise AppError(t("Eklenmedi: {why}", why=why)) from None
     settings.save()
 
 
@@ -100,10 +101,10 @@ def forget_windows_records(*, with_keys: bool) -> None:
     elif store_path().exists():
         attempt(forget_jobs)  # veriler kalıyor: yeniden kurulunca çalışmayan görev görünmesin
     if failed:
-        raise ExceptionGroup("Bazı kayıtlar silinemedi.", failed)
+        raise ExceptionGroup(t("Bazı kayıtlar silinemedi."), failed)
 
 
 def remove_server(settings: Settings, name: str) -> None:
     if settings.mcp_servers.pop(name, None) is None:
-        raise AppError(f"{name} adında MCP sunucusu yok.")
+        raise AppError(t("{name} adında MCP sunucusu yok.", name=name))
     settings.save()

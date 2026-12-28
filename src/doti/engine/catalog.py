@@ -7,6 +7,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from doti.core.config import engine_dir, models_dir
+from doti.core.language import decimal, later, t
 
 ENGINE_VERSION = "b13368"
 SERVER_EXE = "llama-server.exe"
@@ -60,6 +61,7 @@ class EngineBuild:
 class LocalModel:
     id: str
     title: str
+    about: str  # hangi bilgisayara uygun
     weights: RemoteFile
     mmproj: RemoteFile
 
@@ -67,6 +69,10 @@ class LocalModel:
     def folder(self) -> Path:
         """Her modelin klasörü ayrı: ``mmproj-F16.gguf`` adı bütün modellerde aynı."""
         return models_dir() / self.id
+
+    @property
+    def size(self) -> int:
+        return self.weights.size + self.mmproj.size
 
     @property
     def weights_path(self) -> Path:
@@ -130,6 +136,7 @@ ENGINE_BUILDS: dict[Backend, EngineBuild] = {
 QWEN_9B = LocalModel(
     id="qwen3.5-9b",
     title="Qwen3.5 9B",
+    about=later("Daha akıllı. Ekran kartında en az 8 GB bellek ister."),
     weights=_gguf(
         "Qwen3.5-9B-GGUF",
         "Qwen3.5-9B-Q4_K_M.gguf",
@@ -147,6 +154,7 @@ QWEN_9B = LocalModel(
 QWEN_4B = LocalModel(
     id="qwen3.5-4b",
     title="Qwen3.5 4B",
+    about=later("Daha küçük. Ekran kartı zayıf olan bilgisayarlar için."),
     weights=_gguf(
         "Qwen3.5-4B-GGUF",
         "Qwen3.5-4B-Q4_K_M.gguf",
@@ -169,11 +177,13 @@ def find_model(model_id: str) -> LocalModel:
         return LOCAL_MODELS[model_id]
     except KeyError:
         known = ", ".join(LOCAL_MODELS)
-        raise EngineError(f"'{model_id}' adında bir yerel model yok. Seçenekler: {known}") from None
+        raise EngineError(
+            t("'{model_id}' adında bir yerel model yok. Seçenekler: {known}", model_id=model_id, known=known)
+        ) from None
 
 
 def format_size(size: int) -> str:
-    """Windows Gezgini gibi 1024 tabanlı, Türkçe ondalık virgüllü boyut."""
+    """Windows Gezgini gibi 1024 tabanlı boyut."""
     if size >= 1024**3:
-        return f"{size / 1024**3:.1f} GB".replace(".", ",")
+        return f"{decimal(f'{size / 1024**3:.1f}')} GB"
     return f"{max(size, 0) / 1024**2:.0f} MB"

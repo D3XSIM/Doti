@@ -19,6 +19,7 @@ from uuid import uuid4
 
 import httpx
 
+from doti.core.language import later, t
 from doti.core.paths import disk_error
 from doti.engine.catalog import EngineError, RemoteFile, format_size
 
@@ -39,9 +40,9 @@ class _RetryableError(Exception):
 
 
 class Phase(StrEnum):
-    DOWNLOADING = "indiriliyor"
-    VERIFYING = "doğrulanıyor"
-    EXTRACTING = "açılıyor"
+    DOWNLOADING = later("indiriliyor")
+    VERIFYING = later("doğrulanıyor")
+    EXTRACTING = later("açılıyor")
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,8 +68,12 @@ def ensure_free_space(folder: Path, needed: int) -> None:
     free = shutil.disk_usage(folder).free
     if free < needed + _DISK_MARGIN:
         raise DownloadError(
-            f"Diskte yer yetmiyor: {format_size(needed + _DISK_MARGIN)} gerekli, "
-            f"{format_size(free)} boş ({folder.anchor})."
+            t(
+                "Diskte yer yetmiyor: {needed} gerekli, {free} boş ({anchor}).",
+                needed=format_size(needed + _DISK_MARGIN),
+                free=format_size(free),
+                anchor=folder.anchor,
+            )
         )
 
 
@@ -94,11 +99,16 @@ async def download(
         if await sha256_of(part, file.name, progress) != file.sha256:
             await asyncio.to_thread(part.unlink)
             raise DownloadError(
-                f"{file.name} bozuk indi (SHA-256 özeti tutmuyor), yarım dosya silindi. Yeniden dene."
+                t(
+                    "{name} bozuk indi (SHA-256 özeti tutmuyor), yarım dosya silindi. Yeniden dene.",
+                    name=file.name,
+                )
             )
         await asyncio.to_thread(replace_with_retry, part, target)
     except OSError as error:
-        raise DownloadError(f"{file.name} diske yazılamadı: {disk_error(error)}") from error
+        raise DownloadError(
+            t("{name} diske yazılamadı: {reason}", name=file.name, reason=disk_error(error))
+        ) from error
 
 
 async def _fetch_all(
@@ -117,10 +127,14 @@ async def _fetch_all(
             # İlerleme olduysa bağlantı çalışıyor demektir; sayaç baştan başlar.
             failures = 1 if _file_size(part) > start else failures + 1
             if failures >= _MAX_ATTEMPTS:
-                kept = "; inen kısım duruyor, kaldığı yerden sürer" if _file_size(part) else ""
+                kept = t("; inen kısım duruyor, kaldığı yerden sürer") if _file_size(part) else ""
                 raise DownloadError(
-                    f"{file.name} indirilemedi: {_describe(error)} "
-                    f"İnternetini kontrol edip yeniden dene{kept}."
+                    t(
+                        "{name} indirilemedi: {error} İnternetini kontrol edip yeniden dene{kept}.",
+                        name=file.name,
+                        error=_describe(error),
+                        kept=kept,
+                    )
                 ) from error
             await asyncio.sleep(min(backoff * 2 ** (failures - 1), _MAX_WAIT))
 
@@ -139,7 +153,7 @@ async def _fetch_once(
         offset = _accepted_offset(response, file, start)
         if offset is None:
             await asyncio.to_thread(part.unlink, missing_ok=True)
-            raise _RetryableError("sunucu dosyanın kalanını veremedi.")
+            raise _RetryableError(t("sunucu dosyanın kalanını veremedi."))
         output = await asyncio.to_thread(part.open, "ab" if offset else "wb")
         try:
             await _write_body(response, output, file, offset, progress)
@@ -159,7 +173,9 @@ async def _write_body(
         async for chunk in response.aiter_raw():
             done += len(chunk)
             if done > file.size:
-                raise DownloadError(f"{file.name} beklenenden büyük geliyor, indirme durduruldu.")
+                raise DownloadError(
+                    t("{name} beklenenden büyük geliyor, indirme durduruldu.", name=file.name)
+                )
             waiting += chunk
             if len(waiting) >= _CHUNK or done == file.size:
                 block, waiting = waiting, bytearray()  # iptalde aynı parça iki kez yazılmasın
@@ -168,14 +184,14 @@ async def _write_body(
     finally:
         output.write(waiting)  # bağlantı koptuysa inen kısım boşa gitmesin
     if done < file.size:
-        raise _RetryableError("bağlantı yarıda kesildi.")
+        raise _RetryableError(t("bağlantı yarıda kesildi."))
 
 
 def _accepted_offset(response: httpx.Response, file: RemoteFile, start: int) -> int | None:
     """Gelen gövdenin dosyada nereye yazılacağı; ``None`` ise yarım dosya kullanılamaz."""
     status = response.status_code
     if status in (408, 429) or status >= 500:
-        raise _RetryableError(f"sunucu şu an yanıt veremiyor (HTTP {status}).")
+        raise _RetryableError(t("sunucu şu an yanıt veremiyor (HTTP {status}).", status=status))
     if status == 416:
         return None
     if status == 206:
@@ -186,7 +202,9 @@ def _accepted_offset(response: httpx.Response, file: RemoteFile, start: int) -> 
             _require_size(file, int(match[2]))
         return start
     if status != 200:
-        raise DownloadError(f"{file.name} indirilemedi: sunucu HTTP {status} döndürdü.")
+        raise DownloadError(
+            t("{name} indirilemedi: sunucu HTTP {status} döndürdü.", name=file.name, status=status)
+        )
     if length := response.headers.get("Content-Length"):
         _require_size(file, int(length))
     return 0  # sunucu Range'i yok saydı ya da baştan başlıyoruz
@@ -195,8 +213,12 @@ def _accepted_offset(response: httpx.Response, file: RemoteFile, start: int) -> 
 def _require_size(file: RemoteFile, actual: int) -> None:
     if actual != file.size:
         raise DownloadError(
-            f"{file.name} sunucuda değişmiş: {file.size} bayt bekleniyordu, {actual} bayt var. "
-            "Doti'yi güncelle."
+            t(
+                "{name} sunucuda değişmiş: {size} bayt bekleniyordu, {actual} bayt var. Doti'yi güncelle.",
+                name=file.name,
+                size=file.size,
+                actual=actual,
+            )
         )
 
 
@@ -219,8 +241,8 @@ def _describe(error: Exception) -> str:
     if isinstance(error, _RetryableError):
         return str(error)
     if isinstance(error, httpx.TimeoutException):
-        return "sunucu zamanında yanıt vermedi."
-    return "bağlantı kurulamadı ya da koptu."
+        return t("sunucu zamanında yanıt vermedi.")
+    return t("bağlantı kurulamadı ya da koptu.")
 
 
 # --- doğrulama -----------------------------------------------------------------------------
@@ -284,7 +306,7 @@ async def extract_zips(
     try:
         await asyncio.to_thread(_extract_all, archives, target, report, cancelled)
     except (OSError, zipfile.BadZipFile) as error:
-        raise DownloadError(f"Arşiv açılamadı: {error}") from error
+        raise DownloadError(t("Arşiv açılamadı: {error}", error=error)) from error
     finally:
         cancelled.set()
 
@@ -346,7 +368,13 @@ def _reject_unsafe_name(name: str, archive: str) -> None:
     # PureWindowsPath iki tür bölü çizgisini de ayırır; ':' sürücü harfini ve gizli akışları yakalar.
     path = PureWindowsPath(name)
     if path.is_absolute() or path.root or ".." in path.parts or ":" in name:
-        raise DownloadError(f"{archive} güvenli değil: klasörün dışına yazmaya çalışıyor ({name}).")
+        raise DownloadError(
+            t(
+                "{archive} güvenli değil: klasörün dışına yazmaya çalışıyor ({name}).",
+                archive=archive,
+                name=name,
+            )
+        )
 
 
 def replace_with_retry(source: Path, target: Path) -> None:

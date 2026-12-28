@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from doti.core.language import t
 from doti.core.messages import Image, Message, ProviderState, ToolCall, Usage
 from doti.providers.base import (
     Completed,
@@ -200,7 +201,7 @@ class GeminiProvider(CloudProvider):
 
     def _complete(self, answer: _Answer) -> Completed:
         if answer.status in ("failed", "cancelled"):
-            raise ProviderError(ErrorKind.SERVER, "Gemini cevabı tamamlayamadı. Yeniden dene.")
+            raise ProviderError(ErrorKind.SERVER, t("Gemini cevabı tamamlayamadı. Yeniden dene."))
         steps = answer.steps
         truncated = answer.status == "incomplete"
         calls = [
@@ -292,7 +293,7 @@ def _read_call(step: _Step, truncated: bool) -> ToolCall:
     data = step.data
     arguments, error = parse_arguments(step.arguments)
     if truncated:
-        arguments, error = {}, "Cevap uzunluk sınırında kesildi, argümanlar eksik"
+        arguments, error = {}, t("Cevap uzunluk sınırında kesildi, argümanlar eksik")
     elif not step.arguments:
         arguments = data.get("arguments") or {}  # parça gelmediyse başlangıçtaki değer tamdır
     data["arguments"] = invalid_arguments(step.arguments) if error else arguments

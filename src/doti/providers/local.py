@@ -22,6 +22,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from doti.core.language import later, t
 from doti.core.messages import Image, Message, ProviderState, ToolCall, Usage, new_call_id
 from doti.engine.catalog import EngineError
 from doti.providers.base import (
@@ -43,7 +44,7 @@ _RETRY_STATUSES = frozenset({429, 502, 503, 504})
 _MAX_ATTEMPTS = 3
 _MAX_RETRY_WAIT = 20.0
 _DETAIL_LIMIT = 300
-_BAD_REPLY = "Sunucudan anlaşılmayan bir yanıt geldi."
+_BAD_REPLY = later("Sunucudan anlaşılmayan bir yanıt geldi.")
 _PREPARE_TIMEOUT = 10.0  # saniye; kullanıcı bu sırada cevabı bekliyor
 _PREPARE_PAUSE = 60.0  # cevapsız kalan pencere sorusundan sonra
 _STOP_REASONS: dict[str, StopReason] = {
@@ -135,7 +136,7 @@ class ChatCompletionsProvider(Provider):
                 models = await self.list_models()
         except TimeoutError:
             self._ask_after = time.monotonic() + _PREPARE_PAUSE
-            raise ProviderError(ErrorKind.NETWORK, "Sunucu model listesini zamanında vermedi.") from None
+            raise ProviderError(ErrorKind.NETWORK, t("Sunucu model listesini zamanında vermedi.")) from None
         except ProviderError as error:
             if error.kind in (ErrorKind.SERVER, ErrorKind.RATE_LIMIT):
                 self._ask_after = time.monotonic() + _PREPARE_PAUSE
@@ -209,13 +210,13 @@ class ChatCompletionsProvider(Provider):
                     try:
                         events = list(reply.feed(chunk))
                     except (AttributeError, TypeError, ValueError):
-                        raise ProviderError(ErrorKind.SERVER, _BAD_REPLY) from None
+                        raise ProviderError(ErrorKind.SERVER, t(_BAD_REPLY)) from None
                     for event in events:
                         yield event
         except httpx.HTTPError as error:
             raise _RetryableError(self._network_error(error)) from error
         if not reply.finished:
-            raise ProviderError(ErrorKind.NETWORK, "Yanıt yarıda kesildi: sunucu bağlantıyı kapattı.")
+            raise ProviderError(ErrorKind.NETWORK, t("Yanıt yarıda kesildi: sunucu bağlantıyı kapattı."))
         for event in reply.flush():
             yield event
         self._tokens_per_second = reply.tokens_per_second
@@ -260,7 +261,7 @@ class ChatCompletionsProvider(Provider):
             ids = [str(entry["id"]) for entry in entries]
         except (ValueError, KeyError, TypeError):
             raise ProviderError(
-                ErrorKind.SERVER, "Sunucunun model listesi okunamadı; adresin doğru olduğundan emin ol."
+                ErrorKind.SERVER, t("Sunucunun model listesi okunamadı; adresin doğru olduğundan emin ol.")
             ) from None
         if self._server:
             return [self._engine_model(model_id) for model_id in ids]
@@ -307,18 +308,18 @@ class ChatCompletionsProvider(Provider):
     def _headers(self) -> dict[str, str]:
         key = self._server.api_key if self._server else self._api_key
         if not key.isascii():
-            raise ProviderError(ErrorKind.AUTH, "API anahtarında geçersiz karakter var, yeniden yapıştır.")
+            raise ProviderError(ErrorKind.AUTH, t("API anahtarında geçersiz karakter var, yeniden yapıştır."))
         return {"Authorization": f"Bearer {key}"} if key else {}
 
     def _network_error(self, error: httpx.HTTPError) -> ProviderError:
         if self._server:
-            message = "Yerel motorla bağlantı koptu; motor kapanmış olabilir."
+            message = t("Yerel motorla bağlantı koptu; motor kapanmış olabilir.")
         elif isinstance(error, httpx.TimeoutException):
-            message = f"{self._host()} zamanında yanıt vermedi."
+            message = t("{host} zamanında yanıt vermedi.", host=self._host())
         elif isinstance(error, httpx.ConnectError):
-            message = f"{self._host()} adresine bağlanılamadı. Sunucu açık mı, adres doğru mu?"
+            message = t("{host} adresine bağlanılamadı. Sunucu açık mı, adres doğru mu?", host=self._host())
         else:
-            message = f"{self._host()} ile bağlantı koptu."
+            message = t("{host} ile bağlantı koptu.", host=self._host())
         return ProviderError(ErrorKind.NETWORK, message)
 
     def _http_error(self, response: httpx.Response) -> ProviderError | _RetryableError:
@@ -392,7 +393,9 @@ _HOST = re.compile(r"(?!https?$)[^\s;,<>\"'\\]+")
 def normalize_base_url(url: str) -> str:
     """Kullanıcının yazdığı adresi ``.../v1`` biçimine getirir."""
     url = url.strip()
-    invalid = ProviderError(ErrorKind.BAD_REQUEST, "Sunucu adresi geçersiz. Örnek: http://localhost:1234/v1")
+    invalid = ProviderError(
+        ErrorKind.BAD_REQUEST, t("Sunucu adresi geçersiz. Örnek: http://localhost:1234/v1")
+    )
     try:
         if "://" not in url:
             scheme = "http" if is_private_url(f"http://{url}") else "https"
@@ -454,25 +457,27 @@ def _classify(status: int, code: str, detail: str) -> tuple[ErrorKind, str]:
     text = f"{code} {detail}"
     if status == 429:
         if _QUOTA.search(text):
-            return ErrorKind.QUOTA, "Sunucudaki kullanım hakkın ya da bakiyen bitmiş."
-        return ErrorKind.RATE_LIMIT, "Sunucu çok fazla istek aldığını söylüyor, biraz bekleyip yeniden dene."
+            return ErrorKind.QUOTA, t("Sunucudaki kullanım hakkın ya da bakiyen bitmiş.")
+        return ErrorKind.RATE_LIMIT, t(
+            "Sunucu çok fazla istek aldığını söylüyor, biraz bekleyip yeniden dene."
+        )
     if status in (400, 403) and _REFUSED.search(text):
-        return ErrorKind.REFUSAL, "Sunucu bu isteği içeriği yüzünden geri çevirdi."
+        return ErrorKind.REFUSAL, t("Sunucu bu isteği içeriği yüzünden geri çevirdi.")
     if status == 401:
-        return ErrorKind.AUTH, "Sunucu API anahtarını kabul etmedi."
+        return ErrorKind.AUTH, t("Sunucu API anahtarını kabul etmedi.")
     if status == 403:
-        return ErrorKind.AUTH, "Sunucu bu isteğe izin vermedi; anahtarının yetkisi yetmiyor olabilir."
+        return ErrorKind.AUTH, t("Sunucu bu isteğe izin vermedi; anahtarının yetkisi yetmiyor olabilir.")
     if status == 402:
-        return ErrorKind.QUOTA, "Sunucudaki bakiyen yetersiz."
+        return ErrorKind.QUOTA, t("Sunucudaki bakiyen yetersiz.")
     if _OVERFLOW.search(text):
-        return ErrorKind.CONTEXT_OVERFLOW, "Konuşma modelin bağlamına sığmıyor."
+        return ErrorKind.CONTEXT_OVERFLOW, t("Konuşma modelin bağlamına sığmıyor.")
     if status == 404:
-        return ErrorKind.BAD_REQUEST, "Sunucuda bu adres ya da model yok."
+        return ErrorKind.BAD_REQUEST, t("Sunucuda bu adres ya da model yok.")
     if 300 <= status < 400:
-        return ErrorKind.BAD_REQUEST, "Sunucu başka bir adrese yönlendiriyor; doğru adresi yaz."
+        return ErrorKind.BAD_REQUEST, t("Sunucu başka bir adrese yönlendiriyor; doğru adresi yaz.")
     if 400 <= status < 500:
-        return ErrorKind.BAD_REQUEST, "Sunucu isteği reddetti."
-    return ErrorKind.SERVER, "Sunucuda hata oluştu."
+        return ErrorKind.BAD_REQUEST, t("Sunucu isteği reddetti.")
+    return ErrorKind.SERVER, t("Sunucuda hata oluştu.")
 
 
 def _retry_after(response: httpx.Response) -> float | None:
@@ -614,7 +619,7 @@ async def _sse_objects(response: httpx.Response) -> AsyncIterator[dict[str, Any]
         try:
             chunk = json.loads(data)
         except (ValueError, RecursionError):
-            raise ProviderError(ErrorKind.SERVER, _BAD_REPLY) from None
+            raise ProviderError(ErrorKind.SERVER, t(_BAD_REPLY)) from None
         if isinstance(chunk, dict):
             yield chunk
 
@@ -772,7 +777,7 @@ class _ReplyBuilder:
         truncated = self.finish_reason == "length" and call is self.calls[-1]
         arguments, error = parse_arguments(call.arguments, repair=not truncated)
         if error and truncated:
-            error = (
+            error = t(
                 "Yanıt uzunluk sınırında kesildi, argümanlar yarım kaldı. Daha kısa parçalar hâlinde dene."
             )
         return ToolCall(call.name, arguments, call.id, call.arguments, error)
@@ -1002,14 +1007,19 @@ def _load_object(text: str) -> tuple[dict[str, Any] | None, str]:
             if not isinstance(value, str):
                 break
     except json.JSONDecodeError as error:
-        hint = " Ters bölü çizgisini \\\\ olarak yaz." if "escape" in error.msg else ""
-        return None, f"Argümanlar geçerli JSON değil: {error.msg} (karakter {error.pos}).{hint}"
+        hint = t(" Ters bölü çizgisini \\\\ olarak yaz.") if "escape" in error.msg else ""
+        return None, t(
+            "Argümanlar geçerli JSON değil: {msg} (karakter {pos}).{hint}",
+            msg=error.msg,
+            pos=error.pos,
+            hint=hint,
+        )
     except ValueError:  # Python 4300 haneden uzun sayıyı çevirmiyor
-        return None, "Argümanlarda okunamayacak kadar uzun bir sayı var."
+        return None, t("Argümanlarda okunamayacak kadar uzun bir sayı var.")
     except RecursionError:
-        return None, "Argümanlar çok derin iç içe."
+        return None, t("Argümanlar çok derin iç içe.")
     if not isinstance(value, dict):
-        return None, "Argümanlar bir JSON nesnesi ({...}) olmalı."
+        return None, t("Argümanlar bir JSON nesnesi ({...}) olmalı.")
     return value, ""
 
 

@@ -12,6 +12,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from doti.core.language import t
 from doti.core.messages import Image, Message, ProviderState, ToolCall, Usage
 from doti.providers.base import (
     Completed,
@@ -328,7 +329,7 @@ def _read_calls(answer: _Answer) -> list[ToolCall]:
         block = answer.blocks[index]
         arguments, error = parse_arguments(raw)
         if answer.stop in _CUT_OFF and index == len(answer.blocks) - 1:
-            arguments, error = {}, "Cevap uzunluk sınırında kesildi, argümanlar eksik"
+            arguments, error = {}, t("Cevap uzunluk sınırında kesildi, argümanlar eksik")
         block["input"] = invalid_arguments(raw) if error else arguments
         calls.append(ToolCall(block["name"], arguments, block["id"], raw, error))
     return calls

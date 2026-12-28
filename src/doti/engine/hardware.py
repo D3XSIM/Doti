@@ -11,6 +11,7 @@ from pathlib import Path
 
 import psutil
 
+from doti.core.language import t
 from doti.engine.catalog import QWEN_4B, QWEN_9B, Backend, LocalModel, format_size
 
 GIB = 1024**3
@@ -77,24 +78,34 @@ def _choose_backend(hardware: Hardware) -> tuple[Backend, Gpu | None, str]:
     gpus = sorted(hardware.gpus, key=lambda gpu: gpu.total_vram, reverse=True)
     nvidia = next((gpu for gpu in gpus if gpu.is_nvidia), None)
     if nvidia and _driver_version(nvidia.driver) >= _MIN_CUDA_DRIVER:
-        return Backend.CUDA, nvidia, f"{_describe(nvidia)} bulundu, CUDA ile en hızlı böyle çalışır."
+        return (
+            Backend.CUDA,
+            nvidia,
+            t("{nvidia} bulundu, CUDA ile en hızlı böyle çalışır.", nvidia=_describe(nvidia)),
+        )
 
     strongest = gpus[0] if gpus else None
     if hardware.has_vulkan and strongest and strongest.total_vram >= _MIN_VULKAN_VRAM:
-        note = " NVIDIA sürücüsü CUDA için eski, güncellersen hızlanır." if strongest.is_nvidia else ""
-        return Backend.VULKAN, strongest, f"{_describe(strongest)} bulundu, Vulkan kullanılacak.{note}"
-    return Backend.CPU, None, "Uygun bir ekran kartı bulunamadı, model işlemcide çalışacak; yavaş olur."
+        note = t(" NVIDIA sürücüsü CUDA için eski, güncellersen hızlanır.") if strongest.is_nvidia else ""
+        return (
+            Backend.VULKAN,
+            strongest,
+            t("{strongest} bulundu, Vulkan kullanılacak.{note}", strongest=_describe(strongest), note=note),
+        )
+    return Backend.CPU, None, t("Uygun bir ekran kartı bulunamadı, model işlemcide çalışacak; yavaş olur.")
 
 
 def _choose_model(hardware: Hardware, gpu: Gpu | None) -> tuple[LocalModel, str]:
     if gpu and gpu.total_vram >= _VRAM_FOR_9B:
-        return QWEN_9B, f"Ekran belleği {QWEN_9B.title} için yeterli."
+        return QWEN_9B, t("Ekran belleği {title} için yeterli.", title=QWEN_9B.title)
     if hardware.total_ram < _LOW_RAM:
         ram = format_size(hardware.total_ram)
-        return QWEN_4B, f"Bellek az ({ram}); küçük model bile zorlanabilir, bulut modeli daha rahat olur."
+        return QWEN_4B, t(
+            "Bellek az ({ram}); küçük model bile zorlanabilir, bulut modeli daha rahat olur.", ram=ram
+        )
     if gpu:
-        return QWEN_4B, f"Ekran belleğine sığması için küçük model ({QWEN_4B.title}) uygun."
-    return QWEN_4B, f"İşlemcide beklemeyi azaltmak için küçük model ({QWEN_4B.title}) uygun."
+        return QWEN_4B, t("Ekran belleğine sığması için küçük model ({title}) uygun.", title=QWEN_4B.title)
+    return QWEN_4B, t("İşlemcide beklemeyi azaltmak için küçük model ({title}) uygun.", title=QWEN_4B.title)
 
 
 def _describe(gpu: Gpu) -> str:

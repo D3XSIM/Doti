@@ -25,6 +25,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from doti.core.language import t
 from doti.core.paths import fold
 from doti.desktop.types import Box, Element, Role
 
@@ -778,9 +779,9 @@ class Automation:
             return None
         element = found[1]
         if not _user32.IsWindowEnabled(key[0]):  # type: ignore[index]
-            raise ValueError("Öğeye basılamaz, pencere açık bir iletişim kutusunun yanıtını bekliyor.")
+            raise ValueError(t("Öğeye basılamaz, pencere açık bir iletişim kutusunun yanıtını bekliyor."))
         if not element.enabled:
-            raise ValueError("Öğeye basılamaz, şu an kapalı (soluk).")
+            raise ValueError(t("Öğeye basılamaz, şu an kapalı (soluk)."))
         return found
 
     def _act(self, work: Callable[[_Client, Any, Element], bool], live: Any, element: Element) -> bool:

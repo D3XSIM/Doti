@@ -8,6 +8,7 @@ from datetime import datetime
 from doti.app.front import Front
 from doti.core.agent import Agent
 from doti.core.events import AgentEvent, Notice, ToolFinished, TurnFinished
+from doti.core.language import t
 from doti.core.store import SavedChat, Store, StoreError
 
 
@@ -37,7 +38,7 @@ class ChatLog:
             self._saved_at = self.store.save_chat(self.chat_id, self.agent.title, cwd, state)
         except StoreError as error:
             if not self._warned:
-                self.front.show(Notice(f"Sohbet saklanamıyor. {error}", "uyarı"))
+                self.front.show(Notice(t("Sohbet saklanamıyor. {error}", error=error), "uyarı"))
             self._warned = True
 
     def start_new(self) -> None:
@@ -63,7 +64,10 @@ def chat_line(chat: SavedChat) -> str:
 
 def ago(moment: datetime, now: datetime | None = None) -> str:
     seconds = ((now or datetime.now()) - moment).total_seconds()
-    for size, name in ((86400, "gün"), (3600, "saat"), (60, "dakika")):
-        if seconds >= size:
-            return f"{int(seconds // size)} {name} önce"
-    return "az önce"
+    if seconds >= 86400:
+        return t("{count} gün önce", count=int(seconds // 86400))
+    if seconds >= 3600:
+        return t("{count} saat önce", count=int(seconds // 3600))
+    if seconds >= 60:
+        return t("{count} dakika önce", count=int(seconds // 60))
+    return t("az önce")

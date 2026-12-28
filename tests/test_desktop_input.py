@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import ctypes
 import itertools
+import re
 import time
 from collections.abc import Callable, Sequence
 
 import pytest
 
+from doti.core import words
+from doti.core.language import use
+from doti.core.paths import fold
 from doti.desktop import input as desktop_input
 from doti.desktop.input import Hands, Input, KeyInput, MouseInput, absolute, check_text, parse_keys
 from doti.desktop.types import Box, Halted
@@ -225,6 +229,33 @@ def test_checked_text_has_one_kind_of_line_ending() -> None:
 )
 def test_parse_keys(text: str, names: str) -> None:
     assert [key.name for key in parse_keys(text)] == names.split()
+
+
+@pytest.mark.parametrize(
+    ("text", "names"),
+    [("Strg+S", "ctrl s"), ("Strg+Umschalt+Esc", "ctrl shift esc"), ("Eingabe", "enter"), ("Pos1", "home"),
+     ("Bild ab", "pagedown"), ("Rücktaste", "backspace"), ("Mayús+Supr", "shift delete"),
+     ("Maj+Fin", "shift end"),
+     ("Entrée", "enter"), ("Échap", "esc"), ("Espaço", "space"), ("Início", "home"), ("Ввод", "enter"),
+     ("вверх", "up"), ("Ctrl+回车", "ctrl enter"), ("上", "up"), ("baş", "home")],
+)  # fmt: skip
+def test_keys_have_the_names_on_the_keyboard(text: str, names: str) -> None:
+    assert [key.name for key in parse_keys(text)] == names.split()
+
+
+def test_down_in_french_is_not_home() -> None:
+    """Fransızca "bas" ile Türkçe "baş" aynı yazılır."""
+    use("fr")
+    assert parse_keys("Bas")[0].name == "down"
+    use("tr")
+    assert parse_keys("Baş")[0].name == "home"
+
+
+def test_no_name_belongs_to_two_keys() -> None:
+    own = {alias for name, _, _, aliases in desktop_input._NAMED for alias in (name, *aliases)}
+    others = [alias for names in words.KEYS.values() for alias in names]
+    assert len(others) == len(set(others)) and own.isdisjoint(others)
+    assert all(alias == re.sub(r"[\s_-]", "", fold(alias)) for alias in others)
 
 
 @pytest.mark.parametrize("text", ["", "ctrl+", "ctrl+kopyala", "enterr", "f25", "ctrl++c", "ctrl-c"])

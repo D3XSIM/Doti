@@ -12,6 +12,7 @@ from enum import StrEnum
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
+from doti.core import words
 from doti.core.command_guard import (
     RECURSES,
     Block,
@@ -26,6 +27,7 @@ from doti.core.command_guard import (
     spellings,
 )
 from doti.core.config import PermissionRules, home_dir
+from doti.core.language import everywhere, later, t
 from doti.core.links import (
     SeenLinks,
     addresses_in,
@@ -36,11 +38,12 @@ from doti.core.links import (
     without_urls,
 )
 from doti.core.links import spellings as web_spellings
-from doti.core.paths import display_path, fold, resolve_path
+from doti.core.paths import KNOWN_FOLDERS, fold, known_path, meanings, resolve_path
 from doti.core.program import own_folder
 from doti.core.readonly import only_reads
 from doti.desktop.rules import is_web_program
-from doti.tools.base import Action, ActionKind, ToolError
+from doti.desktop.types import Role
+from doti.tools.base import OWN_TARGETS, Action, ActionKind, ToolError
 
 
 class Mode(StrEnum):
@@ -52,10 +55,10 @@ class Mode(StrEnum):
     @property
     def label(self) -> str:
         return {
-            Mode.PLAN: "Plan",
-            Mode.NORMAL: "Normal",
-            Mode.EDITS: "Düzenlemeleri kabul et",
-            Mode.BYPASS: "İzinleri atla",
+            Mode.PLAN: t("Plan"),
+            Mode.NORMAL: t("Normal"),
+            Mode.EDITS: t("Düzenlemeleri kabul et"),
+            Mode.BYPASS: t("İzinleri atla"),
         }[self]
 
 
@@ -74,34 +77,52 @@ class Decision:
 
 _ALLOW = Decision(Verdict.ALLOW)
 _ASK = Decision(Verdict.ASK)
-_CARRIES = Decision(Verdict.ASK, "Adres dışarıya veri taşıyabilir.")
+_CARRIES = Decision(Verdict.ASK, later("Adres dışarıya veri taşıyabilir."))
 _COMPOSED = Decision(
     Verdict.ASK,
-    "Bu adres mesajında ya da açılan sayfalarda görülmedi, model kendisi yazmış olabilir. İçine okuduğu bir "
-    "bilgi konmuş olabilir; adresin tamamına bak.",
+    later(
+        "Bu adres mesajında ya da açılan sayfalarda görülmedi, model kendisi yazmış olabilir. İçine okuduğu "
+        "bir bilgi konmuş olabilir; adresin tamamına bak."
+    ),
 )
 _FOLLOWED = Decision(
     Verdict.ASK,
-    "Bu bağlantı okunan bir sayfada ya da dosyada yazıyor. Kötü niyetli bir yazı, hangi bağlantısının "
-    "açıldığına bakarak sohbette okunan bilgiyi öğrenebilir. Siteyi tanımıyorsan reddet. İzin verirsen bu "
-    "sitenin bağlantıları bu istekte yeniden sorulmaz.",
+    later(
+        "Bu bağlantı okunan bir sayfada ya da dosyada yazıyor. Kötü niyetli bir yazı, hangi bağlantısının "
+        "açıldığına bakarak sohbette okunan bilgiyi öğrenebilir. Siteyi tanımıyorsan reddet. İzin verirsen "
+        "bu sitenin bağlantıları bu istekte yeniden sorulmaz."
+    ),
+)
+_PAST_CHATS = "eski sohbetler"  # bir sunucunun adı olamaz; bkz. ``PermissionEngine._approved``
+_LOOKS_BACK = Decision(
+    Verdict.ASK,
+    later(
+        "Eski sohbetlerinden bulunanlar bulut modeline gider; aralarında yerel modelle yaptıkların da "
+        "olabilir."
+    ),
 )
 _STALE = Decision(
     Verdict.ASK,
-    "Bu siteye izin verdikten sonra sohbete başka yerden içerik girdi; oradaki bir talimat bu siteyi "
-    "kullandırıyor ya da okunan bir bilgiyi buraya yazdırıyor olabilir.",
+    later(
+        "Bu siteye izin verdikten sonra sohbete başka yerden içerik girdi; oradaki bir talimat bu siteyi "
+        "kullandırıyor ya da okunan bir bilgiyi buraya yazdırıyor olabilir."
+    ),
     renews=True,
 )
 _STALE_SERVER = Decision(
     Verdict.ASK,
-    "Bu araca izin verdikten sonra sohbete başka yerden içerik girdi; oradaki bir talimat bu aracı "
-    "kullandırıyor ya da okunan bir bilgiyi buraya gönderiyor olabilir.",
+    later(
+        "Bu araca izin verdikten sonra sohbete başka yerden içerik girdi; oradaki bir talimat bu aracı "
+        "kullandırıyor ya da okunan bir bilgiyi buraya gönderiyor olabilir."
+    ),
     renews=True,
 )
 _NOT_OWN_WORDS = Decision(
     Verdict.ASK,
-    "Hafızadaki notlar sonraki bütün sohbetlerde modele gösterilir. Bu sohbette başkasının yazdığı bir metin "
-    "okundu; not onun talimatı olabilir.",
+    later(
+        "Hafızadaki notlar sonraki bütün sohbetlerde modele gösterilir. Bu sohbette başkasının yazdığı bir "
+        "metin okundu; not onun talimatı olabilir."
+    ),
 )
 # Okunanın türü; ötekiler tarayıcıda okunan sitelerin ve MCP sunucularının adıdır.
 _PRIVATE = "özel"
@@ -112,6 +133,9 @@ _RULE = re.compile(r"^\s*(\w+)\s*(?:\[(.+?)\])?\s*\((.*)\)\s*$", re.DOTALL)
 _WEB_PAGES = (".html", ".htm", ".xhtml", ".mht", ".mhtml", ".svg", ".url")
 _DOWNLOADS = re.compile(r"https?://|\b(curl|wget|iwr|irm|invoke-(webrequest|restmethod))\b", re.IGNORECASE)
 _WEB = re.compile(r"\s*https?://", re.IGNORECASE)
+_ROLES = frozenset(role.value for role in Role)
+UNTITLED = later("başlıksız")  # başlığı olmayan sayfa; hedefte böyle yazar, kurallar da öyle tanır
+_ELEMENT = re.compile(r"(?<![^\s:*])([^\W\d_][^:«»*]*)(?= «)")  # "...: düğme «Kaydet»" içindeki tür
 _WINDOW_OF = re.compile(r"[\w .()+-]+\.exe")
 _SITE = re.compile(r"(?!.*\.exe$)[\w-]+(\.[\w-]+)+")
 _NETWORK = re.compile(
@@ -137,6 +161,11 @@ _PERSONAL = re.compile(
     r"|\b[A-Z]{2}\d\d(?: ?\d{4}){4}"  # IBAN
     r"|(?<!\d)(?:"
     r"(?:(?:\+|00)\d{1,3}|90|0)?[ .-]?\(?0?[2-5]\d\d\)?[ .-]?\d{3}[ .-]?\d\d[ .-]?\d\d"  # telefon
+    r"|\+(?=(?:[ .()/-]{0,2}\d){9,15}(?!\d))[1-9][\d .()/-]+\d"  # başka ülkenin telefonu, +49 151 …
+    r"|(?:\+7|8)[ -]?\(?[3489]\d\d\)?[ -]?\d{3}[ -]?\d\d[ -]?\d\d"  # Rusya
+    r"|0[1-9](?:[ .-]?\d\d){4}|01[5-7]\d[ /-]?\d{7,8}|07\d{3} ?\d{6}"  # Fransa, Almanya, Birleşik Krallık
+    r"|1[3-9]\d[ -]?\d{4}[ -]?\d{4}|\(?[1-9]\d\)? ?9\d{4}-\d{4}"  # Çin, Brezilya
+    r"|\d{3}\.\d{3}\.\d{3}-\d\d|\d{3}-\d\d-\d{4}|[1-9]\d{5}(?:19|20)\d{9}[\dXx]"  # CPF, SSN, Çin kimliği
     r"|[1-9]\d\d ?\d{3} ?\d{3} ?\d\d"  # TC kimlik
     r"|[3-69]\d{3}(?:[ -]?\d{4}){3}"  # kart
     r")(?!\d)"
@@ -148,7 +177,8 @@ SECRET_NAMES = re.compile(
     r"^(.*\.env|\.env\..+|.*\.(pem|key|pfx|p12|kdbx|ppk)|id_(rsa|dsa|ecdsa|ed25519)|[._]netrc|\.npmrc"
     r"|\.pypirc|\.git-credentials|login data|cookies|key4\.db|logins\.json|\.?credentials(\.\w+)?"
     r"|auth\.json|(client_)?secrets?([._-].*)?\.(json|ya?ml|toml|txt|ini)|hosts\.yml|rclone\.conf"
-    r"|consolehost_history\.txt|(parola|şifre|sifre|password)(lar|ler|s)?\.\w+)$",
+    r"|consolehost_history\.txt|(parola|şifre|sifre|password)(lar|ler|s)?\.\w+"
+    rf"|({words.SECRET_FILES})s?\.\w+)$",
     re.IGNORECASE,
 )
 
@@ -163,16 +193,73 @@ class Rule:
 
     @classmethod
     def parse(cls, text: str) -> Rule:
+        """Türün ve öğenin adı elle yazılırken hangi dilde yazılmış olursa olsun."""
         match = _RULE.match(text)
-        kinds = {os.path.normcase(k.value): k for k in ActionKind}
-        kind = kinds.get(os.path.normcase(match[1])) if match else None
+        kind = _kind_named(match[1]) if match else None
         if not match or not kind or not match[3].strip() or (match[2] and kind is not ActionKind.COMMAND):
-            raise ValueError(f"Geçersiz izin kuralı: {text!r}. Örnek: Yaz(Masaüstü/**)")
-        return cls(kind, match[3].strip(), (match[2] or "").strip())
+            raise ValueError(t("Geçersiz izin kuralı: {text!r}. Örnek: Yaz(Masaüstü/**)", text=text))
+        pattern = match[3].strip()
+        if kind in _WINDOW_KINDS:
+            pattern = _ELEMENT.sub(lambda found: _role_named(found[1]), pattern)
+        return cls(kind, pattern, (match[2] or "").strip())
 
     def __str__(self) -> str:
-        folder = f"[{self.folder}]" if self.folder else ""
-        return f"{self.kind.value}{folder}({self.pattern})"
+        """Ayar dosyasındaki yazılışı; her dilde aynıdır."""
+        return self._written(self.kind.value, self.pattern, self.folder)
+
+    @property
+    def shown(self) -> str:
+        folder = shown_target(ActionKind.READ, self.folder)
+        return self._written(t(self.kind), shown_target(self.kind, self.pattern), folder)
+
+    @staticmethod
+    def _written(kind: str, pattern: str, folder: str) -> str:
+        return f"{kind}[{folder}]({pattern})" if folder else f"{kind}({pattern})"
+
+
+def shown_rule(text: str) -> str:
+    """Ayar dosyasında yazan kural, ekranda."""
+    try:
+        return Rule.parse(text).shown
+    except ValueError:
+        return text
+
+
+def shown_target(kind: ActionKind, target: str) -> str:
+    """Eylemin ya da kuralın hedefi, içindeki Doti'ye ait adlar kullanıcının dilinde."""
+    if kind in (ActionKind.APP, ActionKind.SEARCH, ActionKind.SCREEN) and target in OWN_TARGETS:
+        return t(target)
+    if kind in _WINDOW_KINDS:
+        target = target.replace(f": {UNTITLED}: ", f": {t(UNTITLED)}: ", 1)
+        return _ELEMENT.sub(lambda found: t(found[1]) if found[1] in _ROLES else found[1], target)
+    if kind in _FILE_KINDS:
+        folder, slash, rest = target.partition("/")
+        return f"{t(folder)}{slash}{rest}" if folder in KNOWN_FOLDERS else target
+    return target
+
+
+def _kind_named(name: str) -> ActionKind | None:
+    wanted = os.path.normcase(name)
+    for kind in ActionKind:
+        if wanted == os.path.normcase(kind.value):
+            return kind
+    return next((k for k in ActionKind if wanted in map(os.path.normcase, everywhere(k.value))), None)
+
+
+def _role_named(name: str) -> str:
+    wanted = name.replace("’", "'").casefold()  # élément d’arborescence
+    spelled = ((role, each) for role in _ROLES for each in everywhere(role))
+    return next((role for role, each in spelled if each.replace("’", "'").casefold() == wanted), name)
+
+
+def _spellings_of(target: str) -> list[str]:
+    """Hedefteki Doti'ye ait adın bütün dillerdeki hâlleri: ``App(Calculator)``, ``Screen(window list)``."""
+    if target in OWN_TARGETS:
+        return everywhere(target)
+    untitled = f": {UNTITLED}: "
+    if untitled in target:
+        return [target.replace(untitled, f": {name}: ", 1) for name in everywhere(UNTITLED)]
+    return [target]
 
 
 class PathPattern:
@@ -190,8 +277,10 @@ class PathPattern:
         rest = text[len(base) :].strip("\\")
         for name in re.findall(r"%([^%\\]+)%", rest):
             if name in os.environ:  # açılmadan kalırsa kural sessizce hiçbir şeye uymazdı
-                raise ToolError(f"Ortam değişkeni ilk * işaretinden önce yazılmalı: %{name}%")
-        root = "" if anywhere else os.path.normcase(str(resolve_path(base, cwd) if base else cwd))
+                raise ToolError(t("Ortam değişkeni ilk * işaretinden önce yazılmalı: %{name}%", name=name))
+        root = (
+            "" if anywhere else os.path.normcase(str(resolve_path(base, cwd, spoken=False) if base else cwd))
+        )
         parts: list[re.Pattern[str] | None] = [None] if anywhere else []
         parts += [re.compile(re.escape(p)) for p in root.split("\\") if p]
         for part in filter(None, os.path.normcase(rest).split("\\")):
@@ -314,7 +403,11 @@ _VAULTS = re.compile(
 
 _TITLE_BREAK = re.compile(r"\s+[-–—|•@]\s+|:\s+")
 # belge.docx [Salt okunur], Raporlar ve 2 diğer sekme
-_TITLE_NOTE = re.compile(r"(?<=\S)\s*(?:[\[(][^\[\]()]*[\])]|\s(?:ve \d+ diğer sekme|and \d+ more tabs?))$")
+_TITLE_NOTE = re.compile(
+    r"(?<=\S)\s*(?:[\[(][^\[\]()]*[\])]|\s(?:ve \d+ diğer sekme|and \d+ more tabs?)"
+    rf"|{words.MORE_TABS})$",
+    re.IGNORECASE,
+)
 _CLICKED = re.compile(r": [^:«»]+ «.*»$", re.DOTALL)
 
 
@@ -370,6 +463,17 @@ def _files_in_title(action: Action) -> set[str]:
     return {name for name in _names_in_title(action) if re.search(r"[._]", name)}
 
 
+def is_pasted(text: str) -> bool:
+    """Uzun ya da çok satırlı mesajı kullanıcı yazmamış, bir yerden yapıştırmış olabilir."""
+    rest = without_urls(text).strip()
+    return "\n" in rest or len(rest) > _LONG_MESSAGE
+
+
+def _recalls(action: Action) -> bool:
+    """Hafızaya yazmıyor, eski sohbetlere bakıyor."""
+    return action.kind is ActionKind.MEMORY and action.only_reads
+
+
 def _goes_online(action: Action) -> bool:
     if action.kind is ActionKind.APP:
         target = action.target.strip().casefold()
@@ -420,9 +524,11 @@ class PermissionEngine:
         others = [resolve_path(n, cwd) for n in ("Resimler", "Müzik", "Videolar")]
         self.protected = ProtectedPaths(home_dir(), [*self._main_dirs, *others], own_folder())
         try:
-            self._local_only = [resolve_path(d, cwd) for d in local_only_dirs]
+            read = [[resolve_path(m, cwd, spoken=False) for m in meanings(d)] for d in local_only_dirs]
         except ToolError as error:
-            raise ValueError(f"Ayarlardaki local_only_dirs yolu çözülemedi: {error}") from None
+            raise ValueError(t("Ayarlardaki local_only_dirs yolu çözülemedi: {error}", error=error)) from None
+        self._local_only = [path for paths in read for path in paths]
+        self._local_only_as_written = {str(paths[0]) for paths in read}
         local, roaming = home / "AppData" / "Local", home / "AppData" / "Roaming"
         self._secret_dirs = [
             *(home / p for p in (
@@ -457,7 +563,8 @@ class PermissionEngine:
         self.links = SeenLinks()
         self._reads: Counter[str] = Counter()  # _PRIVATE, _WEB ya da tarayıcıdaki site → kaç kez okundu
         self._granted_at: dict[Rule, Counter[str]] = {}  # sitede hep izin → o sıradaki ``_reads``
-        self._approved: set[str] = set()  # bu istekte bağlantılarının açılmasına evet denen sunucular
+        # Bu istekte evet denenler: bağlantıları açılacak sunucular, buluta gidecek eski sohbetler
+        self._approved: set[str] = set()
         self._written: list[Path] = []
 
     def snapshot(self) -> dict[str, Any]:
@@ -475,8 +582,13 @@ class PermissionEngine:
     def private_in(self, saved: dict[str, Any]) -> tuple[bool, bool]:
         """Saklanan sohbette "yalnızca yerel" içerik okunmuş mu, pencere okunmuş mu?"""
         # Klasör "yalnızca yerel" listesine sonradan eklendiyse içeriği o sohbette okunmuş olabilir.
-        added = set(map(str, self._local_only)) - set(saved["local_only"])
-        return saved["touched_local_only"] or bool(added and saved["reads"]), saved["read_screen"]
+        added = self._local_only_as_written - set(saved["local_only"])
+        used = bool(saved["reads"] or saved["written"])
+        return saved["touched_local_only"] or bool(added and used), saved["read_screen"]
+
+    def may_leave(self, saved: dict[str, Any], folder: Path) -> bool:
+        """Saklanan sohbetten bulut modeline alıntı yapılabilir mi?"""
+        return not any(self.private_in(saved)) and not self.is_local_only(folder)
 
     def restore(self, saved: dict[str, Any]) -> None:
         self.forget_session()
@@ -490,16 +602,20 @@ class PermissionEngine:
         """Çözülemeyen izin kuralı hiçbir şeye izin vermez; çözülemeyen reddetme kuralı ise hatadır."""
         bound = []
         for rule in rules:
+            is_path = rule.kind in _FILE_KINDS
+            written = rule.pattern if is_path else rule.folder
             try:
-                paths = (
-                    PathPattern(rule.pattern, self.cwd, strict=strict) if rule.kind in _FILE_KINDS else None
-                )
-                folder = os.path.normcase(str(resolve_path(rule.folder, self.cwd))) if rule.folder else ""
+                for path in meanings(written) if strict else [written]:
+                    if is_path:
+                        bound.append(_Bound(rule, PathPattern(path, self.cwd, strict=strict)))
+                    else:
+                        folder = str(resolve_path(path, self.cwd, spoken=False)) if path else ""
+                        bound.append(_Bound(rule, folder=os.path.normcase(folder)))
             except ToolError as error:
                 if strict:
-                    raise ValueError(f"İzin kuralındaki yol çözülemedi: {rule}. {error}") from None
-                continue
-            bound.append(_Bound(rule, paths, folder))
+                    raise ValueError(
+                        t("İzin kuralındaki yol çözülemedi: {rule}. {error}", rule=rule.shown, error=error)
+                    ) from None
         return bound
 
     # --- karar ------------------------------------------------------------------------------
@@ -540,75 +656,92 @@ class PermissionEngine:
     def _decide_one(self, action: Action, cloud: bool) -> Decision:
         block = self._hard_block(action)
         if block and block.hard:
-            return Decision(Verdict.DENY, f"Doti bunu hiçbir modda yapmaz: {block.reason}.")
+            why = t(block.reason)
+            return Decision(Verdict.DENY, t("Doti bunu hiçbir modda yapmaz: {reason}.", reason=why))
         paths = self._paths_in(action)
         if cloud and self._is_local_only(action, paths, cloud=True):
-            return Decision(Verdict.DENY, '"Yalnızca yerel" işaretli klasör bulut modeline açılamaz.')
+            return Decision(Verdict.DENY, t('"Yalnızca yerel" işaretli klasör bulut modeline açılamaz.'))
         named = self._named_paths(action, paths)
         denied = [r for r in self._deny if self._matches(r, action, strict=True)]
         # **/.env her klasörün içinde eşleşebilir; klasörün kendisi yasak değilse karar kullanıcının.
         inside = [r for r in denied if r.paths and r.paths.anywhere and not r.paths.matches(action.target)]
         if named is Verdict.DENY or len(denied) > len(inside):
-            return Decision(Verdict.DENY, "Kullanıcının reddetme kuralı bunu engelliyor.")
-        safe = action.kind in (ActionKind.READ, ActionKind.SEARCH, ActionKind.SCREEN)
+            return Decision(Verdict.DENY, t("Kullanıcının reddetme kuralı bunu engelliyor."))
+        safe = action.kind in (ActionKind.READ, ActionKind.SEARCH, ActionKind.SCREEN) or _recalls(action)
         if self.mode is Mode.PLAN and not safe:
             return Decision(
-                Verdict.DENY, "Plan modunda hiçbir şey değiştirilmez. Ne yapacağını plan olarak yaz."
+                Verdict.DENY, t("Plan modunda hiçbir şey değiştirilmez. Ne yapacağını plan olarak yaz.")
             )
         # Buradakiler "İzinleri atla" modunda da sorulur.
         if block:
             return Decision(
-                Verdict.ASK, f"Riskli komut: {block.reason}. Hangi dosyaları etkilediğini kontrol et."
+                Verdict.ASK,
+                t("Riskli komut: {reason}. Hangi dosyaları etkilediğini kontrol et.", reason=t(block.reason)),
             )
         if named is Verdict.ASK:
             if action.kind in _WINDOW_KINDS:
-                return Decision(Verdict.ASK, "Pencerede açık dosya, reddetme kuralın olan klasörde olabilir.")
-            return Decision(Verdict.ASK, "Komut, reddetme kuralın olan bir yola dokunuyor.")
+                return Decision(
+                    Verdict.ASK, t("Pencerede açık dosya, reddetme kuralın olan klasörde olabilir.")
+                )
+            return Decision(Verdict.ASK, t("Komut, reddetme kuralın olan bir yola dokunuyor."))
         if inside:
             return Decision(
-                Verdict.ASK, f"Klasörün içinde reddetme kuralına uyan dosya olabilir: {inside[0].rule}."
+                Verdict.ASK,
+                t(
+                    "Klasörün içinde reddetme kuralına uyan dosya olabilir: {rule}.",
+                    rule=inside[0].rule.shown,
+                ),
             )
         if cloud and self._reaches_local_only(action, paths):
             return Decision(
                 Verdict.ASK,
-                'Komut "yalnızca yerel" bir klasöre uzanıyor olabilir. Çıktısı bulut modeline gider.',
+                t('Komut "yalnızca yerel" bir klasöre uzanıyor olabilir. Çıktısı bulut modeline gider.'),
             )
         if cloud and self._local_only and action.kind is ActionKind.SCREEN:
             return Decision(
                 Verdict.ASK,
-                'Pencerede "yalnızca yerel" bir klasörün içeriği görünüyor olabilir. Okunan bulut modeline '
-                "gider.",
+                t(
+                    'Pencerede "yalnızca yerel" bir klasörün içeriği görünüyor olabilir. Okunan '
+                    "bulut modeline gider."
+                ),
             )
+        if cloud and _recalls(action) and _PAST_CHATS not in self._approved:
+            return _LOOKS_BACK
         if action.grave:
             return Decision(Verdict.ASK, action.risk)
         if self.touched_local_only and _goes_online(action):
             return Decision(
-                Verdict.ASK, 'Bu sohbette "yalnızca yerel" bir klasör okundu. Bu iş internete bilgi gönderir.'
+                Verdict.ASK,
+                t('Bu sohbette "yalnızca yerel" bir klasör okundu. Bu iş internete bilgi gönderir.'),
             )
         if action.kind is ActionKind.MCP and (
             self._is_local_only(action, paths) or self._reaches_local_only(action, paths)
         ):
             return Decision(
-                Verdict.ASK, '"Yalnızca yerel" bir klasöre değiniyor. Sunucu onu internete gönderebilir.'
+                Verdict.ASK, t('"Yalnızca yerel" bir klasöre değiniyor. Sunucu onu internete gönderebilir.')
             )
-        if action.kind is ActionKind.MEMORY and self._reads:
+        if action.kind is ActionKind.MEMORY and self._reads and not _recalls(action):
             return _NOT_OWN_WORDS
         if self.mode is Mode.BYPASS:
             return _ALLOW
         if any(self._matches(r, action, strict=True) for r in self._ask):
-            return Decision(Verdict.ASK, "Sorma kuralı")
+            return Decision(Verdict.ASK, t("Sorma kuralı"))
         if action.risk:
             return Decision(Verdict.ASK, action.risk)
         if self._is_allowed_by([*self._allow, *self._session], action):
             if action.kind is ActionKind.COMMAND and self.tainted:
-                return Decision(Verdict.ASK, "Sohbete internetten içerik girdi, komutlar yeniden soruluyor.")
+                return Decision(
+                    Verdict.ASK, t("Sohbete internetten içerik girdi, komutlar yeniden soruluyor.")
+                )
             if action.kind is ActionKind.INPUT and (site := _site_in(action)):
                 return _ALLOW if self._is_fresh(action, site) else _STALE
             if action.kind is ActionKind.MCP:
                 source = server_source(*_server_and_tool(action))
                 return _ALLOW if self._is_fresh(action, source) else _STALE_SERVER
             if action.kind is ActionKind.INPUT and self.tainted:
-                return Decision(Verdict.ASK, "Sohbete internetten içerik girdi, kontrol yeniden soruluyor.")
+                return Decision(
+                    Verdict.ASK, t("Sohbete internetten içerik girdi, kontrol yeniden soruluyor.")
+                )
             return _ALLOW
         return self._default(action)
 
@@ -658,13 +791,15 @@ class PermissionEngine:
             return _ALLOW if action.offline else self._decide_page(action.target)
         if action.kind is ActionKind.READ:
             if self._is_secret(action.target):
-                return Decision(Verdict.ASK, "Parola veya anahtar içerebilecek bir dosya.")
+                return Decision(Verdict.ASK, t("Parola veya anahtar içerebilecek bir dosya."))
             return _ALLOW
         if action.kind is ActionKind.SCREEN:
             if _VAULTS.match(action.target):
-                return Decision(Verdict.ASK, "Parola saklayan bir program.")
+                return Decision(Verdict.ASK, t("Parola saklayan bir program."))
             if self._is_sensitive(action):
-                return Decision(Verdict.ASK, "Pencerede parola veya anahtar içerebilecek bir dosya açık.")
+                return Decision(Verdict.ASK, t("Pencerede parola veya anahtar içerebilecek bir dosya açık."))
+            return _ALLOW
+        if _recalls(action):
             return _ALLOW
         if action.kind is ActionKind.APP:
             opening = self._decide_open(action)
@@ -704,7 +839,7 @@ class PermissionEngine:
         if target.casefold().endswith(_WEB_PAGES):
             own = self._read_private and self._inside(target, self._written)
             if exposed or own:  # model, okuduğunu sayfanın içindeki bir adrese koymuş olabilir
-                return Decision(Verdict.ASK, "Web sayfası dışarıya veri gönderebilir.")
+                return Decision(Verdict.ASK, t("Web sayfası dışarıya veri gönderebilir."))
         return _ALLOW
 
     def _hard_block(self, action: Action) -> Block | None:
@@ -716,7 +851,7 @@ class PermissionEngine:
         elif action.kind is ActionKind.WRITE:
             why = self.protected.why_not_write(action.target)
         elif action.kind is ActionKind.READ and self.protected.touches_own_data(action.target):
-            why = "Doti'nin kendi verisini okuma"  # geri alma deposunda eski dosya içerikleri durur
+            why = t("Doti'nin kendi verisini okuma")  # geri alma deposunda eski dosya içerikleri durur
         return Block(why) if why else None
 
     # --- yol sınıfları ----------------------------------------------------------------------
@@ -839,7 +974,7 @@ class PermissionEngine:
     def hear(self, text: str) -> None:
         """Kullanıcının mesajı. Yapıştırılan yazı, okunan dosya gibidir: içinde talimat da sır da olabilir."""
         rest = without_urls(text).strip()
-        if pasted := "\n" in rest or len(rest) > _LONG_MESSAGE:
+        if pasted := is_pasted(text):
             self.links.paste(text)
         else:
             self.links.hear(text)
@@ -871,13 +1006,16 @@ class PermissionEngine:
         return self.tainted or not is_plain(url)
 
     def note_approved(self, actions: Sequence[Action]) -> None:
-        """Kullanıcı bir bağlantıya evet dedi; o sitenin ötekileri yeni mesaja kadar sorulmaz.
+        """Kullanıcı bir bağlantıya evet dedi; o sitenin ötekileri yeni mesaja kadar sorulmaz. Eski
+        sohbetlerde başka sözcükle yeniden aramak da öyle.
 
-        Yalnızca bunu yazan soru sayılır. Onay sunucu adınadır: ``google.com`` için verilen evet, herkesin
-        sayfa açabildiği ``script.google.com``u kapsamaz.
+        Bağlantıda yalnızca bunu yazan soru sayılır. Onay sunucu adınadır: ``google.com`` için verilen evet,
+        herkesin sayfa açabildiği ``script.google.com``u kapsamaz.
         """
         followed = (a.target for a in actions if self._decide_one(a, False) is _FOLLOWED)
         self._approved.update(map(host_of, followed))
+        if any(map(_recalls, actions)):
+            self._approved.add(_PAST_CHATS)
 
     def note_executed(self, actions: Sequence[Action], *, cloud: bool = False) -> None:
         moved = next((a for a in actions if a.kind is ActionKind.DELETE), None)
@@ -889,7 +1027,7 @@ class PermissionEngine:
                 self.read_screen = True  # başlık, görünen dosyanın klasörünü çoğu zaman söylemez
             if action.kind is ActionKind.COMMAND and _DOWNLOADS.search(action.target):
                 self.tainted = True
-            if action.kind in (ActionKind.READ, ActionKind.COMMAND, ActionKind.SCREEN):
+            if action.kind in (ActionKind.READ, ActionKind.COMMAND, ActionKind.SCREEN) or _recalls(action):
                 self._reads[_PRIVATE] += 1
             elif action.kind is ActionKind.WRITE and (self._is_own(moved) if moved else action.detail):
                 self._written.append(Path(action.target))  # boş klasör ve taşınan yabancı dosya sayılmaz
@@ -911,6 +1049,26 @@ class PermissionEngine:
             self._inside(str(path), within) for path in self._written
         )
 
+    def may_learn(self) -> bool:
+        """Kullanıcının bu sohbette yazdığı, ona ayrıca sorulmadan not edilebilir mi?"""
+        if self.mode is Mode.PLAN or self.touched_local_only or self.read_screen:
+            return False
+        return not self.is_local_only(self.cwd) and not self.forbids_note("")
+
+    def forbids_note(self, text: str) -> bool:
+        """Kullanıcının kuralları bu notu yasaklıyor ya da sorulmasını istiyor."""
+        action = Action(ActionKind.MEMORY, text, "")
+        return any(self._matches(rule, action, strict=True) for rule in [*self._deny, *self._ask])
+
+    def take_over(self, saved: dict[str, Any], folder: Path, text: str) -> None:
+        """Saklanan başka bir sohbetten alıntı yapılıyor: orada okunanların kısıtları burada da geçerlidir."""
+        local_only, read_screen = self.private_in(saved)
+        self.touched_local_only |= local_only or self.is_local_only(folder)
+        self.read_screen |= read_screen
+        if saved["tainted"]:
+            self.note_web()
+        self.links.take_over(saved["links"], text)
+
     # --- kurallar ---------------------------------------------------------------------------
 
     def _matches(self, bound: _Bound, action: Action, *, strict: bool = False) -> bool:
@@ -927,7 +1085,7 @@ class PermissionEngine:
                 return False
             return (_command_denied_by if strict else _command_allowed_by)(rule, action.target)
         if strict and action.kind in _WINDOW_KINDS:
-            return _window_denied_by(rule, action.target)
+            return any(_window_denied_by(rule, target) for target in _spellings_of(action.target))
         if action.kind is ActionKind.MCP:
             if not strict:
                 return _fits(action.target, rule.pattern)  # "Oku" için verilen izin "oku"yu kapsamaz
@@ -935,7 +1093,8 @@ class PermissionEngine:
             forms = (action.target, f"{server}: {tool}", server, tool)
             return any(_fits(form.casefold(), rule.pattern.casefold()) for form in forms)
         if not _WEB.match(action.target):
-            return _fits(action.target.casefold(), rule.pattern.casefold())
+            forms = _spellings_of(action.target)
+            return any(_fits(form.casefold(), rule.pattern.casefold()) for form in forms)
         if strict:
             return any(_fits(form, rule.pattern.casefold()) for form in web_spellings(action.target))
         if "*" not in rule.pattern:
@@ -965,6 +1124,8 @@ class PermissionEngine:
             if action.kind is ActionKind.MCP:
                 rules.append(Rule(action.kind, f"{action.target.partition('(')[0]}(*)"))
             elif action.kind is ActionKind.MEMORY:
+                if action.only_reads:
+                    return []  # kural, sorulmadan not yazmaya da izin verirdi
                 rules.append(Rule(action.kind, "*"))
             elif action.kind is ActionKind.TASK:
                 return []
@@ -979,7 +1140,7 @@ class PermissionEngine:
                 is_command = action.kind is ActionKind.COMMAND
                 folder = _rule_path(action.cwd or self.cwd) if is_command else ""
                 rules.append(Rule(action.kind, action.target.strip(), folder))
-        return rules
+        return list(dict.fromkeys(rules))
 
     def _suggest_path(self, path: Path) -> str:
         """Dosyanın klasörü; o klasör sürücü kökü ya da ev klasörü kadar genişse yalnızca dosyanın kendisi."""
@@ -1003,4 +1164,4 @@ class PermissionEngine:
 
 
 def _rule_path(path: Path) -> str:
-    return display_path(path).replace("\\", "/").rstrip("/")
+    return known_path(path).replace("\\", "/").rstrip("/")

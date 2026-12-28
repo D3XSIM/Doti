@@ -6,13 +6,17 @@ from collections.abc import Sequence
 from dataclasses import replace
 
 from doti.core.messages import Image, Message
+from doti.core.prompt import answer_language
 
 CHARS_PER_TOKEN = 3  # Türkçe metin için tahmin; ajan bunu sağlayıcının sayısına göre düzeltir
 _TOKENS_PER_IMAGE = 1500
 _KEEP_IMAGES = 2
 _KEEP_FULL_RESULTS = 3
 _SHORT_RESULT = 400
-SUMMARY_TITLE = "Önceki konuşmanın özeti:"
+_SUMMARY_TITLE = "Önceki konuşmanın özeti:\n"
+_REQUEST_TITLE = "\n\nSon isteğim şuydu:\n"
+_OUTPUTS_TITLE = "\n\nAz önce çalışan araçların çıktısı:\n"
+_GO_ON = "\n\nBitmediyse kaldığın yerden devam et, yapılanları tekrarlama."
 _SHORTENED = "\n… (ortası kısaltıldı; gerekirse yalnızca o bölümü iste) …\n"
 
 _SUMMARY_PROMPT = """Aşağıda kullanıcı ile bir yapay zekâ ajanının konuşması var. Ajanın işe kaldığı yerden \
@@ -95,7 +99,7 @@ def split_fresh(messages: Sequence[Message]) -> tuple[Sequence[Message], Sequenc
 
 def summary_prompt(messages: Sequence[Message], max_chars: int) -> Message:
     room = max(max_chars - len(_SUMMARY_PROMPT), 1000)
-    return Message("user", _SUMMARY_PROMPT.format(transcript=transcript(messages, room)))
+    return Message("user", _SUMMARY_PROMPT.format(transcript=transcript(messages, room)) + answer_language())
 
 
 def _even_limit(lengths: Sequence[int], room: int) -> int:
@@ -122,11 +126,20 @@ def compacted(
     summary = shorten(summary, max(max_chars // 3, min(spare, max_chars * 2 // 3)))
     room = max_chars - len(summary)
     request = shorten(request, max(room // 2, room - needed))
-    parts = [f"{SUMMARY_TITLE}\n{summary}", f"Son isteğim şuydu:\n{request}"]
+    text = f"{_SUMMARY_TITLE}{summary}{_REQUEST_TITLE}{request}"
     if fresh:
         each = _even_limit([len(m.text) for m in fresh], room - len(request))
         outputs = "\n\n".join(f"[{m.tool_name}]\n{shorten(m.text, each)}" for m in fresh)
-        parts.append(f"Az önce çalışan araçların çıktısı:\n{outputs}")
-    parts.append("Bitmediyse kaldığın yerden devam et, yapılanları tekrarlama.")
+        text += f"{_OUTPUTS_TITLE}{outputs}"
     seen = [image for m in fresh for image in m.images] + list(images)
-    return Message("user", "\n\n".join(parts), images=seen[-_KEEP_IMAGES:])
+    return Message("user", text + _GO_ON, images=seen[-_KEEP_IMAGES:])
+
+
+def summary_in(text: str) -> tuple[str, str] | None:
+    """``compacted`` metnindeki özet ile kullanıcının son isteği; başlıkları model içindir."""
+    if not text.startswith(_SUMMARY_TITLE):
+        return None
+    summary, _, rest = text.removeprefix(_SUMMARY_TITLE).partition(_REQUEST_TITLE)
+    for end in (_OUTPUTS_TITLE, _GO_ON):
+        rest = rest.partition(end)[0]
+    return summary.strip(), rest.strip()

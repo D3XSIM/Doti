@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import re
 
+from doti.core.language import t
+
 _SERVICE = "Doti"
 _ENV_VARS = {
     "openai": "OPENAI_API_KEY",
@@ -35,15 +37,15 @@ def get_key(provider: str) -> str | None:
 def set_key(provider: str, key: str) -> None:
     key = key.strip()
     if not key:
-        raise KeyStoreError("Anahtar boş olamaz.")
+        raise KeyStoreError(t("Anahtar boş olamaz."))
     if not key.isascii() or not key.isprintable() or " " in key:
-        raise KeyStoreError("Anahtarda geçersiz karakter var. Yalnızca anahtarı kopyalayıp yapıştır.")
+        raise KeyStoreError(t("Anahtarda geçersiz karakter var. Yalnızca anahtarı kopyalayıp yapıştır."))
     from keyring.errors import KeyringError
 
     try:
         _backend().set_password(_SERVICE, _check(provider), key)
     except (KeyringError, OSError):
-        raise KeyStoreError("Anahtar Windows Kimlik Bilgileri Yöneticisi'ne kaydedilemedi.") from None
+        raise KeyStoreError(t("Anahtar Windows Kimlik Bilgileri Yöneticisi'ne kaydedilemedi.")) from None
 
 
 def delete_key(provider: str) -> bool:
@@ -55,7 +57,7 @@ def delete_key(provider: str) -> bool:
     try:
         _backend().delete_password(_SERVICE, provider)
     except (KeyringError, OSError):
-        raise KeyStoreError("Anahtar Windows Kimlik Bilgileri Yöneticisi'nden silinemedi.") from None
+        raise KeyStoreError(t("Anahtar Windows Kimlik Bilgileri Yöneticisi'nden silinemedi.")) from None
     return True
 
 
@@ -89,7 +91,13 @@ def mask(key: str) -> str:
 
 def _check(provider: str) -> str:
     if provider not in _KNOWN and not MCP_KEY.fullmatch(provider):
-        raise KeyStoreError(f"Bilinmeyen sağlayıcı: {provider}. Seçenekler: {', '.join(_KNOWN)}")
+        raise KeyStoreError(
+            t(
+                "Bilinmeyen sağlayıcı: {provider}. Seçenekler: {names}",
+                provider=provider,
+                names=", ".join(_KNOWN),
+            )
+        )
     return provider
 
 
@@ -99,7 +107,7 @@ def _read(provider: str) -> str | None:
     try:
         return _backend().get_password(_SERVICE, _check(provider)) or None
     except (KeyringError, OSError):
-        raise KeyStoreError("Windows Kimlik Bilgileri Yöneticisi okunamadı.") from None
+        raise KeyStoreError(t("Windows Kimlik Bilgileri Yöneticisi okunamadı.")) from None
 
 
 def _backend():
@@ -111,7 +119,9 @@ def _backend():
         # keyring güvenli depolara en az 1 öncelik verir; düz metin, boş ve bozuk olanlar altındadır.
         if type(part).__module__.startswith("keyrings.alt") or part.priority < 1:
             raise KeyStoreError(
-                "Güvenli anahtar deposu bulunamadı, anahtar düz metin olarak saklanmaz. "
-                "Windows Kimlik Bilgileri Yöneticisi'nin açık olduğunu denetle."
+                t(
+                    "Güvenli anahtar deposu bulunamadı, anahtar düz metin olarak saklanmaz. "
+                    "Windows Kimlik Bilgileri Yöneticisi'nin açık olduğunu denetle."
+                )
             )
     return backend

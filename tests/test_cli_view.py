@@ -9,6 +9,7 @@ from rich.console import Console
 from doti.app.display import clean, visible
 from doti.cli.view import DenyAll, View
 from doti.core.events import Answer, ApprovalRequest, Notice, ToolFinished, TurnFinished
+from doti.core.language import t, use
 from doti.core.messages import ToolCall
 from doti.core.permissions import Rule
 from doti.providers.base import TextDelta
@@ -70,11 +71,13 @@ def test_results_and_notices_are_printed():
     view, out = make()
     view.show(ToolFinished(ToolCall("dosya_yaz"), ToolResult("Yazıldı: C:\\a.txt\nayrıntı")))
     view.show(ToolFinished(ToolCall("dosya_sil"), ToolResult("olmadı", True)))
+    view.show(ToolFinished(ToolCall("hafiza"), ToolResult("modele söz", True, asks_again=True)))
     view.show(Notice("dikkat", "uyarı"))
     view.show(TurnFinished("döngü"))
     text = out.getvalue()
     assert "Yazıldı: C:\\a.txt" in text and "ayrıntı" not in text
     assert "✗ dosya_sil: olmadı" in text and "dikkat" in text
+    assert "hafiza: atlandı" in text and "modele söz" not in text
 
 
 async def test_non_interactive_use_refuses():
@@ -155,3 +158,25 @@ def test_blank_letters_are_made_visible():
     assert visible("⚠\ufe0f 1\ufe0f\u20e3 ❤\ufe0f") == "⚠\ufe0f 1\ufe0f\u20e3 ❤\ufe0f"  # emoji bozulmaz
     assert visible("ℹ\ufe0f Bilgi") == "ℹ\ufe0f Bilgi"
     assert visible("⚠\ufe0f\ufe0f") == "⚠\ufe0f\\ufe0f"
+
+
+@pytest.mark.parametrize(
+    ("language", "typed", "answer"),
+    [
+        ("tr", "e", True), ("tr", "Evet", True), ("tr", "y", False), ("tr", "", False), 
+        ("en", "Y", True),
+        ("en", "e", False), ("de", "ja", True), ("es", "Sí", True), ("fr", "o", True), ("fr", "n", False),
+        ("pt", "sim", True), ("ru", "Да", True), ("ru", "нет", False),
+        ("zh", "是", True), ("zh", "yes", True),
+    ],
+)  # fmt: skip
+async def test_yes_is_typed_in_the_language_of_the_question(language, typed, answer) -> None:
+    use(language)
+    asked = []
+
+    async def ask(question):
+        asked.append(question)
+        return typed
+
+    assert await View(Console(file=io.StringIO()), ask).confirm("?") is answer
+    assert asked == [f"? {t('[e/H]')} "]

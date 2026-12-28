@@ -33,6 +33,15 @@ class Notice:
 
 
 @dataclass(frozen=True, slots=True)
+class Remembered:
+    """Kullanıcının sözünden kendiliğinden not alındı."""
+
+    number: int
+    text: str
+    before: str = ""  # doluysa yeni not değil, bunun yerine geçti
+
+
+@dataclass(frozen=True, slots=True)
 class UsageUpdated:
     turn: Usage
     session: Usage
@@ -50,6 +59,7 @@ AgentEvent = (
     | ToolStarted
     | ToolFinished
     | Notice
+    | Remembered
     | UsageUpdated
     | TurnFinished
 )

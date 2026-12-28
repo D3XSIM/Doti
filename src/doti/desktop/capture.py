@@ -24,6 +24,7 @@ from winrt.windows.graphics.imaging import (
 )
 from winrt.windows.storage.streams import Buffer, InMemoryRandomAccessStream, InputStreamOptions
 
+from doti.core.language import t
 from doti.core.messages import Image
 from doti.desktop import windows
 from doti.desktop.types import Box, Picture
@@ -127,19 +128,19 @@ def grab(window: int, box: Box) -> Picture:
     """
     with _dpi_context(_PER_MONITOR_V2):
         if not _user32.IsWindow(window):
-            raise ValueError("Pencere artık yok, kapanmış.")
+            raise ValueError(t("Pencere artık yok, kapanmış."))
         if _user32.IsIconic(window):
-            raise ValueError("Pencere simge durumunda, görüntüsü alınamaz. Önce öne getirilmeli.")
+            raise ValueError(t("Pencere simge durumunda, görüntüsü alınamaz. Önce öne getirilmeli."))
         outer = _outer_box(window)
         area = box.clip(_visible_box(window, outer))
         if area.is_empty:
-            raise ValueError("İstenen bölge pencerenin dışında kalıyor.")
+            raise ValueError(t("İstenen bölge pencerenin dışında kalıyor."))
         pixels = _print_in_time(window, outer, area) if _responds(window) else None
         if pixels is None and _is_on_top(window, area):
             pixels = _copy_screen(area)
         if pixels is None:
             raise ValueError(
-                "Pencerenin görüntüsü alınamadı: program yanıt vermiyor ya da önünde başka pencere var."
+                t("Pencerenin görüntüsü alınamadı: program yanıt vermiyor ya da önünde başka pencere var.")
             )
         return Picture(pixels, area)
 
@@ -161,9 +162,9 @@ def from_relative(values: Sequence[float], box: Box) -> Box:
     try:
         x1, y1, x2, y2 = (float(value) for value in values)
     except (TypeError, ValueError):
-        raise ValueError("Kutu dört sayı olmalı: [x1, y1, x2, y2]") from None
+        raise ValueError(t("Kutu dört sayı olmalı: [x1, y1, x2, y2]")) from None
     if not all(map(math.isfinite, (x1, y1, x2, y2))):
-        raise ValueError("Kutu dört sayı olmalı: [x1, y1, x2, y2]")
+        raise ValueError(t("Kutu dört sayı olmalı: [x1, y1, x2, y2]"))
     left, right = _span(x1, x2, box.left, box.width)
     top, bottom = _span(y1, y2, box.top, box.height)
     return Box(left, top, right, bottom)
@@ -190,7 +191,7 @@ def _dpi_context(context: int) -> Iterator[None]:
 def _outer_box(window: int) -> Box:
     rect = wintypes.RECT()
     if not _user32.GetWindowRect(window, ctypes.byref(rect)):
-        raise ValueError("Pencere artık yok, kapanmış.")
+        raise ValueError(t("Pencere artık yok, kapanmış."))
     return Box(rect.left, rect.top, rect.right, rect.bottom)
 
 
@@ -241,7 +242,7 @@ class _Canvas:
         self._bitmap = _gdi32.CreateDIBSection(None, header, 0, ctypes.byref(self._address), None, 0)
         if not self.dc or not self._bitmap:
             self._release()
-            raise OSError("Ekran görüntüsü için bellek ayrılamadı.")
+            raise OSError(t("Ekran görüntüsü için bellek ayrılamadı."))
         self._old = _gdi32.SelectObject(self.dc, self._bitmap)
 
     def pixels(self) -> bytes:

@@ -37,14 +37,16 @@ Müzik: "Ethereal Pulse", [Surf House Productions](https://surf-house-production
 
 ## Kurulum
 
-1. [Son sürümden](https://github.com/D3XSIM/Doti/releases/latest) `Doti-Kurulum-3.0.0.exe` dosyasını indir ve çalıştır.
-   Yönetici izni istemez.
+1. [Son sürümden](https://github.com/D3XSIM/Doti/releases/latest) adı `Doti-Kurulum` ile başlayan dosyayı indir ve
+   çalıştır. Yönetici izni istemez.
 2. Program imzalı olmadığı için Windows "bilinmeyen yayımcı" uyarısı gösterebilir: "Ek bilgi", sonra "Yine de çalıştır".
    Dosyanın doğru olduğunu sürüm sayfasındaki SHA-256 değeriyle denetleyebilirsin.
 3. İlk açılışta bilgisayarına uygun model ve motor iner (3,5-7 GB). Yarıda kalırsa kaldığı yerden sürer.
 
+Doti 3.1.0'dan sonra [kendini günceller](docs/kullanim.md#güncelleme).
+
 **Gerekenler:** 64 bit Windows 10 (1809) ya da 11, 10 GB boş disk. Ekran kartında en az 8 GB bellek varsa Qwen3.5 9B, daha
-azı varsa küçük model (Qwen3.5 4B) önerilir; Ayarlar'dan değiştirebilirsin. Ekran kartı olmadan da çalışır ama yavaştır.
+azı varsa küçük model (Qwen3.5 4B) önerilir; sağ üstteki model düğmesinden değiştirebilirsin. Ekran kartı olmadan da çalışır ama yavaştır.
 
 ## Neler yapar
 
@@ -54,7 +56,9 @@ azı varsa küçük model (Qwen3.5 4B) önerilir; Ayarlar'dan değiştirebilirsi
 | **İnternet** | Arar, sayfaları okur, kaynak adresli rapor yazar. Arama için anahtar gerekmez. |
 | **Tarayıcı** | Edge'i ayrı bir profille açar; gezer, form doldurur, dosya indirir. |
 | **Masaüstü** | Açık programlardaki düğme ve alanları adıyla bulup kullanır. |
-| **Hafıza ve görevler** | Sohbetleri saklar, istediğini hatırlar, belirlediğin saatte iş yapar. |
+| **Hafıza** | Kendin hakkında söylediklerini not eder, sonraki sohbetlerde de bilir. Eski sohbetlerde arar. Notları görür, düzeltir, silersin. |
+| **Mikrofon** | Söylediğini yazıya çevirip gönderir. Ses bilgisayarından çıkmaz. |
+| **Görevler** | Belirlediğin saatte iş yapar. |
 | **MCP** | Başka programların araçlarını bağlar. |
 
 ## Denetim sende
@@ -76,21 +80,24 @@ Doti bir şeyi değiştirmeden önce sorar. Ne kadar soracağını mod belirler:
 
 ## Gizlilik ve bulut modelleri
 
-Yerel modelle yazdıkların ve dosyaların bir yapay zekâ şirketine gitmez. İnternete yalnızca verdiğin iş gerektirirse
-çıkar: aranan sözcükler arama servisine, açılan adres ve onayladığın form o siteye, onayladığın MCP işi o sunucuya
-gider. Model, okuduğu dosyadaki bir bilgiyi arama sözcüğü yapabilir ve bu ayrıca sorulmaz; hassas klasörlerin için
-[`local_only_dirs`](docs/kullanim.md#izinler) ayarını kullan.
+Yerel modelle yazdıkların ve dosyaların bir yapay zekâ şirketine gitmez. İnternete verdiğin iş gerektirirse ve yeni
+sürüm var mı diye GitHub'a bakmak için (kapatılabilir) çıkar. Aranan sözcükler arama servisine, açılan adres ve
+onayladığın form o siteye, onayladığın MCP işi o sunucuya gider. Model, okuduğu dosyadaki bir bilgiyi arama sözcüğü
+yapabilir ve bu ayrıca sorulmaz; hassas klasörlerin için [`local_only_dirs`](docs/kullanim.md#izinler) ayarını kullan.
 
 İstersen ChatGPT, Gemini, Claude veya Grok'u kendi API anahtarınla kullanabilirsin (Ayarlar). O zaman yazdıkların ve okunan
 dosyalar o şirkete gider, pencerede sürekli **BULUT** yazar ve kullanım ayrıca ücretlendirilir. Yerel model hata verirse
-Doti kendiliğinden buluta geçmez. Anahtarlar Windows Kimlik Bilgileri Yöneticisi'nde saklanır.
+Doti kendiliğinden buluta geçmez. Hafızadaki notlar da sohbetle birlikte o
+şirkete gider; eski sohbetlerinde aramadan önce ise sorar. Anahtarlar Windows Kimlik Bilgileri Yöneticisi'nde saklanır.
 
 ## Bilinmesi gerekenler
 
 - 9 milyar parametreli bir model hata yapar. Uzun ve çok adımlı işlerde sonucu denetle. Ölçülen başarı ve bilinen
   zayıflıklar: [docs/olcumler.md](docs/olcumler.md)
 - Bulut bağlantıları sahte sunucularla sınandı, gerçek hesaplarla henüz denenmedi.
-- Arayüz Türkçedir.
+- Doti sekiz dil konuşur (Türkçe, İngilizce, Almanca, İspanyolca, Fransızca, Portekizce, Rusça, Çince) ve Windows'un
+  dilini izler; Ayarlar > Genel'den değiştirebilirsin. Başarı en çok Türkçe görevlerle ölçüldü;
+  öteki yedi dilde yalnızca küçük bir deneme var.
 
 ## Geliştirme
 

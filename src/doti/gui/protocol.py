@@ -16,6 +16,9 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from doti.app.display import Card
+from doti.app.update import Stage
+from doti.core.config import Theme
+from doti.core.language import Language
 
 MAX_TEXT = 200_000  # tek bir istekte
 
@@ -85,6 +88,12 @@ class ListModels(_Command):
     provider: str = Field(max_length=40)
 
 
+class RefreshLists(_Command):
+    """Model paneli açıldı: Doti'nin dışında inen, silinen ya da eklenen de görünsün."""
+
+    type: Literal["refresh_lists"]
+
+
 class SetThinking(_Command):
     type: Literal["set_thinking"]
     on: bool
@@ -123,9 +132,50 @@ class AddNote(_Command):
     text: str = Field(min_length=1, max_length=2000)
 
 
+class ChangeNote(_Command):
+    type: Literal["change_note"]
+    number: int
+    text: str = Field(min_length=1, max_length=2000)
+
+
+class UndoNote(_Command):
+    """Sohbetteki "Geri al". Notun o satırda yazan hâli ``text``, önceki hâli ``before`` (yeniyse boş)."""
+
+    type: Literal["undo_note"]
+    number: int
+    text: str = Field(min_length=1, max_length=2000)
+    before: str = Field("", max_length=2000)
+
+
 class DeleteNote(_Command):
     type: Literal["delete_note"]
     number: int
+
+
+class DeleteNotes(_Command):
+    """Hepsi; ayrıca sorulur."""
+
+    type: Literal["delete_notes"]
+
+
+class SetMemory(_Command):
+    """``learns``: kendiliğinden not alsın; ``recalls``: sorulunca eski sohbetlere bakabilsin."""
+
+    type: Literal["set_memory"]
+    learns: bool
+    recalls: bool
+
+
+class Talk(_Command):
+    """Mikrofon: dinlemeye başla, bitirip yazıya çevir ya da vazgeç."""
+
+    type: Literal["talk"]
+    action: Literal["start", "finish", "cancel"]
+
+
+class SetVoice(_Command):
+    type: Literal["set_voice"]
+    sends: bool  # konuşma bitince kendiliğinden gönder
 
 
 class DeleteJob(_Command):
@@ -164,6 +214,35 @@ class SetAddress(_Command):
     model: str = Field(min_length=1, max_length=200)
 
 
+class SetTheme(_Command):
+    type: Literal["set_theme"]
+    theme: Theme
+
+
+class SetLanguage(_Command):
+    """Sayfa yeni dili ``State.language``da görünce kendini yeniden açar. Boşsa Windows'un dili."""
+
+    type: Literal["set_language"]
+    language: Language | Literal[""]
+
+
+class SetAutoUpdate(_Command):
+    type: Literal["set_auto_update"]
+    on: bool
+
+
+class CheckUpdate(_Command):
+    """Yeni sürüm varsa indirilir; kurulumu ``InstallUpdate`` ya da Doti'den çıkmak başlatır."""
+
+    type: Literal["check_update"]
+
+
+class InstallUpdate(_Command):
+    """Doti kapanır, inen sürüm kurulur, Doti yeniden açılır."""
+
+    type: Literal["install_update"]
+
+
 class OpenLink(_Command):
     """Bağlantıyı kullanıcının kendi tarayıcısında açar."""
 
@@ -173,8 +252,10 @@ class OpenLink(_Command):
 
 Command = Annotated[
     Ready | Send | Stop | Approve | Reply | SetMode | RunPlan | UseModel | ListModels | SetThinking | Undo
-    | NewChat | OpenChat | DeleteChat | PickFolder | AddNote | DeleteNote | DeleteJob | AddServer
-    | DeleteServer | SetKey | DeleteKey | SetAddress | OpenLink,
+    | NewChat | OpenChat | DeleteChat | PickFolder | AddNote | ChangeNote | UndoNote | DeleteNote
+    | DeleteNotes | SetMemory | DeleteJob | AddServer | DeleteServer | SetKey | DeleteKey | SetAddress
+    | SetTheme | SetLanguage | SetAutoUpdate | CheckUpdate | InstallUpdate | OpenLink
+    | Talk | SetVoice | RefreshLists,
     Field(discriminator="type"),
 ]  # fmt: skip
 
@@ -217,10 +298,15 @@ class State(Event):
     is_cloud: bool  # doğruysa ekranda sürekli BULUT yazar
     thinking: bool
     tokens: int  # bu oturumda
-    busy: str  # çalışan işin adı; boşsa yeni istek yazılabilir
+    busy: str  # çalışan işin Türkçe adı, her dilde aynıdır; boşsa yeni istek yazılabilir
+    busy_text: str  # aynı ad, ekrana yazılacak dilde
     can_undo: bool
     stop_key: str  # her pencerede çalışan durdurma kısayolu; boşsa kullanılamıyor
     show_key: str  # Doti'yi öne getiren kısayol; boşsa kullanılamıyor
+    theme: Theme
+    language: Language  # sayfanın konuşması gereken dil
+    language_choice: str  # ayarlardaki seçim; boşsa Windows'un dili
+    languages: list[Choice]
 
 
 @dataclass(frozen=True, slots=True)
@@ -228,7 +314,7 @@ class HistoryItem(Event):
     kind: Literal["user", "assistant", "tool", "summary"]
     text: str
     name: str = ""  # araç adı
-    ok: bool = True
+    outcome: Literal["ok", "error", "again"] = "ok"
 
 
 @dataclass(frozen=True, slots=True)
@@ -278,7 +364,8 @@ class ToolEnd(Event):
 
     id: str
     name: str
-    outcome: Literal["ok", "error", "denied", "held"]  # held: istekte geçmiyor, modele yeniden soruldu
+    # held: istekte geçmiyor, modele yeniden soruldu; again: hata değil, modele geri çevrildi
+    outcome: Literal["ok", "error", "denied", "held", "again"]
     text: str
 
 
@@ -286,6 +373,24 @@ class ToolEnd(Event):
 class Note(Event):
     text: str
     level: Literal["bilgi", "uyarı", "hata"]
+
+
+@dataclass(frozen=True, slots=True)
+class Remembered(Event):
+    """Kullanıcının sözünden not alındı; sayfa geri alma düğmesiyle gösterir."""
+
+    number: int
+    text: str
+    before: str  # doluysa bu notun yerine geçti
+
+
+@dataclass(frozen=True, slots=True)
+class NoteUndone(Event):
+    """``Remembered`` satırındaki "Geri al" işlendi."""
+
+    number: int
+    text: str
+    done: bool  # değilse not sonradan değişti ya da silindi, dokunulmadı
 
 
 @dataclass(frozen=True, slots=True)
@@ -342,10 +447,32 @@ class ProgressEnd(Event):
 
 
 @dataclass(frozen=True, slots=True)
+class Voice(Event):
+    stage: Literal["off", "preparing", "listening", "writing"]
+    level: float = 0  # dinlerken sesin yüksekliği, 0-1
+
+
+@dataclass(frozen=True, slots=True)
+class Heard(Event):
+    """Mikrofona söylenenler."""
+
+    text: str
+    sends: bool
+
+
+@dataclass(frozen=True, slots=True)
 class Models(Event):
     provider: str
     current: str
     items: list[Choice]
+
+
+@dataclass(frozen=True, slots=True)
+class ModelItem(Event):
+    provider: str
+    id: str
+    name: str
+    about: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -359,6 +486,7 @@ class ChatItem(Event):
 class NoteItem(Event):
     number: int
     text: str
+    about: str  # kimin, ne zaman yazdığı
 
 
 @dataclass(frozen=True, slots=True)
@@ -397,6 +525,23 @@ class Lists(Event):
     session: list[str]  # bu oturumda verilen izinler
     address: str
     address_model: str
+    models: list[ModelItem]  # hemen kullanılabilenler: inmiş yerel modeller, anahtarı olan servisler
+    downloads: list[ModelItem]  # bu bilgisayarda olmayan yerel modeller
+    learns: bool  # kendiliğinden not alıyor
+    recalls: bool  # eski sohbetlere bakabiliyor
+    voice_sends: bool  # mikrofona söylenen kendiliğinden gönderiliyor
+
+
+@dataclass(frozen=True, slots=True)
+class Update(Event):
+    """Doti'nin kendi güncellemesi; değiştikçe bütünüyle yeniden gönderilir."""
+
+    stage: Stage
+    automatic: bool  # yeni sürüm kendiliğinden iner
+    version: str = ""  # inen ya da kurulmayı bekleyen sürüm
+    notes: str = ""  # yeniliklerin yazdığı sayfa
+    percent: int = 0
+    error: str = ""
 
 
 def as_json(events: Sequence[Event]) -> str:

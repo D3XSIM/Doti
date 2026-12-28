@@ -1800,7 +1800,7 @@ def test_key_does_not_put_text_before_the_users_text(world, keys):
         lambda: desktop.check_keys(notes, keys.split("+")[-1], set(keys.split("+")[:-1])),
         lambda: desktop.keys(keys, notes, STOP()),
     ):
-        with pytest.raises(ToolError, match=r"en başında.*yaz ile no=\d+ ver, yazı son satırın devamına"):
+        with pytest.raises(ToolError, match=r"en başında.*yaz ile no=\d+ ver\. Yazı son satırın devamına"):
             act()
     assert world.log == []
     desktop.keys("ctrl+home", notes, STOP())

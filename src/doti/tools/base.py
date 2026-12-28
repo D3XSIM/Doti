@@ -11,10 +11,11 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from pydantic import BaseModel
 
+from doti.core.language import later, t, with_folder_names
 from doti.core.messages import Image
 from doti.providers.base import ToolSpec
 
@@ -25,17 +26,33 @@ if TYPE_CHECKING:
 class ActionKind(StrEnum):
     """Değerler aynı zamanda izin kuralı adlarıdır: ``Yaz(Masaüstü/**)``."""
 
-    READ = "Oku"
-    SEARCH = "Ara"  # internet araması / sayfa okuma
-    WRITE = "Yaz"
-    DELETE = "Sil"
-    APP = "Uygulama"
-    COMMAND = "Komut"
-    INPUT = "Kontrol"  # fare, klavye, form
-    SCREEN = "Ekran"  # pencere içeriğini ve ekran görüntüsünü okuma
-    MCP = "Mcp"  # kullanıcının bağladığı MCP sunucusundaki araç
-    MEMORY = "Hafıza"  # sonraki sohbetlerde de görülecek not
-    TASK = "Görev"  # Windows'un sonra kendiliğinden başlatacağı iş
+    READ = later("Oku")
+    SEARCH = later("Ara")  # internet araması / sayfa okuma
+    WRITE = later("Yaz")
+    DELETE = later("Sil")
+    APP = later("Uygulama")
+    COMMAND = later("Komut")
+    INPUT = later("Kontrol")  # fare, klavye, form
+    SCREEN = later("Ekran")  # pencere içeriğini ve ekran görüntüsünü okuma
+    MCP = later("Mcp")  # kullanıcının bağladığı MCP sunucusundaki araç
+    MEMORY = later("Hafıza")  # sonraki sohbetlerde de görülecek not
+    TASK = later("Görev")  # Windows'un sonra kendiliğinden başlatacağı iş
+
+
+# Doti'nin koyduğu hedef adları. Kurallar her dilde aynı kalsın diye hedefte Türkçe durur, ekranda çevrilir.
+OWN_TARGETS = frozenset(
+    (
+        *(later("Hesap Makinesi"), later("Not Defteri"), later("Ayarlar"), later("Dosya Gezgini")),
+        *(later("Bu Bilgisayar"), later("Görev Yöneticisi"), later("Denetim Masası")),
+        *(later("Windows Hakkında"), later("Sistem Bilgisi"), later("Varsayılan tarayıcı")),
+        *(later("önceki sayfa"), later("sekme listesi"), later("pencere listesi")),
+    )
+)
+
+
+def own_name(target: str) -> str:
+    """Hedefin ekranda görünen adı; başkasının koyduğu ad aynen kalır."""
+    return t(target) if target in OWN_TARGETS else target
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,7 +66,7 @@ class Action:
 
     kind: ActionKind
     target: str
-    summary: str  # onay penceresinde tek satır, Türkçe
+    summary: str  # onay penceresinde tek satır
     detail: str = ""  # onay penceresinde gösterilecek içerik (fark, komut, metin)
     cwd: Path | None = None  # komutun çalışacağı klasör; göreli yollar buna göre denetlenir
     recursive: bool = False  # etki alt klasörleri de kapsıyor (arama, klasör taşıma/silme)
@@ -62,7 +79,9 @@ class Action:
     )
     beside: str = ""  # sayfada öğenin yanında yazan; geri sayım gibi kendiliğinden değişebilir
     page: str = ""  # öğenin bulunduğu sayfanın sitesi; çerçevede hedeftekinden başkadır
-    only_reads: bool = False  # MCP sunucusu bu aracın hiçbir şeyi değiştirmediğini söylüyor
+    opens: bool = False  # komut değil; açılınca çalışan bir dosya
+    # MCP sunucusu bu aracın hiçbir şeyi değiştirmediğini söylüyor; hafızada ise eski sohbetlere bakılıyor
+    only_reads: bool = False
 
 
 @dataclass(slots=True)
@@ -96,6 +115,12 @@ class ToolContext:
     may_press: Callable[[str], bool] = lambda _element: True
     only_reads: Callable[[], bool] = lambda: False  # plan modu
     holds_local_only: Callable[[], bool] = lambda: False  # sohbete "yalnızca yerel" içerik girmiş olabilir
+    # Saklanan sohbet (izin durumu ve klasörü) bu modele gösterilebilir mi?
+    may_recall: Callable[[dict[str, Any], Path], bool] = lambda _state, _folder: True
+    # Ondan alınan yazı bu sohbete giriyor: oradaki kısıtlar da gelir.
+    take_over: Callable[[dict[str, Any], Path, str], None] = lambda _state, _folder, _text: None
+    this_chat: Callable[[], list[dict[str, Any]]] = list  # açık sohbette bu istekten önce konuşulanlar
+    in_cloud: Callable[[], bool] = lambda: False  # açık model bir bulut modeli
     # İşi temiz bağlamda, yalnızca okuyan bir yardımcıya yaptırır; yardımcının son cevabını döndürür.
     delegate: Callable[[str], Awaitable[str]] | None = None
     # Kullanıcı çalışma klasörünü andı mı? Model onu sistem mesajında da görür.
@@ -106,6 +131,10 @@ class ToolContext:
     step: tuple[int, int] = (0, 0)  # kaçıncı istek, modelin o istekteki kaçıncı mesajı
     # Kullanıcının bu istekte adını andığı, henüz açılmamış MCP sunucusu
     named_server: Callable[[], str] = lambda: ""
+    # Kullanıcı bu istekte bir şeyin hatırlanmasını ya da unutulmasını istedi mi?
+    wants_memory: Callable[[], bool] = lambda: True
+    # Not silindi ya da (True) üstüne yazıldı: eski mesajlardan yeniden not edilmesin
+    note_gone: Callable[[str, bool], None] = lambda _text, _replaced: None
 
 
 @dataclass(slots=True)
@@ -149,6 +178,8 @@ class Tool[A: BaseModel](ABC):
         schema.pop("title", None)
         for prop in schema.get("properties", {}).values():
             prop.pop("title", None)
+            if "description" in prop:
+                prop["description"] = with_folder_names(prop["description"])
         schema.setdefault("properties", {})
         return ToolSpec(self.name, self.description, schema)
 
@@ -174,12 +205,12 @@ class ToolRegistry:
 
     def add(self, tool: Tool) -> None:
         if tool.name in self._tools:
-            raise ValueError(f"araç adı iki kez kullanıldı: {tool.name}")
+            raise ValueError(t("araç adı iki kez kullanıldı: {name}", name=tool.name))
         self._tools[tool.name] = tool
 
     def add_set(self, tool_set: ToolSet) -> None:
         if tool_set.name in self._sets:
-            raise ValueError(f"araç seti adı iki kez kullanıldı: {tool_set.name}")
+            raise ValueError(t("araç seti adı iki kez kullanıldı: {name}", name=tool_set.name))
         self._sets[tool_set.name] = tool_set
 
     def open_set(self, name: str) -> str:
@@ -197,7 +228,13 @@ class ToolRegistry:
 
     def _find_set(self, name: str) -> ToolSet:
         if name not in self._sets:
-            raise ToolError(f"{name!r} adında araç seti yok. Setler: {', '.join(self._sets) or 'yok'}")
+            raise ToolError(
+                t(
+                    "{name!r} adında araç seti yok. Setler: {sets}",
+                    name=name,
+                    sets=", ".join(self._sets) or "-",
+                )
+            )
         return self._sets[name]
 
     def sets(self) -> list[ToolSet]:

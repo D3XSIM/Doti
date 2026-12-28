@@ -11,6 +11,7 @@ from ctypes import wintypes
 
 import psutil
 
+from doti.core.language import t
 from doti.desktop.types import Halted
 from doti.desktop.windows import physical_pixels
 
@@ -114,7 +115,7 @@ def game_running() -> str:
         try:
             reason = _find_game()
         except Exception:  # denetlenemiyorsa oyun açık olabilir
-            reason = "oyun denetimi yapılamadı"
+            reason = t("oyun denetimi yapılamadı")
         _checked = (time.monotonic(), reason)
     return reason
 
@@ -123,16 +124,16 @@ def _find_game() -> str:
     processes = _processes()
     for name in processes.values():
         if name in _ANTICHEATS:
-            return f"{_ANTICHEATS[name]} açık ({name})"
+            return t("{game} açık ({name})", game=_ANTICHEATS[name], name=name)
     if _service_runs(_FACEIT_SERVICE):
-        return f"FACEIT açık ({_FACEIT_SERVICE} hizmeti)"
+        return t("FACEIT açık ({faceit_service} hizmeti)", faceit_service=_FACEIT_SERVICE)
     for pid, name in processes.items():
         if _is_game(_process_path(pid)):
-            return f"oyun açık ({name})"
+            return t("oyun açık ({name})", name=name)
     # Steam çökerse kayıttaki sayı eski kalır; yalnızca Steam açıkken anlamlıdır.
     if "steam.exe" in processes.values() and (game := _steam_game()):
-        return f"oyun açık ({game})"
-    return "tam ekran oyun açık" if _notification_state() == _RUNNING_D3D_FULL_SCREEN else ""
+        return t("oyun açık ({game})", game=game)
+    return t("tam ekran oyun açık") if _notification_state() == _RUNNING_D3D_FULL_SCREEN else ""
 
 
 def _processes() -> dict[int, str]:
@@ -151,7 +152,7 @@ def _processes() -> dict[int, str]:
     finally:
         _kernel32.CloseHandle(snapshot)
     if not found:
-        raise OSError("süreç listesi boş")
+        raise OSError(t("süreç listesi boş"))
     return found
 
 
@@ -195,7 +196,7 @@ def _steam_game() -> str:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf"{_STEAM_KEY}\Apps\{number}") as app:
             return str(winreg.QueryValueEx(app, "Name")[0])
     except OSError:
-        return f"Steam numarası {number}"
+        return t("Steam numarası {number}", number=number)
 
 
 def _notification_state() -> int:
@@ -281,7 +282,9 @@ class EmergencyStop(Hotkey):
 def cursor_position() -> tuple[int, int]:
     point = wintypes.POINT()
     if not _user32.GetCursorPos(ctypes.byref(point)):
-        raise Halted("İmlecin yeri okunamadı. Ekran kilitli ya da Windows yönetici onayı bekliyor olabilir.")
+        raise Halted(
+            t("İmlecin yeri okunamadı. Ekran kilitli ya da Windows yönetici onayı bekliyor olabilir.")
+        )
     return point.x, point.y
 
 
@@ -298,13 +301,15 @@ class UserWatch:
         began = moved_at = time.monotonic()
         while place != self._expected and time.monotonic() - moved_at < still:
             if stop.wait(0.05):
-                raise Halted("Durduruldu.")
+                raise Halted(t("Durduruldu."))
             if time.monotonic() - began >= limit:
-                raise Halted(f"Kullanıcı fareyi kullanıyor; {limit:g} saniye beklendi, durmadı.")
+                raise Halted(
+                    t("Kullanıcı fareyi kullanıyor; {limit:g} saniye beklendi, durmadı.", limit=limit)
+                )
             if (now := self._cursor()) != place:
                 place, moved_at = now, time.monotonic()
         if stop.is_set():
-            raise Halted("Durduruldu.")
+            raise Halted(t("Durduruldu."))
         self._expected = place
 
     def moved_to(self, point: tuple[int, int]) -> None:
@@ -316,4 +321,4 @@ class UserWatch:
             return
         x, y = self._cursor()
         if max(abs(x - self._expected[0]), abs(y - self._expected[1])) > MOVE_TOLERANCE:
-            raise Halted("Kullanıcı fareyi oynattı, fare ve klavye kullanımı durduruldu.")
+            raise Halted(t("Kullanıcı fareyi oynattı, fare ve klavye kullanımı durduruldu."))

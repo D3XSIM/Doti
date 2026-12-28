@@ -14,6 +14,8 @@ from typing import Self
 
 import psutil
 
+from doti.core.language import t
+
 _CREATE_SUSPENDED = 0x4
 _KILL_ON_JOB_CLOSE = 0x2000
 _EXTENDED_LIMIT_INFORMATION = 9
@@ -38,7 +40,7 @@ async def finish_in_thread[T](work: Callable[[threading.Event], T], note: Callab
             with contextlib.suppress(asyncio.CancelledError):
                 await asyncio.wait([worker])
         error = worker.exception()
-        cancelled.add_note(f"İşlem tamamlanmadı: {error}" if error else note(worker.result()))
+        cancelled.add_note(t("İşlem tamamlanmadı: {error}", error=error) if error else note(worker.result()))
         raise
 
 

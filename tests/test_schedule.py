@@ -11,6 +11,7 @@ from doti.core import schedule
 from doti.core.agent import Agent
 from doti.core.config import PermissionRules
 from doti.core.events import Answer, ToolFinished
+from doti.core.language import use
 from doti.core.messages import ToolCall
 from doti.core.permissions import Mode, PermissionEngine
 from doti.core.program import job_command
@@ -276,3 +277,16 @@ def test_uninstall_deletes_keys_even_if_the_rest_fails(tmp_path, monkeypatch):
     with pytest.raises(ExceptionGroup) as failed:
         manage.forget_windows_records(with_keys=True)
     assert deleted == ["openai"] and len(failed.value.exceptions) == 2
+
+
+def test_time_is_written_as_the_language_writes_it() -> None:
+    shown = {}
+    for language in ("tr", "en", "de", "zh"):
+        use(language)
+        shown[language] = schedule.describe_time(datetime(2026, 12, 29, 9, 30))
+    assert shown == {
+        "tr": "29.12.2026 salı 09:30",
+        "en": "Tuesday, 2026-12-29, 09:30",
+        "de": "Dienstag, 29.12.2026, 09:30",
+        "zh": "2026-12-29 周二 09:30",
+    }

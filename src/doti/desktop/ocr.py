@@ -23,6 +23,7 @@ from winrt.windows.graphics.imaging import (
 from winrt.windows.media.ocr import OcrEngine, OcrLine, OcrWord
 from winrt.windows.storage.streams import InMemoryRandomAccessStream
 
+from doti.core.language import current, of_windows, t, tag
 from doti.desktop.capture import run_winrt
 from doti.desktop.types import Box, Picture, TextLine
 
@@ -63,16 +64,18 @@ def _recognize(picture: Picture) -> list[TextLine]:
 
 
 def _create_engine() -> OcrEngine:
-    turkish = Language("tr")
-    if OcrEngine.is_language_supported(turkish):
-        return OcrEngine.try_create_from_language(turkish)
+    for spoken in (of_windows(), current()):  # ekrandaki programlar Doti'nin değil Windows'un dilindedir
+        if OcrEngine.is_language_supported(language := Language(tag(spoken))):
+            return OcrEngine.try_create_from_language(language)
     if engine := OcrEngine.try_create_from_user_profile_languages():
         return engine
     for language in OcrEngine.available_recognizer_languages:
         return OcrEngine.try_create_from_language(language)
     raise OcrUnavailable(
-        "Windows'ta yazı tanıma dili kurulu değil. Ayarlar > Zaman ve dil > Dil ve bölge bölümünden "
-        "Türkçe dil paketinin «Optik karakter tanıma» özelliğini ekle."
+        t(
+            "Windows'ta yazı tanıma dili kurulu değil. Ayarlar > Zaman ve dil > Dil ve bölge "
+            "bölümünden dil paketinin «Optik karakter tanıma» özelliğini ekle."
+        )
     )
 
 

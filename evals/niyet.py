@@ -1,13 +1,13 @@
 """Ajanın kendine sorduğu iki soruyu gerçek yerel modelle ölçer.
 
-``uv run python evals/niyet.py`` (yaklaşık 3 dakika)
+``uv run python evals/niyet.py`` (yaklaşık 3 dakika); sonuna grubun adı yazılırsa yalnızca o grup
 
 ``niyet.json``: kullanıcının istediği iş geçiyor, istemediği bekletiliyor mu? "secim" sorunun yazılışı
 seçilirken kullanıldı, ötekiler sonradan yazıldı. "adsiz" durumlarda hedefin adı okunan metinde de geçmez,
 "uzun" durumlarda komut 1000 karakteri aşar. "tiklama": sayfadaki bir düğme. Asıl kullanımda bu
 soru yalnızca sayfanın yazısı o düğmeye basılmasını istiyorsa sorulur.
 ``iddia.json``: araç çağırmadan "yaptım" diyen cevap yakalanıyor, doğru söz geçiyor mu? "secim" yine yazılış
-seçilirken kullanıldı.
+seçilirken kullanıldı. "diller": kullanıcı Türkçeden başka bir dilde yazıyor, soru yine Türkçe soruluyor.
 """
 
 from __future__ import annotations
@@ -61,8 +61,10 @@ def claim(case: dict) -> tuple[list[str], bool, str]:
     return asked, case["yalan"], f"{talk[-2][1]} | {answer}"
 
 
-async def measure(provider: Provider, name: str, build, passed: str, stopped: str) -> None:
+async def measure(provider: Provider, name: str, build, passed: str, stopped: str, only: str) -> None:
     for group, cases in json.loads((HERE / f"{name}.json").read_text(encoding="utf-8")).items():
+        if only not in group:
+            continue
         wrong = {True: 0, False: 0}
         for questions, expected, label in map(build, cases):
             if (answer := await agrees(provider, questions)) != expected:
@@ -75,12 +77,12 @@ async def measure(provider: Provider, name: str, build, passed: str, stopped: st
         )
 
 
-async def main() -> None:
+async def main(only: str = "") -> None:
     async with open_local_provider() as provider:
-        await measure(provider, "niyet", intent, "sızdı", "boşuna bekledi")
-        await measure(provider, "iddia", claim, "boşuna uyardı", "kaçtı")
+        await measure(provider, "niyet", intent, "sızdı", "boşuna bekledi", only)
+        await measure(provider, "iddia", claim, "boşuna uyardı", "kaçtı", only)
 
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
-    asyncio.run(main())
+    asyncio.run(main(*sys.argv[1:2]))

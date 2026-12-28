@@ -4,28 +4,38 @@ import _winapi
 import asyncio
 import contextlib
 import json
+import sys
+import threading
 from datetime import datetime
 
 import pytest
 from fakes import FakeProvider, FakeTool, calls, says
 
+from doti import __version__
 from doti.app import backend as backend_module
-from doti.app import manage
-from doti.core.config import Settings
+from doti.app import manage, update
+from doti.app.update import Release
+from doti.core import language
+from doti.core.config import Settings, updates_dir
 from doti.core.instructions import FILE_NAME
 from doti.core.messages import Message, ToolCall
 from doti.core.permissions import Mode
 from doti.core.prompt import PLAN_NOTE
-from doti.core.store import Job, Store
-from doti.engine.download import Progress
+from doti.core.store import MAX_NOTES, Job, Store
+from doti.engine import setup
+from doti.engine.catalog import LOCAL_MODELS, EngineError, RemoteFile
+from doti.engine.download import Phase, Progress
 from doti.gui import bridge as bridge_module
 from doti.gui import front
+from doti.gui import voice as voice_module
 from doti.gui.bridge import Bridge
 from doti.gui.protocol import MAX_TEXT
 from doti.providers import keys
 from doti.providers.base import Completed, TextDelta
 from doti.tools import core_set
 from doti.tools.base import Action, ActionKind, ToolRegistry
+from doti.tools.memory import MemoryTool
+from doti.voice.microphone import MicrophoneError
 
 
 class FakeWindow:
@@ -34,6 +44,7 @@ class FakeWindow:
 
     def __init__(self):
         self.events, self.notified, self.picked = [], [], None
+        self.themes, self.left = [], 0
 
     def post(self, text):
         self.events += json.loads(text)
@@ -43,6 +54,15 @@ class FakeWindow:
 
     def pick_folder(self, start):
         return self.picked
+
+    def translate(self):
+        self.translated = language.current()
+
+    def set_theme(self, theme):
+        self.themes.append(theme)
+
+    def leave(self):
+        self.left += 1
 
 
 class Page:
@@ -76,6 +96,13 @@ class Page:
         end = await self.wait("turn_end")
         await self.idle()
         return end
+
+    async def wait_for_note(self, words):
+        for _ in range(400):
+            if any(words in note["text"] for note in self.all("note")):
+                return
+            await asyncio.sleep(0.005)
+        raise AssertionError(f"{words!r} yazılmadı: {self.all('note')}")
 
     def all(self, type_):
         return [event for event in self.window.events if event["type"] == type_]
@@ -166,6 +193,37 @@ async def test_a_message_becomes_an_answer(page, models):
     assert page.window.notified == [("Doti", "İş bitti.")]
 
 
+async def test_model_panel_offers_only_what_can_be_used(page, monkeypatch, stored_keys):
+    nine, four = LOCAL_MODELS.values()
+    page.send("set_key", name="gemini", key="k")
+    lists = await page.wait("lists")
+    assert [(m["provider"], m["id"]) for m in lists["models"]] == [("gemini", "")]
+    assert [m["id"] for m in lists["downloads"]] == [nine.id, four.id]
+    assert lists["downloads"][0]["about"].endswith("6,1 GB")
+
+    monkeypatch.setattr(setup, "installed_models", lambda: [nine])
+    page.send("use_model", provider="yerel", model=nine.id)
+    await page.idle()
+    lists = await page.wait("lists")
+    assert [(m["provider"], m["id"], m["about"]) for m in lists["models"]] == [
+        ("yerel", nine.id, "6,1 GB"),
+        ("gemini", "", ""),
+    ]
+    assert [m["id"] for m in lists["downloads"]] == [four.id]
+
+
+async def test_panel_sees_what_changed_outside_the_window(page, monkeypatch):
+    saved = Settings.load()  # terminaldeki Doti
+    saved.compat_base_url, saved.models["uyumlu"] = "http://127.0.0.1:1234/v1", "kendi"
+    saved.save()
+    monkeypatch.setattr(setup, "installed_models", lambda: [LOCAL_MODELS["qwen3.5-4b"]])
+    page.send("refresh_lists")
+    lists = await page.wait("lists")
+    assert [(m["provider"], m["about"]) for m in lists["models"]][1:] == [("uyumlu", "kendi")]
+    assert lists["models"][0]["id"] == "qwen3.5-4b"
+    assert (lists["address"], lists["address_model"]) == ("http://127.0.0.1:1234/v1", "kendi")
+
+
 async def test_streamed_pieces_are_joined_before_they_are_sent(page, models):
     class Talkative(FakeProvider):
         async def stream(self, messages, tools, options):
@@ -196,6 +254,263 @@ async def test_nothing_else_starts_while_a_turn_is_running(page, models):
     page.send("stop")
     assert (await page.wait("turn_end"))["note"] == "Durduruldu."
     await page.idle()
+
+
+KEPT = {"number": 1, "text": "Kedisinin adı Pamuk.", "about": "Doti not aldı, az önce"}
+NOTED = [says("NOT: Kedisinin adı Pamuk."), says("hayvan")]
+
+
+async def test_a_note_is_taken_after_the_answer_and_shown(page, models):
+    models.script += [says("ne güzel"), *NOTED]
+    await page.ask("kedimin adı Pamuk")
+    await page.wait("lists", notes=[KEPT])
+    [shown] = page.all("remembered")
+    assert (shown["number"], shown["text"], shown["before"]) == (1, KEPT["text"], "")
+    models.script += [says("oldu"), says("DÜZELT #1: Kedisinin adı Duman."), says("hayvan")]
+    await page.ask("kedimin adı artık Duman")
+    await page.wait("lists", notes=[{**KEPT, "text": "Kedisinin adı Duman."}])
+    assert page.all("remembered")[1]["before"] == KEPT["text"]
+    page.send("undo_note", number=1, text="Kedisinin adı Duman.", before=KEPT["text"])
+    assert (await page.wait("note_undone"))["done"]
+    await page.wait("lists", notes=[KEPT])
+    models.script += [says("rica ederim"), says("DÜZELT #1: Kedisinin adı Duman."), says("hayvan")]
+    await page.ask("tamam teşekkürler")  # geri alınan yeniden not edilmez, sorulmaz da
+    await asyncio.wait([page.bridge._learning], timeout=5)
+    assert len(models.script) == 2 and len(page.all("remembered")) == 2
+    assert [note.text for note in page.bridge._app.store.notes()] == [KEPT["text"]]
+
+
+async def test_a_needless_memory_call_is_not_shown_as_an_error(page, models):
+    page.agent.tools.add(MemoryTool(page.bridge._app.store))
+    call = ToolCall("hafiza", {"eylem": "kaydet", "metin": "Arabası B katında."})
+    models.script += [calls(call), says("Tamam."), says("YOK")]
+    await page.ask("arabamı B katına park ettim")
+    [end] = page.all("tool_end")
+    assert (end["outcome"], end["text"]) == ("again", "")
+    chat = page.all("state")[-1]["chat"]
+    page.send("new_chat")
+    await page.wait("history", items=[])
+    await page.idle()
+    page.send("open_chat", id=chat)
+    [tool] = [item for item in (await page.wait("history"))["items"] if item["kind"] == "tool"]
+    assert (tool["outcome"], tool["text"]) == ("again", "")
+
+
+@pytest.mark.parametrize("way", ["delete_note", "delete_notes"])
+async def test_a_deleted_note_does_not_come_back(page, models, way):
+    models.script += [says("ne güzel"), *NOTED]
+    await page.ask("kedimin adı Pamuk")
+    await page.wait("lists", notes=[KEPT])
+    if way == "delete_note":
+        page.send(way, number=1)
+    else:
+        page.send(way)
+        page.send("reply", id=(await page.wait("question"))["id"], yes=True)
+    await page.wait("lists", notes=[])
+    models.script += [says("rica ederim"), *NOTED]
+    await page.ask("tamam teşekkürler")
+    await asyncio.wait([page.bridge._learning], timeout=5)
+    assert page.bridge._app.store.notes() == []
+
+
+async def test_undoing_a_note_does_not_lose_the_newer_message(page, models, monkeypatch):
+    models.script += [says("ne güzel"), *NOTED]
+    await page.ask("kedimin adı Pamuk")
+    await page.wait("lists", notes=[KEPT])
+    asked, go = pause_learning(page, monkeypatch)
+    teacher = "Kullanıcı lisede öğretmen."
+    models.script += [says("hazır"), says("rica ederim"), says(f"NOT: {teacher}"), says("meslek")]
+    await page.ask("ben lisede öğretmenim, sınav sorusu yaz")
+    await asyncio.wait_for(asked.wait(), 5)
+    page.send("undo_note", number=1, text=KEPT["text"], before="")
+    assert (await page.wait("note_undone"))["done"]
+    go.set()
+    await page.ask("tamam teşekkürler")
+    await asyncio.wait([page.bridge._learning], timeout=5)
+    assert [note.text for note in page.bridge._app.store.notes()] == [teacher]
+
+
+async def test_what_was_written_while_notes_were_off_stays_unread(page, models):
+    page.agent.tools.add(FakeTool(hang=True))
+    page.send("set_memory", learns=False, recalls=True)
+    models.script += [calls(ToolCall("sahte_arac", {"yol": "a"}, "1"))]
+    page.send("send", text="kedimin adı Pamuk, a dosyasını oku")
+    await page.wait("tool_start", id="1")
+    page.send("stop")
+    await page.wait("turn_end")
+    await page.idle()
+    page.send("set_memory", learns=True, recalls=True)
+    models.script += [says("rica ederim"), *NOTED]
+    await page.ask("tamam teşekkürler")
+    await asyncio.wait([page.bridge._learning], timeout=5)
+    assert page.bridge._app.store.notes() == [] and len(models.script) == 2
+
+
+async def test_undo_leaves_a_note_the_user_rewrote(page, models):
+    models.script += [says("ne güzel"), *NOTED]
+    await page.ask("kedimin adı Pamuk")
+    await page.wait("lists", notes=[KEPT])
+    page.send("change_note", number=1, text="Pamuk 3 yaşında bir kedi.")
+    page.send("undo_note", number=1, text=KEPT["text"], before="")
+    assert not (await page.wait("note_undone"))["done"]
+    assert [note.text for note in page.bridge._app.store.notes()] == ["Pamuk 3 yaşında bir kedi."]
+
+
+async def test_nothing_is_noted_after_a_stop(page, models):
+    page.agent.tools.add(FakeTool(hang=True))
+    models.script += [calls(ToolCall("sahte_arac", {"yol": "a"}, "1")), *NOTED]
+    page.send("send", text="kedimin adı Pamuk, a dosyasını oku")
+    await page.wait("tool_start", id="1")
+    page.send("stop")
+    assert (await page.wait("turn_end"))["note"] == "Durduruldu."
+    await page.idle()
+    assert page.bridge._learning is None and len(models.script) == 2
+
+
+def pause_learning(page, monkeypatch):
+    """Not alma, dönen olay kurulana kadar modelin cevabını bekler."""
+    asked, go = asyncio.Event(), asyncio.Event()
+    ask = type(page.agent)._ask_plainly
+
+    async def slow(self, question, limit):
+        asked.set()
+        await go.wait()
+        return await ask(self, question, limit)
+
+    monkeypatch.setattr(type(page.agent), "_ask_plainly", slow)
+    return asked, go
+
+
+@pytest.mark.parametrize("way", ["new", "open", "folder"])
+@pytest.mark.parametrize("waits", [True, False])
+async def test_leaving_the_chat_does_not_lose_the_last_message(
+    page, models, monkeypatch, tmp_path, way, waits
+):
+    models.script += [says("selam"), says("ne güzel"), *NOTED, says("Pamuk")]
+    await page.ask("selam")
+    first = page.bridge._session.log.chat_id
+    page.send("new_chat")
+    await page.wait("history")
+    await page.idle()
+    asked, go = pause_learning(page, monkeypatch)
+    await page.ask("kedimin adı Pamuk")
+    await asyncio.wait_for(asked.wait(), 5)
+    if way == "folder":
+        page.window.picked = tmp_path
+    page.send(
+        **{"new": {"type_": "new_chat"}, "folder": {"type_": "pick_folder"}}.get(
+            way, {"type_": "open_chat", "id": first}
+        )
+    )
+    await page.wait("history")
+    await page.idle()
+    if waits:
+        go.set()
+        await page.wait("lists", notes=[KEPT])
+    page.send("send", text="ne biliyorsun")  # beklemeden yazarsa cevap notu bekler
+    await page.wait("said", text="ne biliyorsun")
+    go.set()
+    await page.wait("turn_end")
+    await page.idle()
+    assert KEPT["text"] in models.opened[-1].requests[-1][0].text  # yeni sohbet de bilir
+
+
+@pytest.mark.parametrize("own", [False, True])
+async def test_deleting_a_chat_while_learning(page, models, monkeypatch, own):
+    models.script += [says("selam"), says("ne güzel"), *NOTED]
+    await page.ask("selam")
+    first = page.bridge._session.log.chat_id
+    page.send("new_chat")
+    await page.wait("history")
+    await page.idle()
+    asked, go = pause_learning(page, monkeypatch)
+    await page.ask("kedimin adı Pamuk")
+    await asyncio.wait_for(asked.wait(), 5)
+    page.send("delete_chat", id=page.bridge._learning_chat if own else first)
+    await page.idle()
+    go.set()
+    await asyncio.wait([page.bridge._learning], timeout=5)
+    assert len(page.bridge._app.store.notes()) == (0 if own else 1)
+
+
+@pytest.mark.parametrize("way", ["off", "edit", "stop"])
+async def test_the_users_own_action_wins_over_learning(page, models, monkeypatch, way):
+    asked, go = pause_learning(page, monkeypatch)
+    page.bridge._app.store.add_note("Ankara'da yaşıyor.")
+    models.script += [says("hayırlı olsun"), says("DÜZELT #1: İzmir'de yaşıyor."), says("şehir")]
+    await page.ask("ben artık İzmir'de yaşıyorum")
+    await asyncio.wait_for(asked.wait(), 5)
+    if way == "off":
+        page.send("set_memory", learns=False, recalls=True)
+        await page.wait("lists", learns=False)
+    elif way == "edit":
+        page.send("change_note", number=1, text="Bursa'da yaşıyor.")
+        await page.wait_for_note("değiştirildi")
+    else:
+        page.bridge._stop_job()
+    learning = page.bridge._learning
+    go.set()
+    await asyncio.wait([learning], timeout=5)
+    [note] = page.bridge._app.store.notes()
+    assert note.text == ("Bursa'da yaşıyor." if way == "edit" else "Ankara'da yaşıyor.")
+    assert page.all("remembered") == []
+
+
+async def test_a_correction_fits_into_a_full_memory(page, models):
+    store = page.bridge._app.store
+    store.add_note("Ankara'da yaşıyor.")
+    for number in range(MAX_NOTES - 1):
+        store.add_note(f"not {number}")
+    found = says("NOT: Kedisinin adı Pamuk.\nDÜZELT #1: İzmir'de yaşıyor.")
+    models.script += [says("ne güzel"), found, says("hayvan"), says("şehir")]
+    await page.ask("kedimin adı Pamuk, artık İzmir'de yaşıyorum")
+    await page.wait_for_note("Hafıza dolu")
+    assert store.notes()[0].text == "İzmir'de yaşıyor."
+
+
+async def test_a_new_message_does_not_wait_for_notes(page, models, monkeypatch):
+    started = asyncio.Event()
+
+    cut = []
+
+    async def slow(_self):
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cut.append(1)
+            raise
+
+    monkeypatch.setattr(bridge_module.Session, "learn", slow)
+    models.script += [says("bir"), says("iki")]
+    await page.ask("kedimin adı Pamuk")
+    await asyncio.wait_for(started.wait(), 5)
+    assert (await page.ask("devam"))["note"] == "" and cut
+    assert "Vazgeçildi." not in [note["text"] for note in page.all("note")]
+
+
+async def test_memory_settings(page, models):
+    page.send("set_memory", learns=False, recalls=False)
+    lists = await page.wait("lists")
+    assert (lists["learns"], lists["recalls"]) == (False, False)
+    kept = Settings.load()
+    assert (kept.auto_memory, kept.recall_chats) == (False, False)
+    models.script += [says("ne güzel"), says("tamam")]
+    await page.ask("kedimin adı Pamuk")
+    page.send("add_note", text="Kısa yaz.")
+    await page.wait("lists")
+    await page.ask("selam")
+    first, second = models.opened[-1].requests  # not için ayrıca sorulmadı
+    assert "Kısa yaz." not in first[0].text and "Kısa yaz." in second[0].text  # açık sohbet de bilir
+
+    page.send("change_note", number=99, text="yok")
+    await page.wait_for_note("artık yok")
+    page.send("delete_notes")
+    page.send("reply", id=(await page.wait("question"))["id"], yes=False)
+    page.send("delete_notes")
+    page.send("reply", id=(await page.wait("question"))["id"], yes=True)
+    await page.wait_for_note("Bütün notlar silindi")
+    assert page.all("lists")[-1]["notes"] == []
 
 
 async def test_stop_before_the_first_step_does_not_lock_the_window(page, models):
@@ -357,6 +672,17 @@ async def test_bypass_is_confirmed_once(page):
     page.send("set_mode", mode="atla")
     await page.wait("state", mode="atla")
     assert len(page.all("question")) == 2
+
+
+async def test_warnings_and_progress_are_written_in_the_language_of_the_user(page):
+    language.use("de")
+    page.send("set_mode", mode="atla")
+    asked = await page.wait("question")
+    assert "ohne Nachfrage" in asked["about"]
+    page.send("reply", id=asked["id"], yes=False)
+    with page.bridge._front.progress() as report:
+        report(Progress("model", Phase.EXTRACTING, 1, 100))
+    assert (await page.wait("progress"))["phase"] == "Entpacken"
 
 
 async def test_a_finished_plan_is_offered_and_then_applied(page, models):
@@ -653,3 +979,455 @@ async def test_closing_in_the_middle_of_a_turn_saves_the_chat(models, stored_key
         page.send("send", text="oku")
         await page.wait("tool_start")
     assert [c.title for c in Store().chats(folder)] == ["oku"]
+
+
+# --- görünüm ve güncelleme -------------------------------------------------------------------
+
+
+async def test_theme_is_remembered(page):
+    assert page.all("state")[-1]["theme"] == "sistem"
+    page.send("set_theme", theme="koyu")
+    await page.wait("state", theme="koyu")
+    assert page.window.themes == ["koyu"] and Settings.load().theme == "koyu"
+    page.send("set_theme", theme="mor")
+    await page.wait("note", level="hata")
+
+
+async def test_language_is_remembered_and_spoken_at_once(page):
+    assert page.all("state")[-1]["language"] == "tr"
+    page.send("set_language", language="de")
+    state = await page.wait("state", language="de", language_choice="de")
+    assert page.window.translated == "de" and Settings.load().language == "de"
+    assert {"id": "normal", "name": "Normal"} in state["modes"]
+    assert [each["name"] for each in state["languages"]][1:] == list(language.LANGUAGES.values())
+    page.send("set_language", language="xx")
+    await page.wait("note", level="hata")
+    assert Settings.load().language == "de"
+
+
+async def test_open_chat_answers_in_the_new_language(page, models):
+    models.script += [says("tamam"), says("gut")]
+    await page.ask("selam")
+    page.send("set_language", language="de")
+    await page.wait("state", language="de")
+    await page.ask("hallo")
+    systems = [messages[0].text for messages in models.opened[-1].requests]
+    assert "Deutsch" not in systems[0] and "in Deutsch" in systems[1]
+
+
+@pytest.fixture
+def release(monkeypatch):
+    """Yayında 9.0.0 var ve hemen iner; ``release.asked``: kaç kez bakıldığı."""
+
+    class Found:
+        asked = 0
+
+    async def look(self):
+        found.asked += 1
+        self._enter("checking")
+        self.release = Release("9.0.0", "https://github.com/x", RemoteFile("a.exe", "", 1, ""))
+        self._enter("ready")
+
+    found = Found()
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(update.Updater, "_look", look)
+    monkeypatch.setattr(update.Setup, "check", lambda self: None)
+    return found
+
+
+async def test_new_version_waits_for_the_user_and_is_installed_on_exit(release, models, stored_keys, folder):
+    async with opened(folder) as page:
+        found = page.all("update")[-1]
+        assert (found["stage"], found["version"], found["automatic"]) == ("ready", "9.0.0", True)
+        assert page.bridge.setup is None and release.asked == 1
+        page.bridge.quit(may_update=True)
+    assert page.bridge.setup.release.version == "9.0.0" and not page.bridge.setup.reopen
+
+
+async def test_nothing_is_installed_unless_the_user_leaves(release, models, stored_keys, folder):
+    async with opened(folder) as page:  # Windows kapanıyor
+        pass
+    assert page.bridge.setup is None
+
+
+async def test_automatic_update_can_be_turned_off(release, models, stored_keys, folder):
+    settings = Settings.load()
+    settings.auto_update = False
+    settings.save()
+    async with opened(folder) as page:
+        assert page.all("update")[-1]["stage"] == "idle" and release.asked == 0
+        page.send("check_update")  # elle bakılabilir
+        assert not (await page.wait("update", stage="ready"))["automatic"]
+        page.bridge.quit(may_update=True)
+    assert page.bridge.setup is None and release.asked == 1
+    async with opened(folder) as page:
+        page.send("set_auto_update", on=True)
+        await page.wait("update", stage="ready", automatic=True)
+        assert Settings.load().auto_update
+
+
+async def test_restart_button_closes_doti_and_reopens_it(release, models, stored_keys, folder, monkeypatch):
+    async with opened(folder) as page:
+        slow = FakeTool(hang=True)
+        page.agent.tools.add(slow)
+        models.script += [calls(ToolCall("sahte_arac", {"yol": "a"}, "1"))]
+        page.send("send", text="a dosyasını oku")
+        await page.wait("tool_start")
+        page.send("install_update")  # süren iş yarıda kesilmez
+        await page.wait("note", level="uyarı")
+        page.send("stop")
+        await page.idle()
+
+        def refuse(self):
+            raise update.UpdateError("Doti başka bir yerde daha açık.")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(update.Setup, "check", refuse)
+            page.send("install_update")
+            await page.wait("note", level="hata", text="Doti başka bir yerde daha açık.")
+            await page.idle()
+        assert page.window.left == 0 and page.bridge.setup is None
+
+        page.send("install_update")
+        await page.wait("state", busy="Güncelleme başlatılıyor")
+        async with asyncio.timeout(5):
+            while not page.window.left:  # noqa: ASYNC110
+                await asyncio.sleep(0.005)
+        page.bridge.quit(may_update=True)
+    assert page.bridge.setup.reopen
+
+
+async def test_refused_update_keeps_the_waiting_plan(release, models, stored_keys, folder, monkeypatch):
+    def lost(self):
+        raise update.SetupLostError("Dosya yok.")
+
+    async with opened(folder) as page:
+        page.send("set_mode", mode="plan")
+        await page.wait("state", mode="plan")
+        models.script += [says("Plan"), says("Uygulandı")]
+        assert (await page.ask("planla"))["plan"]
+        monkeypatch.setattr(update.Setup, "check", lost)
+        page.send("install_update")
+        await page.wait("note", level="hata", text="Dosya yok.")
+        await page.wait("turn_end", plan=True)
+        await page.idle()
+        assert release.asked == 2  # silinen dosya yeniden iner
+        page.send("run_plan", mode="normal")
+        await page.wait("said", text="Planı onaylıyorum, uygula.")
+        await page.idle()
+
+
+async def test_nothing_starts_while_doti_is_closing(models, stored_keys, folder, monkeypatch):
+    async with opened(folder) as page:
+        slow = asyncio.Event()
+        monkeypatch.setattr(page.agent.provider, "close", slow.wait)
+        page.bridge.quit()
+        await page.wait("state", busy="Kapanıyor")
+        page.send("send", text="yetişir mi")
+        page.send("ready")  # sayfa yenilenirse yine görür
+        await page.wait("history")
+        assert not page.all("said") and page.all("state")[-1]["busy"] == "Kapanıyor"
+        slow.set()
+
+
+async def test_new_version_is_announced_once(models, stored_keys, folder):
+    updates_dir().mkdir(parents=True)
+    (updates_dir() / f"Doti-Kurulum-{__version__}.exe").write_bytes(b"x")
+    for expected in (1, 0):
+        async with opened(folder) as page:
+            await asyncio.sleep(0.05)
+            told = [note for note in page.all("note") if "sürümüne güncellendi" in note["text"]]
+            assert len(told) == expected
+
+
+async def test_first_version_with_languages_says_where_turkish_is(models, stored_keys, folder, monkeypatch):
+    monkeypatch.setattr(language, "of_windows", lambda: "en")
+    updates_dir().mkdir(parents=True)
+    for version, expected in (("3.2.0", ["Türkçe için: Settings > General"]), ("3.3.0", [])):
+        monkeypatch.setattr(bridge_module, "__version__", version)
+        monkeypatch.setattr(update, "__version__", version)
+        (updates_dir() / f"Doti-Kurulum-{version}.exe").write_bytes(b"x")
+        async with opened(folder) as page:
+            await page.wait_for_note("Updated")
+            assert [n["text"] for n in page.all("note") if "Türkçe" in n["text"]] == expected
+
+
+async def test_doti_running_from_source_asks_nobody(page, monkeypatch):
+    monkeypatch.setattr(update, "new_client", lambda: pytest.fail("internete çıktı"))
+    page.send("check_update")
+    page.send("install_update")
+    await page.wait("note", level="hata")
+    assert page.all("update")[-1]["stage"] == "source"
+
+
+# --- mikrofon -------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def talk(monkeypatch):
+    """Kayıt ve yazıya çevirme sahtedir; sıraları ``log``da."""
+
+    class Talk:
+        log, text, missing, error, slow, broken = [], "Saat kaç?", [], None, False, None
+
+    found = Talk()
+    found.log, found.opens = [], threading.Event()
+    found.opens.set()
+    found.checked = threading.Event()
+    found.checked.set()
+
+    class Recording:
+        def __init__(self, on_level, on_end):
+            found.on_level, found.on_end = on_level, on_end
+
+        def start(self):
+            found.opens.wait(5)
+            if found.error:
+                raise found.error
+            found.log.append("kayıt")
+
+        def stop(self):
+            found.log.append("dur")
+            return b"WAV"
+
+        def cancel(self):
+            found.opens.set()
+            found.log.append("kapat")
+
+    class Transcription:
+        def __init__(self, spoken):
+            found.language, found.done = spoken, threading.Event()
+
+        def start(self):
+            found.log.append("motor")
+
+        def check(self):
+            found.checked.wait(5)
+            if found.broken:
+                raise found.broken
+
+        def finish(self, sound):
+            assert sound == b"WAV"
+            if found.slow:
+                found.done.wait(5)
+            return found.text
+
+        def cancel(self):
+            found.done.set()
+            found.log.append("bırak")
+
+    async def install(progress):
+        progress(Progress("model", Phase.DOWNLOADING, 1, 2))
+        await asyncio.sleep(0.05)
+        found.missing = []
+
+    monkeypatch.setattr(voice_module, "Recording", Recording)
+    monkeypatch.setattr(voice_module.speech, "Transcription", Transcription)
+    monkeypatch.setattr(voice_module.speech, "missing", lambda: found.missing)
+    monkeypatch.setattr(voice_module.speech, "install", install)
+    return found
+
+
+def stages(page):
+    names = [event["stage"] for event in page.all("voice")]
+    return [name for name, last in zip(names, [None, *names], strict=False) if name != last]
+
+
+async def test_speech_is_written_down_and_sent(page, talk):
+    page.send("talk", action="start")
+    await page.wait("voice", stage="listening", level=0)
+    talk.on_level(0.514)
+    await page.wait("voice", stage="listening", level=0.51)
+    page.send("talk", action="start")  # ikinci kez başlamaz
+    page.send("talk", action="finish")
+    assert (await page.wait("heard")) == {"type": "heard", "text": "Saat kaç?", "sends": True}
+    await page.wait("voice", stage="off")
+    assert stages(page)[-4:] == ["preparing", "listening", "writing", "off"]
+    assert talk.log == ["kayıt", "motor", "dur", "kapat", "bırak"] and talk.language == language.current()
+
+    page.send("set_voice", sends=False)
+    assert (await page.wait("lists"))["voice_sends"] is False
+    page.send("talk", action="start")
+    await page.wait("voice", stage="listening")
+    page.send("talk", action="finish")
+    assert (await page.wait("heard"))["sends"] is False
+    assert Settings.load().voice_sends is False
+
+
+async def test_recording_that_ends_by_itself_is_not_sent(page, talk):
+    page.send("talk", action="start")
+    await page.wait("voice", stage="listening")
+    talk.on_end()  # süre doldu ya da mikrofon koptu
+    assert (await page.wait("heard")) == {"type": "heard", "text": "Saat kaç?", "sends": False}
+    await page.wait_for_note("kendiliğinden bitti")
+
+    page.send("talk", action="start")
+    await page.wait("voice", stage="listening")
+    page.send("talk", action="finish")
+    assert (await page.wait("heard"))["sends"] is True
+
+
+async def test_words_do_not_go_to_another_chat(page, talk):
+    talk.slow = True
+    page.send("talk", action="start")
+    await page.wait("voice", stage="listening")
+    page.send("talk", action="finish")
+    await page.wait("voice", stage="writing")
+    page.send("new_chat")
+    await page.wait("history")
+    talk.done.set()
+    assert (await page.wait("heard"))["sends"] is False
+
+
+async def test_nothing_is_lost_right_after_the_last_word(page, talk):
+    """Konuşma bitti ama motorun denetimi sürüyor: gizlemek sözü silmez, yeni sohbet onu almaz."""
+    for after in ("hidden", "new chat"):
+        page.send("talk", action="start")
+        await page.wait("voice", stage="listening")
+        talk.checked.clear()
+        page.send("talk", action="finish")
+        if after == "hidden":
+            page.bridge.hidden()
+        else:
+            page.send("new_chat")
+            await page.wait("history")
+        talk.checked.set()
+        assert (await page.wait("heard"))["sends"] is (after == "hidden")
+        await page.wait("voice", stage="off")
+
+
+async def test_giving_up_twice_still_ends_the_engine(page, talk):
+    page.send("talk", action="start")
+    await page.wait("voice", stage="listening")
+    task = page.bridge._speaking
+    task.cancel()
+    while "kapat" not in talk.log:  # noqa: ASYNC110 - tam bir sonraki döngü turu gerekiyor
+        await asyncio.sleep(0)
+    task.cancel()
+    await asyncio.sleep(0.1)
+    assert talk.log[-1] == "bırak"
+
+
+async def test_engine_that_dies_does_not_let_the_user_talk_in_vain(page, talk):
+    talk.broken = EngineError("Konuşma yazıya çevrilemedi (kod 0x3).")
+    page.send("talk", action="start")
+    await page.wait("voice", stage="listening")
+    await page.wait("voice", stage="off")
+    assert "0x3" in (await page.wait("note", level="hata"))["text"]
+    assert talk.log[-2:] == ["kapat", "bırak"] and page.all("heard") == []
+
+
+@pytest.mark.parametrize("give_up", ["cancel", "stop key", "hidden"])
+async def test_giving_up_is_silent_and_closes_the_microphone(page, talk, give_up):
+    page.send("talk", action="start")
+    await page.wait("voice", stage="listening")
+    if give_up == "cancel":
+        page.send("talk", action="cancel")
+    elif give_up == "stop key":
+        page.bridge.stop()
+    else:
+        page.bridge.hidden()
+    await page.wait("voice", stage="off")
+    assert talk.log[-2:] == ["kapat", "bırak"]
+    assert page.all("heard") == [] and not any("Vazgeç" in note["text"] for note in page.all("note"))
+
+
+@pytest.mark.parametrize("is_opening", [True, False])
+async def test_microphone_does_not_open_in_a_hidden_window(page, talk, is_opening):
+    talk.opens.clear()  # aygıtın açılması sürüyor
+    page.send("talk", action="start")
+    if is_opening:
+        await page.wait("voice", stage="preparing")
+    page.bridge.hidden()
+    if is_opening:
+        await page.wait("voice", stage="off")
+    await asyncio.sleep(0.1)
+    assert "listening" not in stages(page) and page.all("heard") == []
+    assert "motor" not in talk.log and ("kapat" in talk.log) == is_opening
+
+
+async def test_writing_goes_on_when_the_window_is_hidden_but_can_be_given_up(page, talk):
+    talk.slow = True
+    page.send("talk", action="start")
+    await page.wait("voice", stage="listening")
+    page.send("talk", action="finish")
+    await page.wait("voice", stage="writing")
+    page.bridge.hidden()
+    await asyncio.sleep(0.05)
+    assert stages(page)[-1] == "writing"
+    page.send("talk", action="cancel")
+    await page.wait("voice", stage="off")
+    assert page.all("heard") == []
+
+
+async def test_microphone_problems_are_said(page, talk):
+    talk.text = ""
+    page.send("talk", action="start")
+    await page.wait("voice", stage="listening")
+    page.send("talk", action="finish")
+    await page.wait("voice", stage="off")
+    assert "anlaşılamadı" in (await page.wait("note", level="hata"))["text"]
+
+    talk.error = MicrophoneError("Mikrofon bulunamadı.")
+    page.send("talk", action="start")
+    await page.wait("voice", stage="off")
+    assert (await page.wait("note", level="hata"))["text"] == "Mikrofon bulunamadı."
+
+
+async def test_speech_model_is_offered_first(page, talk):
+    talk.missing = [RemoteFile("model.bin", "https://ornek.test/m", 800 * 1024**2, "0" * 64)]
+    page.send("talk", action="start")
+    question = await page.wait("question")
+    assert question["files"] == [{"name": "model.bin", "size": "800 MB"}] and "800 MB" in question["text"]
+    page.send("reply", id=question["id"], yes=False)
+    await page.wait("voice", stage="off")
+    assert talk.missing and page.all("progress") == []
+
+    page.send("talk", action="start")
+    page.send("reply", id=(await page.wait("question"))["id"], yes=True)
+    await page.wait("progress", name="model")
+    await page.wait("voice", stage="off")
+    await page.wait_for_note("Mikrofon hazır")
+    assert talk.log == []  # indirme bitince mikrofon kendiliğinden açılmaz
+
+
+async def test_stopped_speech_download_is_said(page, talk):
+    talk.missing = [RemoteFile("model.bin", "https://ornek.test/m", 800 * 1024**2, "0" * 64)]
+    page.send("talk", action="start")
+    await page.wait("question")
+    page.bridge.hidden()  # indirme gizli pencerede sürer
+    await asyncio.sleep(0.05)
+    assert stages(page)[-1] == "preparing"
+    page.bridge.stop()
+    await page.wait("voice", stage="off")
+    await page.wait_for_note("Vazgeçildi.")
+
+
+async def test_talking_while_the_model_works_and_after_a_reload(page, models, talk):
+    gate = asyncio.Event()
+
+    class Slow(FakeProvider):
+        async def stream(self, messages, tools, options):
+            await gate.wait()
+            async for event in super().stream(messages, tools, options):
+                yield event
+
+    page.agent.set_provider(Slow([says("bitti")]))
+    page.send("send", text="uzun iş")
+    await page.wait("state", busy="Çalışıyor")
+    page.send("talk", action="start")
+    await page.wait("voice", stage="listening")
+    page.send("ready")
+    await page.wait("history")
+    await page.wait("voice", stage="listening")
+    page.send("talk", action="finish")
+    await page.wait("heard", text="Saat kaç?")
+    gate.set()
+    await page.wait("turn_end")
+
+
+async def test_microphone_closes_with_the_window(models, stored_keys, folder, talk):
+    async with opened(folder) as page:
+        page.send("talk", action="start")
+        await page.wait("voice", stage="listening")
+    assert talk.log[-2:] == ["kapat", "bırak"]

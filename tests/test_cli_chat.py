@@ -21,6 +21,7 @@ from doti.core.messages import ToolCall
 from doti.core.permissions import Mode, PermissionEngine
 from doti.core.store import Job, Store
 from doti.core.undo import UndoStore
+from doti.engine import setup
 from doti.engine.catalog import LOCAL_MODELS
 from doti.providers.base import ErrorKind, ProviderError
 from doti.tools.base import ActionKind, ToolContext, ToolRegistry
@@ -96,6 +97,22 @@ async def test_approved_plan_is_carried_out(tmp_path, terminal):
     await chat.turn("a.txt yaz")
     assert tool.ran == ["a.txt"]
     assert chat.agent.permissions.mode is Mode.EDITS
+
+
+async def test_what_was_said_while_planning_is_noted(tmp_path, terminal):
+    noted = [says("NOT: Kedisinin adı Pamuk."), says("hayvan")]
+    chat, _ = make(tmp_path, [says("1. ayır"), says("hazır"), *noted], ["1"], mode=Mode.PLAN)
+    await chat.turn("kedimin adı Pamuk, resimlerini ayır")
+    assert [note.text for note in chat.store.notes()] == ["Kedisinin adı Pamuk."]
+
+
+async def test_a_deleted_note_does_not_come_back(tmp_path, terminal):
+    noted = [says("NOT: Kedisinin adı Pamuk."), says("hayvan")]
+    chat, _ = make(tmp_path, [says("ne güzel"), *noted, says("rica ederim"), *noted])
+    await chat.turn("kedimin adı Pamuk")
+    await chat._run_command("hafıza", "sil 1")
+    await chat.turn("tamam teşekkürler")
+    assert chat.store.notes() == []
 
 
 async def test_declined_plan_changes_nothing(tmp_path, terminal):
@@ -208,11 +225,27 @@ class FakeBackend:
         return provider
 
 
-async def test_local_models_are_listed_before_loading_one(tmp_path, terminal):
-    chat, _ = make(tmp_path, [], answers=["2"])
+async def test_only_local_models_on_this_computer_are_listed(tmp_path, terminal, monkeypatch):
+    first, second = LOCAL_MODELS.values()
+    monkeypatch.setattr(setup, "installed_models", lambda: [second])
+    chat, out = make(tmp_path, [], answers=["1"])
     chat.session.backend = FakeBackend(FakeProvider([]))
     await chat._run_command("model", "yerel")
-    assert chat.session.backend.opened == [("yerel", list(LOCAL_MODELS)[1])]
+    assert chat.session.backend.opened == [("yerel", second.id)]
+    assert f"İnik olmayanlar: {first.id}." in out.getvalue()
+
+    chat, _ = make(tmp_path, [], answers=[""])  # hiçbiri seçilmemiş: inik olan önerilir
+    chat.session.backend = FakeBackend(FakeProvider([]))
+    await chat._run_command("model", "yerel")
+    assert chat.session.backend.opened == [("yerel", second.id)]
+
+
+async def test_no_empty_list_when_no_local_model_is_here(tmp_path, terminal, monkeypatch):
+    monkeypatch.setattr(setup, "installed_models", list)
+    chat, _ = make(tmp_path, [], answers=[])
+    chat.session.backend = FakeBackend(FakeProvider([]))
+    await chat._run_command("model", "yerel")
+    assert chat.session.backend.opened == [("yerel", "")]
 
 
 async def test_failed_model_switch_keeps_the_old_one(tmp_path, terminal):
@@ -268,10 +301,29 @@ async def test_memory_command(tmp_path, terminal):
     await chat._run_command("hafıza", "ekle Kedisinin adı Pamuk.")
     await chat._run_command("hafıza", "")
     assert "#1 Kedisinin adı Pamuk." in out.getvalue()
+    await chat._run_command("hafıza", "düzelt #1 Kedisinin adı Duman.")
+    assert chat.store.notes()[0].text == "Kedisinin adı Duman."
+    await chat._run_command("hafıza", "kapat")
+    assert not chat.settings.auto_memory and "almıyor" in out.getvalue()
+    await chat._run_command("hafıza", "aç")
+    assert chat.settings.auto_memory
+    await chat._run_command("hafıza", "düzelt 9 x")
+    assert "Bu numarada not yok" in out.getvalue()
     await chat._run_command("hafıza", "sil #1")
     assert chat.store.notes() == []
     await chat._run_command("hafıza", "sil hepsini")
-    assert "Kullanım" in out.getvalue()
+    assert "Kullanım" in out.getvalue() and "/hafıza kapat" in out.getvalue().rpartition("Kullanım")[2]
+    await chat._run_command("hafıza", f"sil {10**20}")
+    await chat._run_command("hafıza", f"düzelt {10**20} x")
+    assert "Beklenmeyen" not in out.getvalue()
+
+
+async def test_note_taken_by_itself_is_shown(tmp_path, terminal):
+    script = [says("ne güzel"), says("NOT: Kedisinin adı Pamuk."), says("hayvan")]
+    chat, out = make(tmp_path, script)
+    await chat.turn("kedimin adı Pamuk")
+    assert "Hafızaya eklendi: #1 Kedisinin adı Pamuk." in out.getvalue()
+    assert "/hafıza sil 1" in out.getvalue() and chat.store.notes()[0].learned
 
 
 async def test_finished_job_is_announced_at_start(tmp_path, terminal):

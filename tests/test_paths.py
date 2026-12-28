@@ -16,7 +16,7 @@ from doti.tools.base import ToolError
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Gerçek ev klasörünün yerine; Masaüstü OneDrive'a taşınmış gibi durur."""
     root = Path(os.path.realpath(tmp_path)) / "Ali"
-    places = {name: root / fallback for name, (_, fallback) in paths._KNOWN_FOLDERS.items()}
+    places = {name: root / fallback for name, (_, fallback) in paths.KNOWN_FOLDERS.items()}
     places["Masaüstü"] = root / "OneDrive" / "Desktop"
     for place in places.values():
         place.mkdir(parents=True)

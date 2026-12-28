@@ -22,11 +22,13 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field
 
+from doti.core import words
+from doti.core.language import labelled, later, t
 from doti.core.paths import DOCUMENT_SUFFIXES, alias_folder, fold, known_folder, resolve_existing
 from doti.core.program import open_command
 from doti.desktop.session import place
 from doti.tools._job import finish_in_thread
-from doti.tools.base import Action, ActionKind, Tool, ToolContext, ToolError, ToolResult
+from doti.tools.base import Action, ActionKind, Tool, ToolContext, ToolError, ToolResult, own_name
 from doti.tools.shell import child_environment
 
 if TYPE_CHECKING:
@@ -47,40 +49,50 @@ _LAUNCHER = (
 )
 _SCHEME = re.compile(r"([A-Za-z][A-Za-z0-9+.-]+):")
 _BARE_DOMAIN = re.compile(
-    r"(www\.[\w-]+(\.[\w-]+)+|[\w-]+(\.[\w-]+)*\.(com|net|org|edu|gov|io|dev|tr))(/\S*)?", re.IGNORECASE
+    r"(www\.[\w-]+(\.[\w-]+)+|[\w-]+(\.[\w-]+)*\.(com|net|org|edu|gov|io|dev|eu"
+    r"|tr|de|at|ch|es|mx|ar|fr|be|br|pt|ru|cn|uk))(/\S*)?",
+    re.IGNORECASE,
 )
 _APPS_FOLDER = "shell:appsfolder\\"
-_UNINSTALLER = re.compile(r"uninstall|\bkaldir\b|kaldirma")
+_UNINSTALLER = re.compile(r"uninstall|\bkaldir\b|kaldirma" + words.UNINSTALLER)
 
 # fold edilmiş ad -> (gösterilecek ad, Windows klasöründeki program ya da ms-settings adresi)
 _BUILTIN = {
     name: (label, target)
     for label, target, names in (
-        ("Hesap Makinesi", r"System32\calc.exe", ("hesap makinesi", "hesap makinasi", "calculator", "calc")),
-        ("Not Defteri", r"System32\notepad.exe", ("not defteri", "notepad")),
-        ("Ayarlar", "ms-settings:", ("ayarlar", "windows ayarlari", "settings")),
+        (
+            "Hesap Makinesi",
+            r"System32\calc.exe",
+            ("hesap makinesi", "hesap makinasi", "calc", *words.CALCULATOR),
+        ),
+        ("Not Defteri", r"System32\notepad.exe", ("not defteri", *words.NOTEPAD)),
+        ("Ayarlar", "ms-settings:", ("ayarlar", "windows ayarlari", *words.SETTINGS)),
         (
             "Dosya Gezgini",
             "explorer.exe",
-            ("dosya gezgini", "gezgin", "explorer", "file explorer"),
+            ("dosya gezgini", "gezgin", "explorer", *words.EXPLORER),
         ),
-        ("Bu Bilgisayar", "explorer.exe", ("bilgisayarim", "bu bilgisayar")),
-        ("Görev Yöneticisi", r"System32\taskmgr.exe", ("gorev yoneticisi", "task manager", "taskmgr")),
-        ("Denetim Masası", r"System32\control.exe", ("denetim masasi", "control panel")),
-        ("Windows Hakkında", r"System32\winver.exe", ("winver", "windows hakkinda", "about windows")),
-        ("Sistem Bilgisi", r"System32\msinfo32.exe", ("msinfo32", "sistem bilgisi", "system information")),
+        ("Bu Bilgisayar", "explorer.exe", ("bilgisayarim", "bu bilgisayar", *words.THIS_PC)),
+        ("Görev Yöneticisi", r"System32\taskmgr.exe", ("gorev yoneticisi", *words.TASK_MANAGER)),
+        ("Denetim Masası", r"System32\control.exe", ("denetim masasi", *words.CONTROL_PANELS)),
+        ("Windows Hakkında", r"System32\winver.exe", ("windows hakkinda", *words.ABOUT_WINDOWS)),
+        (
+            "Sistem Bilgisi",
+            r"System32\msinfo32.exe",
+            ("sistem bilgisi", *words.SYSTEM_INFORMATION),
+        ),
     )
     for name in names
 }
 # Her açışta yeni penceresi çıkanlar. "Açık klasörde..." denince ikinci pencere açılsa iş orada yapılırdı.
 _CALCULATOR, _NOTEPAD = "Hesap Makinesi", "Not Defteri"
 _OPEN_NOTES = {
-    _CALCULATOR: " (zaten açıksa penceresini öne getir)",
-    "Dosya Gezgini": " (zaten açıksa penceresini öne getir)",
-    _NOTEPAD: " (açık pencerelerinin adına da bakılır)",
+    _CALCULATOR: later("Aç (zaten açıksa penceresini öne getir)"),
+    "Dosya Gezgini": later("Aç (zaten açıksa penceresini öne getir)"),
+    _NOTEPAD: later("Aç (açık pencerelerinin adına da bakılır)"),
 }
-_EMPTY_NOTE = re.compile(r"\*?(adsiz|untitled)\b")
-_BROWSER_NAMES = {"tarayici", "internet tarayicisi", "web tarayicisi", "browser", "internet"}
+_EMPTY_NOTE = re.compile(rf"\*?(adsiz|untitled{words.UNTITLED})\b")
+_BROWSER_NAMES = {"tarayici", "internet tarayicisi", "web tarayicisi", *words.BROWSERS}
 _SYNONYMS = {"mspaint": "paint", "resim cizme": "paint", "chrome": "google chrome", "edge": "microsoft edge"}
 
 
@@ -96,6 +108,11 @@ class _Target:
     label: str
     launch: str
     path: Path | None = None  # hedef diskteki bir öğeyse
+
+    @property
+    def shown(self) -> str:
+        """``label`` izin kurallarında da geçer; orada çevrilmez."""
+        return own_name(self.label)
 
 
 class OpenArgs(BaseModel):
@@ -115,19 +132,22 @@ class OpenTool(Tool[OpenArgs]):
         if target.path and ctx.may_read(target.path):  # yoksa hata, yasak dosyanın varlığını söylerdi
             _require_exists(target.path)
         if target.kind is ActionKind.COMMAND and target.path:
-            summary, cwd = f"Aç (açılınca kod çalıştırabilir): {target.label}", target.path.parent
+            verb, cwd = t("Aç (açılınca kod çalıştırabilir)"), target.path.parent
         else:
-            note = "" if args.yeni else _OPEN_NOTES.get(target.label, "")
-            summary, cwd = f"Aç{note}: {target.label}", None
+            note = None if args.yeni else _OPEN_NOTES.get(target.label)
+            verb, cwd = t(note) if note else t("Aç"), None
+        summary = labelled(verb, target.shown)
         # Açık pencerelerin adları modele gider: ekranı okumakla aynı izne bağlıdır.
         opened = _to_reuse(target, args, ctx)[:MAX_TITLES]
         # Soru açıkken pencerelerin sırası değişebilir; izin yine aynı izindir.
         seen = [Action(ActionKind.SCREEN, name, summary) for name in sorted(map(place, opened))]
-        return [Action(target.kind, target.label, summary, target.launch, cwd=cwd), *seen]
+        runs = target.kind is ActionKind.COMMAND
+        return [Action(target.kind, target.label, summary, target.launch, cwd=cwd, opens=runs), *seen]
 
     async def run(self, args: OpenArgs, ctx: ToolContext) -> ToolResult:
         text = await finish_in_thread(
-            lambda stop: self._open(args, ctx, stop), lambda text: f"İptal geldiğinde iş bitmişti. {text}"
+            lambda stop: self._open(args, ctx, stop),
+            lambda text: t("İptal geldiğinde iş bitmişti. {text}", text=text),
         )
         return ToolResult(text, quoted=True)  # pencerenin başlığını açılan sayfa ya da belge yazar
 
@@ -136,7 +156,7 @@ class OpenTool(Tool[OpenArgs]):
         if target.path:
             _require_exists(target.path)
         if stop.is_set():
-            raise ToolError("durduruldu, hiçbir şey açılmadı")
+            raise ToolError(t("durduruldu, hiçbir şey açılmadı"))
         # Not Defteri her zaman yeni açılır: model, açık duran belge gösterilince ona yazıyor, onu siliyordu.
         opened = _to_reuse(target, args, ctx)
         if opened and target.label != _NOTEPAD:
@@ -146,26 +166,41 @@ class OpenTool(Tool[OpenArgs]):
         try:
             launch(target.launch)
         except OSError as exc:
-            raise ToolError(f"Açılamadı: {target.label} ({exc.strerror or exc})") from exc
+            raise ToolError(
+                t("Açılamadı: {label} ({reason})", label=target.shown, reason=exc.strerror or exc)
+            ) from exc
         window = _wait_for_window(before, front, stop)
         ctx.new_windows[:] = [window.handle if window else 0]
         older = (
-            f" Önceden açık pencereleri: {_titles(opened)}. Kullanıcı bunlardan birini söylediyse "
-            "ekrani_oku(pencere=...) ile onu seç."
+            t(
+                " Önceden açık pencereleri: {opened}. Kullanıcı bunlardan birini söylediyse "
+                "ekrani_oku(pencere=...) ile onu seç.",
+                opened=_titles(opened),
+            )
             if opened
             else ""
         )
         if not window:
-            return (
-                f"Açma isteği Windows'a iletildi: {target.label}. Yeni bir pencere görülmedi; "
-                f"açıldığı doğrulanamadı. Kullanıcıya ekranda görüp görmediğini sor.{older}"
+            return t(
+                "Açma isteği Windows'a iletildi: {label}. Yeni bir pencere görülmedi; "
+                "açıldığı doğrulanamadı. Kullanıcıya ekranda görüp görmediğini sor.{older}",
+                label=target.shown,
+                older=older,
             )
-        note, name = "", f"'{window.title}'" if ctx.may_name(place(window)) else "(başlığının okunması yasak)"
+        note, name = (
+            "",
+            f"'{window.title}'" if ctx.may_name(place(window)) else t("(başlığının okunması yasak)"),
+        )
         if target.label == _NOTEPAD and not _EMPTY_NOTE.match(fold(window.title)):
-            note = (
+            note = t(
                 " İçinde kullanıcının eski bir belgesi olabilir; yeni metin yazacaksan önce tus(ctrl+n) bas."
             )
-        opening = f"Açma isteği iletildi: {target.label}. Öne gelen pencere: {name} ({window.program})."
+        opening = t(
+            "Açma isteği iletildi: {label}. Öne gelen pencere: {name} ({program}).",
+            label=target.shown,
+            name=name,
+            program=window.program,
+        )
         return f"{opening}{note}{older}"
 
 
@@ -176,21 +211,34 @@ def _to_reuse(target: _Target, args: OpenArgs, ctx: ToolContext) -> list[Window]
 
 def _titles(opened: list[Window]) -> str:
     titles = ", ".join(
-        f"«{w.title}»{' (simge durumunda)' if w.minimized else ''}" for w in opened[:MAX_TITLES]
+        f"«{w.title}»{t(' (simge durumunda)') if w.minimized else ''}" for w in opened[:MAX_TITLES]
     )
     more = len(opened) - MAX_TITLES
-    return f"{titles} ve {more} pencere daha" if more > 0 else titles
+    return t("{titles} ve {more} pencere daha", titles=titles, more=more) if more > 0 else titles
 
 
 def _use_open(label: str, opened: list[Window], ctx: ToolContext) -> str:
     ctx.new_windows[:] = [opened[0].handle]
-    where = "öne getirildi" if bring_front(opened[0].handle) else "arkada ya da görev çubuğunda duruyor"
-    unfinished = " Ekranında yarım bir işlem olabilir; hesaba başlamadan tus(esc) bas."
-    return (
-        f"{label} zaten açık, «{opened[0].title}» penceresi {where}. Açık pencereleri: {_titles(opened)}. "
-        "Yeni pencere açılmadı; ayrı bir pencere gerekiyorsa yeni=true ile çağır."
-        f"{unfinished if label == _CALCULATOR else ''}"
+    if bring_front(opened[0].handle):
+        text = t(
+            "{label} zaten açık, «{title}» penceresi öne getirildi.",
+            label=own_name(label),
+            title=opened[0].title,
+        )
+    else:
+        text = t(
+            "{label} zaten açık, «{title}» penceresi arkada ya da görev çubuğunda duruyor.",
+            label=own_name(label),
+            title=opened[0].title,
+        )
+    text += t(
+        " Açık pencereleri: {opened}. Yeni pencere açılmadı; ayrı bir pencere gerekiyorsa "
+        "yeni=true ile çağır.",
+        opened=_titles(opened),
     )
+    if label == _CALCULATOR:
+        text += t(" Ekranında yarım bir işlem olabilir; hesaba başlamadan tus(esc) bas.")
+    return text
 
 
 # --- hedefi bulma ---------------------------------------------------------------------------
@@ -200,7 +248,7 @@ def _find_target(text: str, ctx: ToolContext) -> _Target:
     """Ne açılacağı. Yolu yazılan dosyanın var olup olmadığına bakmaz."""
     wanted = text.strip().strip("\"'“”").strip()
     if not wanted:
-        raise ToolError("hedef boş olamaz. Örnek: hesap makinesi")
+        raise ToolError(t("hedef boş olamaz. Örnek: hesap makinesi"))
     name = " ".join(fold(wanted).split())
     if name in _BROWSER_NAMES:
         return _Target(ActionKind.APP, "Varsayılan tarayıcı", default_browser())
@@ -230,23 +278,23 @@ def _system_program(program: str) -> str:
 def _url_target(url: str, scheme: str) -> _Target:
     if scheme == "ms-settings":
         if not re.fullmatch(r"ms-settings:[\w-]*", url, re.IGNORECASE):
-            raise ToolError(f"Geçersiz ayar adresi: {url}. Örnek: ms-settings:bluetooth")
+            raise ToolError(t("Geçersiz ayar adresi: {url}. Örnek: ms-settings:bluetooth", url=url))
         return _Target(ActionKind.APP, url, url)
     if scheme not in ("http", "https"):
-        raise ToolError(f"Yalnızca http ve https adresleri açılır: {url}")
+        raise ToolError(t("Yalnızca http ve https adresleri açılır: {url}", url=url))
     try:
         parts = urlsplit(url)
         host, user = parts.hostname, parts.username
     except ValueError:
         host = user = None
     if not host or user is not None or re.search(r"[\s\"<>\x00-\x1f\\]", url):
-        raise ToolError(f"Geçersiz internet adresi: {url}. Örnek: https://www.google.com")
+        raise ToolError(t("Geçersiz internet adresi: {url}. Örnek: https://www.google.com", url=url))
     return _Target(ActionKind.APP, url, url)
 
 
 def _require_exists(path: Path) -> None:
     if not path.exists():
-        raise ToolError(f"Bulunamadı: {path}. Yerini bilmiyorsan dosya_ara kullan.")
+        raise ToolError(t("Bulunamadı: {path}. Yerini bilmiyorsan dosya_ara kullan.", path=path))
 
 
 def _named_path(text: str, ctx: ToolContext) -> Path | None:
@@ -279,16 +327,26 @@ def find_app(query: str, apps: Iterable[App]) -> App:
         if len(matches) == 1:
             return matches[0]
         if matches:
-            raise ToolError(f"'{query}' birden çok uygulamaya uyuyor: {_candidates(matches)}. Tam adını yaz.")
+            raise ToolError(
+                t(
+                    "'{query}' birden çok uygulamaya uyuyor: {matches}. Tam adını yaz.",
+                    query=query,
+                    matches=_candidates(matches),
+                )
+            )
     names = {name: app for name, app in index}
     near = [names[n] for n in difflib.get_close_matches(wanted, names, n=MAX_CANDIDATES, cutoff=0.6)]
     certain = difflib.get_close_matches(wanted, names, n=2, cutoff=TYPO_RATIO)
     if len(certain) == 1:
         return names[certain[0]]
-    hint = f" Benzerleri: {_candidates(near)}." if near else ""
+    hint = t(" Benzerleri: {near}.", near=_candidates(near)) if near else ""
     raise ToolError(
-        f"Bu adda kurulu bir uygulama bulunamadı: {query}.{hint} "
-        r"Bir dosyayı açmak istiyorsan yolunu yaz, ör. .\rapor.pdf."
+        t(
+            "Bu adda kurulu bir uygulama bulunamadı: {query}.{hint} Bir dosyayı açmak istiyorsan "
+            "yolunu yaz, ör. .\\rapor.pdf.",
+            query=query,
+            hint=hint,
+        )
     )
 
 
@@ -301,7 +359,9 @@ def _candidates(apps: list[App]) -> str:
     names = [app.name for app in apps]
     # Adları aynı olanlar ancak kimlikleriyle ayırt edilebilir.
     shown = [app.launch if names.count(app.name) > 1 else app.name for app in apps]
-    more = f" ve {len(shown) - MAX_CANDIDATES} tane daha" if len(shown) > MAX_CANDIDATES else ""
+    more = (
+        t(" ve {count} tane daha", count=len(shown) - MAX_CANDIDATES) if len(shown) > MAX_CANDIDATES else ""
+    )
     return ", ".join(shown[:MAX_CANDIDATES]) + more
 
 
@@ -364,10 +424,10 @@ def default_browser() -> str:
             prog_id, _ = winreg.QueryValueEx(key, "ProgId")
         command = winreg.QueryValue(winreg.HKEY_CLASSES_ROOT, rf"{prog_id}\shell\open\command")
     except OSError as exc:
-        raise ToolError("Varsayılan tarayıcı bulunamadı. Tarayıcının adını yaz, ör. chrome.") from exc
+        raise ToolError(t("Varsayılan tarayıcı bulunamadı. Tarayıcının adını yaz, ör. chrome.")) from exc
     program = re.match(r'"([^"]+\.exe)"|(\S+\.exe)', command, re.IGNORECASE)
     if program is None:
-        raise ToolError("Varsayılan tarayıcı bulunamadı. Tarayıcının adını yaz, ör. chrome.")
+        raise ToolError(t("Varsayılan tarayıcı bulunamadı. Tarayıcının adını yaz, ör. chrome."))
     return program[1] or program[2]
 
 
@@ -397,7 +457,7 @@ def launch(target: str) -> None:
         with contextlib.suppress(subprocess.TimeoutExpired):
             if process.wait(LAUNCH_WAIT_SECONDS):
                 errors.seek(0)
-                raise OSError(errors.read().decode("utf-8", "replace").strip() or "bilinmeyen neden")
+                raise OSError(errors.read().decode("utf-8", "replace").strip() or t("bilinmeyen neden"))
 
 
 def visible_windows() -> dict[int, str]:

@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import BinaryIO, Literal
 from uuid import uuid4
 
+from doti.core.language import t
 from doti.core.paths import disk_error, is_link
 
 MAX_BLOB_BYTES = 50 * 1024 * 1024
@@ -292,7 +293,7 @@ def move_item(source: Path, target: Path, stop: threading.Event | None = None) -
         source.rename(target)  # Windows'ta hedef varsa hata verir, üzerine yazmaz
         return ""
     if is_link(source):
-        raise MoveError(f"Bu bir bağlantı, başka sürücüye taşınamaz: {source}")
+        raise MoveError(t("Bu bir bağlantı, başka sürücüye taşınamaz: {source}", source=source))
     is_dir = source.is_dir()
     # Hedefi önce biz oluştururuz; böylece hata olursa silinen yarım kopya kesinlikle bizimdir.
     target.mkdir() if is_dir else target.touch(exist_ok=False)
@@ -304,13 +305,22 @@ def move_item(source: Path, target: Path, stop: threading.Event | None = None) -
         else:
             copy(source, target)
         if stop is not None and stop.is_set():
-            raise MoveError("durduruldu")
+            raise MoveError(t("durduruldu"))
         # İçinde açık dosya olan klasörün adı değişmez; silmeye başlayıp yarıda kalmaktan iyidir.
         source.rename(leaving)
     except (OSError, MoveError) as exc:
-        left = "" if _remove_tree(target) else f" Yarım kopya silinemedi: {target}."
-        raise MoveError(f"Taşınmadı, kaynak yerinde duruyor: {source} ({_reason(exc)}).{left}") from exc
-    return "" if _remove_tree(leaving) else f"Eski yerinde bir kalıntı silinemedi: {leaving}."
+        left = "" if _remove_tree(target) else t(" Yarım kopya silinemedi: {target}.", target=target)
+        raise MoveError(
+            t(
+                "Taşınmadı, kaynak yerinde duruyor: {source} ({reason}).{left}",
+                source=source,
+                reason=_reason(exc),
+                left=left,
+            )
+        ) from exc
+    return (
+        "" if _remove_tree(leaving) else t("Eski yerinde bir kalıntı silinemedi: {leaving}.", leaving=leaving)
+    )
 
 
 def _same_drive(source: Path, target: Path) -> bool:
@@ -321,7 +331,7 @@ def _reason(error: OSError | MoveError) -> str:
     if isinstance(error, MoveError):
         return str(error)
     if isinstance(error, PermissionError):
-        return "açık bir program kullanıyor ya da erişim izni yok"
+        return t("açık bir program kullanıyor ya da erişim izni yok")
     if isinstance(error, shutil.Error):  # copytree'nin topladığı (kaynak, hedef, neden) listesi
         return str(error.args[0][0][2])
     return disk_error(error)
@@ -331,7 +341,7 @@ def _refuse_links(folder: str, names: list[str]) -> set[str]:
     """Bağlantının içi de kopyalansaydı izin verilen klasörün dışındaki dosyalar taşınırdı."""
     for name in names:
         if is_link(path := os.path.join(folder, name)):
-            raise MoveError(f"içinde başka yeri gösteren bir bağlantı var: {path}")
+            raise MoveError(t("içinde başka yeri gösteren bir bağlantı var: {path}", path=path))
     return set()
 
 
@@ -341,7 +351,11 @@ def _copy_file(source: Path | str, target: Path | str, stop: threading.Event | N
     if not _kernel32.CopyFileExW(str(source), str(target), progress, None, None, 0):
         code = ctypes.get_last_error()
         stopped = stop is not None and stop.is_set()
-        raise MoveError("durduruldu" if stopped else f"{source} kopyalanamadı: {ctypes.FormatError(code)}")
+        raise MoveError(
+            t("durduruldu")
+            if stopped
+            else t("{source} kopyalanamadı: {reason}", source=source, reason=ctypes.FormatError(code))
+        )
 
 
 def _remove_tree(path: Path) -> bool:
@@ -431,27 +445,29 @@ class UndoStore:
                 except UndoError as exc:
                     if manifest != self._refused:
                         self._refused = manifest
-                        hint = "Tekrar geri al dersen bu adım atlanır, bir öncekine geçilir."
+                        hint = t("Tekrar geri al dersen bu adım atlanır, bir öncekine geçilir.")
                         raise UndoError(f"{skipped}{exc}\n{hint}") from exc
                     manifest.replace(manifest.with_suffix(".atlandi"))
-                    skipped = "Son değişiklik geri alınamadı, atlandı.\n"
+                    skipped = t("Son değişiklik geri alınamadı, atlandı.\n")
                     continue
                 self._refused = None
                 manifest.unlink()
                 return f"{skipped}{message}"
-            raise UndoError(f"{skipped}Bu oturumda geri alınacak bir değişiklik yok.")
+            raise UndoError(t("{skipped}Bu oturumda geri alınacak bir değişiklik yok.", skipped=skipped))
 
     def _revert(self, manifest: Path) -> str:
         try:
             change = Change(**json.loads(manifest.read_text(encoding="utf-8")))
         except (ValueError, TypeError, OSError) as exc:
-            raise UndoError(f"Geri alma kaydı bozuk: {manifest}") from exc
+            raise UndoError(t("Geri alma kaydı bozuk: {manifest}", manifest=manifest)) from exc
         try:
             return self._apply(change, manifest.parent)
         except MoveError as exc:
-            raise UndoError(f"Geri alınamadı: {exc}") from exc
+            raise UndoError(t("Geri alınamadı: {exc}", exc=exc)) from exc
         except OSError as exc:
-            raise UndoError(f"Geri alınamadı: {change.path} ({_reason(exc)})") from exc
+            raise UndoError(
+                t("Geri alınamadı: {path} ({reason})", path=change.path, reason=_reason(exc))
+            ) from exc
 
     def _apply(self, change: Change, folder: Path) -> str:
         path = Path(change.path)
@@ -464,9 +480,12 @@ class UndoStore:
                 return _revert_moved(change, path, Path(change.target))
             case "deleted" if not change.before:
                 raise UndoError(
-                    f"Buradan geri alınamıyor: {path}\n"
-                    "Silinen öğe Geri Dönüşüm Kutusu'nda duruyorsa sağ tıklayıp 'Geri yükle' de; "
-                    "orada yoksa kalıcı silinmiştir."
+                    t(
+                        "Buradan geri alınamıyor: {path}\n"
+                        "Silinen öğe Geri Dönüşüm Kutusu'nda duruyorsa sağ tıklayıp 'Geri yükle' "
+                        "de; orada yoksa kalıcı silinmiştir.",
+                        path=path,
+                    )
                 )
             case "deleted":
                 return _revert_deleted(path, _read_blob(folder, change.before))
@@ -527,59 +546,66 @@ def _revert_created(change: Change, path: Path) -> str:
         path.unlink()
     remove_empty_dirs([Path(p) for p in change.created_dirs])
     if not existed:
-        return (
-            f"Oluşturulan dosya zaten yerinde değildi, dosya silinmedi: {path}. "
-            "Adı değiştirildiyse ya da taşındıysa yeni yerinde duruyor."
+        return t(
+            "Oluşturulan dosya zaten yerinde değildi, dosya silinmedi: {path}. Adı "
+            "değiştirildiyse ya da taşındıysa yeni yerinde duruyor.",
+            path=path,
         )
-    return f"Geri alındı: oluşturulan dosya kaldırıldı: {path}"
+    return t("Geri alındı: oluşturulan dosya kaldırıldı: {path}", path=path)
 
 
 def _revert_modified(change: Change, path: Path, old: bytes) -> str:
     if not path.exists():
-        raise UndoError(f"Geri alınamadı: dosya artık yerinde değil: {path}")
+        raise UndoError(t("Geri alınamadı: dosya artık yerinde değil: {path}", path=path))
     if _fingerprint(path) != change.before:
         atomic_write(path, old, lambda: _require_unchanged(change, path))
-    return f"Geri alındı: dosya önceki içeriğine döndü: {path}"
+    return t("Geri alındı: dosya önceki içeriğine döndü: {path}", path=path)
 
 
 def _revert_moved(change: Change, source: Path, target: Path) -> str:
     if not os.path.lexists(target):
-        raise UndoError(f"Geri alınamadı: taşınan öğe artık burada değil: {target}")
+        raise UndoError(t("Geri alınamadı: taşınan öğe artık burada değil: {target}", target=target))
     # Yalnızca harf büyüklüğü değiştiyse ikisi aynı öğedir; Path karşılaştırması da eşit sayar.
     if source != target and os.path.lexists(source):
-        raise UndoError(f"Geri alınamadı: eski yerinde artık başka bir öğe var: {source}")
+        raise UndoError(t("Geri alınamadı: eski yerinde artık başka bir öğe var: {source}", source=source))
     if change.after:
         _require_unchanged(change, target)
     source.parent.mkdir(parents=True, exist_ok=True)
     warning = move_item(target, source)
     remove_empty_dirs([Path(p) for p in change.created_dirs])
-    return f"Geri alındı: eski yerine taşındı: {source}. {warning}".rstrip()
+    return t("Geri alındı: eski yerine taşındı: {source}. {warning}", source=source, warning=warning).rstrip()
 
 
 def _revert_deleted(path: Path, old: bytes) -> str:
     def require_free() -> None:
         if os.path.lexists(path):
-            raise UndoError(f"Geri alınamadı: aynı yerde artık başka bir öğe var: {path}")
+            raise UndoError(t("Geri alınamadı: aynı yerde artık başka bir öğe var: {path}", path=path))
 
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write(path, old, require_free)
-    return f"Geri alındı: silinen dosya geri yüklendi: {path} (Geri Dönüşüm Kutusu'nda kopyası da olabilir)"
+    return t(
+        "Geri alındı: silinen dosya geri yüklendi: {path} (Geri Dönüşüm Kutusu'nda kopyası da olabilir)",
+        path=path,
+    )
 
 
 def _revert_folder(change: Change, path: Path) -> str:
     if path.exists() and any(path.iterdir()):
-        raise UndoError(f"Geri alınamadı: klasör artık boş değil: {path}")
+        raise UndoError(t("Geri alınamadı: klasör artık boş değil: {path}", path=path))
     remove_empty_dirs([Path(p) for p in change.created_dirs])
     if path.exists():
-        raise UndoError(f"Geri alınamadı: klasör silinemedi, kullanımda olabilir: {path}")
-    return f"Geri alındı: oluşturulan klasör kaldırıldı: {path}"
+        raise UndoError(t("Geri alınamadı: klasör silinemedi, kullanımda olabilir: {path}", path=path))
+    return t("Geri alındı: oluşturulan klasör kaldırıldı: {path}", path=path)
 
 
 def _require_unchanged(change: Change, path: Path) -> None:
     if _fingerprint(path) != change.after:
         raise UndoError(
-            f"Geri alınmadı: dosya sonradan değişmiş (başka bir program ya da sen): {path}. "
-            "Yeni içerik kaybolmasın diye dokunulmadı."
+            t(
+                "Geri alınmadı: dosya sonradan değişmiş (başka bir program ya da sen): {path}. "
+                "Yeni içerik kaybolmasın diye dokunulmadı.",
+                path=path,
+            )
         )
 
 
@@ -587,7 +613,7 @@ def _read_blob(folder: Path, digest: str) -> bytes:
     blob = folder / digest
     data = blob.read_bytes() if blob.exists() else b""
     if _sha(data) != digest:
-        raise UndoError(f"Geri alınamadı: saklanan eski içerik bozuk ya da silinmiş: {blob}")
+        raise UndoError(t("Geri alınamadı: saklanan eski içerik bozuk ya da silinmiş: {blob}", blob=blob))
     return data
 
 

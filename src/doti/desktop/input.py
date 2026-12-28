@@ -12,6 +12,8 @@ from ctypes import wintypes
 from dataclasses import dataclass
 from typing import Literal
 
+from doti.core import words
+from doti.core.language import current, later, t
 from doti.core.paths import fold
 from doti.desktop.types import Box, Halted
 from doti.desktop.windows import physical_pixels
@@ -119,8 +121,10 @@ def send_input(events: Sequence[Input]) -> None:
     native = (_Input * len(events))(*map(_native, events))
     if _user32.SendInput(len(events), native, ctypes.sizeof(_Input)) != len(events):
         raise Halted(
-            "Windows fare ve klavye girdisini kabul etmedi. "
-            "Pencere yönetici olarak çalışıyor olabilir ya da ekran kilitlidir."
+            t(
+                "Windows fare ve klavye girdisini kabul etmedi. Pencere yönetici olarak "
+                "çalışıyor olabilir ya da ekran kilitlidir."
+            )
         )
 
 
@@ -140,7 +144,7 @@ def _native(event: Input) -> _Input:
 def absolute(point: tuple[int, int], screen: Box) -> tuple[int, int]:
     """Pikselin ``SendInput``daki 0-65535 ölçeğindeki yeri. ``screen`` bütün ekranları saran kutudur."""
     if not screen.contains(point):
-        raise ValueError(f"Nokta ekranın dışında: {point}")
+        raise ValueError(t("Nokta ekranın dışında: {point}", point=point))
     # Pikselin kenarı değil ortası: Windows geri çevirirken nasıl yuvarlarsa yuvarlasın aynı piksel çıkar.
     return (
         (2 * (point[0] - screen.left) + 1) * 65536 // (2 * screen.width),
@@ -181,20 +185,22 @@ _NAMED = (
     *((f"f{number}", 0x6F + number, False, ()) for number in range(1, 25)),
 )
 _KEYS = {
-    alias: Key(name, code, extended) for name, code, extended, aliases in _NAMED for alias in (name, *aliases)
+    alias: Key(name, code, extended)
+    for name, code, extended, aliases in _NAMED
+    for alias in (name, *aliases, *words.KEYS.get(name, ()))
 }
-_VALID_NAMES = (
+_VALID_NAMES = later(
     "ctrl, alt, shift, win, enter, tab, esc, boşluk, geri, sil, insert, yukarı, aşağı, sol, sağ, "
     "home, end, pageup, pagedown, menu, f1-f24, harfler ve rakamlar"
 )
 # Ada değil koda bakılır: başka bir alfabenin harfi de aynı tuş olabilir (Rusça düzende "к", R tuşudur).
 _FORBIDDEN = (
-    ({0x5B, ord("R")}, "Win+R kullanılamaz. Programı uygulama_ac ile aç."),
-    ({0x5B, ord("X")}, "Win+X kullanılamaz. Programı uygulama_ac ile aç."),
-    ({0x5B, ord("L")}, "Win+L kullanılamaz: ekranı kilitler."),
-    ({0x11, 0x12, 0x2E}, "Ctrl+Alt+Delete kullanılamaz: Windows bunu programlardan kabul etmez."),
-    ({0x11, 0x12, 0x1B}, "Ctrl+Alt+Esc kullanılamaz: kullanıcının acil durdurma kısayolu."),
-    ({0x11, 0x12, ord("N")}, "Ctrl+Alt+N kullanılamaz: Doti'nin penceresini gizler."),
+    ({0x5B, ord("R")}, later("Win+R kullanılamaz. Programı uygulama_ac ile aç.")),
+    ({0x5B, ord("X")}, later("Win+X kullanılamaz. Programı uygulama_ac ile aç.")),
+    ({0x5B, ord("L")}, later("Win+L kullanılamaz: ekranı kilitler.")),
+    ({0x11, 0x12, 0x2E}, later("Ctrl+Alt+Delete kullanılamaz: Windows bunu programlardan kabul etmez.")),
+    ({0x11, 0x12, 0x1B}, later("Ctrl+Alt+Esc kullanılamaz: kullanıcının acil durdurma kısayolu.")),
+    ({0x11, 0x12, ord("N")}, later("Ctrl+Alt+N kullanılamaz: Doti'nin penceresini gizler.")),
 )
 
 
@@ -215,13 +221,16 @@ def parse_keys(text: str) -> tuple[Key, ...]:
         combo[-1:] = _layout_key("ı" if last == "ı" else "i") or combo[-1:]
     if any(key.name not in _MODIFIERS for key in combo[:-1]):
         raise ValueError(
-            f"Geçersiz birleşim: '{text}'. Son tuştan önce yalnızca ctrl, alt, shift ve win yazılabilir. "
-            "Art arda basılacak tuşları ayrı ayrı gönder. Örnek: ctrl+shift+t"
+            t(
+                "Geçersiz birleşim: '{text}'. Son tuştan önce yalnızca ctrl, alt, shift ve win "
+                "yazılabilir. Art arda basılacak tuşları ayrı ayrı gönder. Örnek: ctrl+shift+t",
+                text=text,
+            )
         )
     codes = {key.code for key in combo}
     for forbidden, reason in _FORBIDDEN:
         if forbidden <= codes:
-            raise ValueError(reason)
+            raise ValueError(t(reason))
     return tuple(dict.fromkeys(combo))
 
 
@@ -238,9 +247,17 @@ def _find_key(name: str) -> tuple[Key, ...]:
     alias = re.sub(r"[\s_-]", "", fold(name))
     if alias == "altgr":
         return _KEYS["ctrl"], _KEYS["alt"]
+    if alias == "bas" and current() == "fr":
+        return (_KEYS["down"],)  # Türkçe "baş" ile aynı yazılır, orada aşağı ok demektir
     if alias in _KEYS:
         return (_KEYS[alias],)
-    raise ValueError(f"Bilinmeyen tuş: '{name}'. Geçerli adlar: {_VALID_NAMES}. Örnek: ctrl+shift+t")
+    raise ValueError(
+        t(
+            "Bilinmeyen tuş: '{name}'. Geçerli adlar: {valid_names}. Örnek: ctrl+shift+t",
+            name=name,
+            valid_names=t(_VALID_NAMES),
+        )
+    )
 
 
 def _layout_key(character: str) -> tuple[Key, ...]:
@@ -257,11 +274,17 @@ def check_text(text: str) -> str:
     """``type_text``in yazacağı metin: satır sonları tek biçimde. Yazılamayacak metinde ``ValueError``."""
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     if not text:
-        raise ValueError("Yazılacak metin boş.")
+        raise ValueError(t("Yazılacak metin boş."))
     if len(text) > MAX_TYPE_CHARS:
-        raise ValueError(f"Metin çok uzun: {len(text)} karakter, en çok {MAX_TYPE_CHARS} olabilir.")
+        raise ValueError(
+            t(
+                "Metin çok uzun: {count} karakter, en çok {max_type_chars} olabilir.",
+                count=len(text),
+                max_type_chars=MAX_TYPE_CHARS,
+            )
+        )
     if any(unicodedata.category(c) in ("Cc", "Cs") and c not in "\n\t" for c in text):
-        raise ValueError("Metinde yazılamayan bir denetim karakteri var.")
+        raise ValueError(t("Metinde yazılamayan bir denetim karakteri var."))
     return text
 
 
@@ -279,14 +302,19 @@ def _characters(text: str) -> list[Input]:
 # --- kullanma -------------------------------------------------------------------------------
 
 _HOLDABLE = {
-    **{0x11: "Ctrl tuşunu", 0x12: "Alt tuşunu", 0x10: "Shift tuşunu"},
-    **{0x5B: "Windows tuşunu", 0x5C: "Windows tuşunu", 0x01: "fare düğmesini", 0x02: "fare düğmesini"},
+    **{0x11: later("Ctrl tuşunu"), 0x12: later("Alt tuşunu"), 0x10: later("Shift tuşunu")},
+    **{
+        0x5B: later("Windows tuşunu"),
+        0x5C: later("Windows tuşunu"),
+        0x01: later("fare düğmesini"),
+        0x02: later("fare düğmesini"),
+    },
 }
 
 
 def held_by_user() -> str:
     """Basılı tutulan ve girdinin anlamını değiştirecek tuş; yoksa boş metin."""
-    return next((name for code, name in _HOLDABLE.items() if _user32.GetAsyncKeyState(code) & 0x8000), "")
+    return next((t(name) for code, name in _HOLDABLE.items() if _user32.GetAsyncKeyState(code) & 0x8000), "")
 
 
 class Hands:
@@ -306,7 +334,7 @@ class Hands:
     @physical_pixels()
     def click(self, point: tuple[int, int], button: Literal["sol", "sag"] = "sol", count: int = 1) -> None:
         if not 1 <= count <= 3:
-            raise ValueError("Tıklama sayısı 1, 2 ya da 3 olabilir.")
+            raise ValueError(t("Tıklama sayısı 1, 2 ya da 3 olabilir."))
         if _user32.GetSystemMetrics(_SM_SWAPBUTTON):  # solak kullanıcı düğmelerin yerini değiştirmiş
             button = "sag" if button == "sol" else "sol"
         down, up = _BUTTONS[button]
@@ -374,6 +402,6 @@ class Hands:
         self._check()
         while held := held_by_user():
             if time.monotonic() >= until:
-                raise Halted(f"Kullanıcı {held} basılı tutuyor, bu yüzden girdi gönderilmedi.")
+                raise Halted(t("Kullanıcı {held} basılı tutuyor, bu yüzden girdi gönderilmedi.", held=held))
             time.sleep(0.02)
             self._check()  # basılı tutulan, acil durdurma kısayolu olabilir

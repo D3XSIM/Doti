@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from doti.core.language import t
 from doti.core.messages import Image, Message, ProviderState, ToolCall, Usage
 from doti.providers.base import (
     Completed,
@@ -299,7 +300,7 @@ def _read_call(item: dict[str, Any]) -> ToolCall:
     raw = item.get("arguments") or ""
     arguments, error = parse_arguments(raw)
     if item.get("status") == "incomplete":
-        arguments, error = {}, "Cevap uzunluk sınırında kesildi, argümanlar eksik"
+        arguments, error = {}, t("Cevap uzunluk sınırında kesildi, argümanlar eksik")
     if error:
         item["arguments"] = json.dumps(invalid_arguments(raw), ensure_ascii=False)
     return ToolCall(item["name"], arguments, item["call_id"], raw, error)

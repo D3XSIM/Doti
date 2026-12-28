@@ -16,14 +16,15 @@ from doti.app.log import ChatLog
 from doti.browser.session import Browser
 from doti.core.agent import Agent, AgentConfig, LocalOnlyError
 from doti.core.config import McpServer, Settings, SettingsError, undo_dir
-from doti.core.events import Approver, Notice, TurnFinished
+from doti.core.events import Approver, Notice, Remembered, TurnFinished
 from doti.core.instructions import FILE_NAME, read_instructions
+from doti.core.language import t
 from doti.core.messages import Message
 from doti.core.permissions import Mode, PermissionEngine, Rule
 from doti.core.prompt import lasting_notes
 from doti.core.schedule import ScheduleError
 from doti.core.side import run_side
-from doti.core.store import Store, StoreError
+from doti.core.store import MAX_NOTES, Store, StoreError
 from doti.core.undo import UndoError, UndoStore
 from doti.engine.catalog import EngineError
 from doti.providers.base import (
@@ -57,7 +58,7 @@ class NoModel(Provider):
     async def stream(
         self, messages: Sequence[Message], tools: Sequence[ToolSpec], options: GenOptions
     ) -> AsyncIterator[StreamEvent]:
-        raise ProviderError(ErrorKind.BAD_REQUEST, "Önce bir model seç.")
+        raise ProviderError(ErrorKind.BAD_REQUEST, t("Önce bir model seç."))
         yield
 
     async def list_models(self) -> list[ModelInfo]:
@@ -83,6 +84,7 @@ class Session:
     async def turn(self, text: str) -> str:
         """Bir isteği yapar, her adımda saklar. Bitiş nedenini döndürür; durdurulursa iptal dışarı çıkar."""
         reason = "hata"
+        learns = self.settings.auto_memory
         try:
             async for event in self.agent.run(text):
                 self.front.show(event)
@@ -91,7 +93,29 @@ class Session:
                     reason = event.reason
         finally:
             self.log.save()  # durdurulan tur bitiş olayı göndermez
+            if not learns:
+                self.agent.skip_learning()  # sonradan açılsa da: bunu yazarken kapalıydı
         return reason
+
+    async def learn(self) -> None:
+        """Kullanıcının son sözlerinden kalıcı olanları not eder ve neyi not ettiğini gösterir."""
+        if not self.settings.auto_memory:
+            self.agent.skip_learning()
+            return
+        notes = self.store.notes()
+        found = await self.agent.learn(notes)
+        for finding in sorted(found, key=lambda each: not each.number):  # düzeltmeye dolu hafızada da yer var
+            old = next((note.text for note in notes if note.number == finding.number), "")
+            if old:
+                if self.store.change_note(finding.number, finding.text, learned=True):
+                    self.front.show(Remembered(finding.number, finding.text, old))
+            elif len(notes) >= MAX_NOTES:
+                self.front.show(Notice(t("Hafıza dolu olduğu için yeni not alınamadı."), "uyarı"))
+                return
+            else:
+                note = self.store.add_note(finding.text, learned=True)
+                notes.append(note)
+                self.front.show(Remembered(note.number, note.text))
 
     async def use(self, provider_id: str, provider: Provider) -> None:
         """Açılmış modele geçer; geçilemezse onu kapatır, eskisi kalır."""
@@ -104,6 +128,8 @@ class Session:
         await old.close()
         self.settings.provider = provider_id  # type: ignore[assignment]
         self.settings.models[provider_id] = provider.model
+        if provider_id == "yerel":
+            self.settings.local_model = provider.model
         self.settings.save()
 
     def flip_thinking(self) -> bool:
@@ -187,7 +213,9 @@ class App:
         session: Session | None = None  # notes, ajan kurulurken de çağrılır
         agent = Agent(
             provider or NoModel(),
-            core_set.default_registry(self.browser, store, current_model, self.servers.sets()),
+            core_set.default_registry(
+                self.browser, store, current_model, self.servers.sets(), lambda: settings.recall_chats
+            ),
             permissions,
             ToolContext(cwd, UndoStore(undo_dir()), uuid.uuid4().hex),
             approver or self.front,
@@ -213,13 +241,15 @@ class App:
         accepted = self.store.instructions_accepted(found.path, found.digest)
         if accepted is None:
             accepted = await self.front.confirm_text(
-                f"{FILE_NAME}: bu klasördeki proje talimatı",
+                t("{file_name}: bu klasördeki proje talimatı", file_name=FILE_NAME),
                 found.text,
-                "Bu klasörde model bu talimata uysun mu?",
-                "Dosya uzun; yalnızca gösterilen bölümü kullanılır." if found.cut else "",
+                t("Bu klasörde model bu talimata uysun mu?"),
+                t("Dosya uzun; yalnızca gösterilen bölümü kullanılır.") if found.cut else "",
             )
             if accepted is None:  # sorulamadı ya da geçildi: karar verilmiş sayılmaz
-                self.front.show(Notice(f"{FILE_NAME} onaylanmadığı için kullanılmıyor.", "uyarı"))
+                self.front.show(
+                    Notice(t("{file_name} onaylanmadığı için kullanılmıyor.", file_name=FILE_NAME), "uyarı")
+                )
                 return
             self.store.accept_instructions(found.path, found.digest, accepted)
         if accepted:

@@ -41,6 +41,7 @@ from doti.browser.rules import (
 )
 from doti.browser.types import Connector, Item, Line
 from doti.core.config import home_dir
+from doti.core.language import later, t
 from doti.core.links import site_of
 from doti.desktop.rules import is_card, without_cards
 from doti.desktop.types import Role
@@ -65,6 +66,7 @@ MAX_FILE_BYTES = 4 * 1024**3
 _SPARE_BYTES = 1024**3  # diskte bu kadar yer kalmalı
 _OPEN_SECONDS = 30.0
 _LOAD_SECONDS = 15.0
+_CLOSING_SECONDS = (1.0, 2.0, 3.0, 4.0)  # kapanan tarayıcının profilini bırakması için, denemeler arasında
 _TOUCH_SECONDS = 5.0
 _READ_SECONDS = 10.0
 _QUIET_SECONDS = 0.5  # sayfa bu kadar süre değişmezse işini bitirmiştir
@@ -100,42 +102,45 @@ _ARGS = [
 # PDF görüntüleyicinin içi okunamıyor, dosya olarak iner. Edge bu ayara her bilgisayarda uymuyor.
 _PREFERENCES = {"plugins": {"always_open_pdf_externally": True}}
 
-_A_FILE = (
+_A_FILE = later(
     "Bu adres sayfa değil, dosya. Kaydetmek için tarayici_indir(adres=…), yalnızca okumak için sayfa_oku "
     "kullan."
 )
-_NOT_OPEN = "Açık sayfa yok. Önce tarayici_git ile bir adres aç."
-_CLOSED = "Tarayıcı penceresi kapanmış. Gerekiyorsa tarayici_git ile yeniden aç."
-_LOOK_AGAIN = "tarayici_oku ile yeniden bak."
-_GONE = "{no} numaralı öğe artık yok ya da değişmiş, işlem yapılmadı. tarayici_oku ile yeniden bak."
-_NO_NUMBER = "{no} numaralı öğe yok. Numaralar sayfanın listesinde yazar; tarayici_oku ile bak."
-_DISABLED = "{no} numaralı öğe soluk, şu anda kullanılamıyor. Önce doldurulması gereken bir alan olabilir."
-_COVERED = (
+_NOT_OPEN = later("Açık sayfa yok. Önce tarayici_git ile bir adres aç.")
+_CLOSED = later("Tarayıcı penceresi kapanmış. Gerekiyorsa tarayici_git ile yeniden aç.")
+_GONE = later("{no} numaralı öğe artık yok ya da değişmiş, işlem yapılmadı. tarayici_oku ile yeniden bak.")
+_NO_NUMBER = later("{no} numaralı öğe yok. Numaralar sayfanın listesinde yazar; tarayici_oku ile bak.")
+_DISABLED = later(
+    "{no} numaralı öğe soluk, şu anda kullanılamıyor. Önce doldurulması gereken bir alan olabilir."
+)
+_COVERED = later(
     "Öğenin üstünü başka bir şey örtüyor, basılamadı. Açık bir çerez ya da duyuru penceresi varsa önce onu "
     "kapat."
 )
-_MOVED = (
+_MOVED = later(
     "{no} numaralı öğenin yanındaki yazı değişmiş, başka bir satıra geçmiş olabilir; işlem yapılmadı. "
     "tarayici_oku ile yeniden bak."
 )
-_FROZEN = "Sayfa yanıt vermiyor. Biraz sonra tarayici_oku ile bak; düzelmezse tarayici_git ile yeniden aç."
-_CRASHED = "Sayfa çöktü. tarayici_git ile yeniden aç."
-_UNANSWERED = (
+_FROZEN = later(
+    "Sayfa yanıt vermiyor. Biraz sonra tarayici_oku ile bak; düzelmezse tarayici_git ile yeniden aç."
+)
+_CRASHED = later("Sayfa çöktü. tarayici_git ile yeniden aç.")
+_UNANSWERED = later(
     "Site, gönderilen isteğe henüz yanıt vermedi. İş yapılmış olabilir, yineleme; önce tarayici_oku ile "
     "sonuca bak."
 )
-_SAME = "Sayfada görünen bir değişiklik olmadı."
-_WAITING = (
+_SAME = later("Sayfada görünen bir değişiklik olmadı.")
+_WAITING = later(
     "Sayfada henüz görünen bir değişiklik yok ama yüklenmesi sürüyor; biraz sonra tarayici_oku ile bak."
 )
-_NO_SITE = "{no} numaralı öğenin hangi siteye ait olduğu anlaşılamadı, dokunulmadı."
-_NOT_FILLED = "Doldurulmayan alanlar, bunları ayrıca hallet:"
+_NO_SITE = later("{no} numaralı öğenin hangi siteye ait olduğu anlaşılamadı, dokunulmadı.")
+_NOT_FILLED = later("Doldurulmayan alanlar, bunları ayrıca hallet:")
 _LOST = {  # basınca gidilen adresi site seçti, metinde adı geçmez
-    "kural": "Gidilen sayfayı kullanıcının izin kuralları yasaklıyor, açılmadı.",
-    "yerel": "Gidilen sayfa bu bilgisayarda ya da yerel ağda, açılmadı.",
-    "": "Gidilen sayfa açılamadı.",
+    "kural": later("Gidilen sayfayı kullanıcının izin kuralları yasaklıyor, açılmadı."),
+    "yerel": later("Gidilen sayfa bu bilgisayarda ya da yerel ağda, açılmadı."),
+    "": later("Gidilen sayfa açılamadı."),
 }
-_HUMAN = (
+_HUMAN = later(
     "Sayfa insan doğrulaması istiyor. Doti bunu yapmaz: kullanıcıdan tarayıcı penceresinde kendisinin "
     "yapmasını iste."
 )
@@ -437,7 +442,7 @@ class Browser:
             return future.result(seconds)
         except TimeoutError:
             future.cancel()
-            raise ToolError("Sayfa yanıt vermiyor. Biraz sonra yeniden dene.") from None
+            raise ToolError(t("Sayfa yanıt vermiyor. Biraz sonra yeniden dene.")) from None
 
     async def do[T](self, work: Coroutine[Any, Any, T]) -> T:
         """İptal edilirse tarayıcıdaki iş de iptal edilir."""
@@ -461,7 +466,7 @@ class Browser:
                 return await work
             except Error as error:
                 if self._context is None or not self._pages():
-                    raise ToolError(_CLOSED) from None
+                    raise ToolError(t(_CLOSED)) from None
                 raise ToolError(_explain(error.message)) from None
             finally:
                 self._acting, self._accepts = False, []
@@ -506,40 +511,30 @@ class Browser:
     # --- açma -------------------------------------------------------------------------------
 
     async def _start(self) -> BrowserContext:
-        from playwright.async_api import Error, async_playwright
+        from playwright.async_api import async_playwright
 
         folder = self._profile or home_dir() / "tarayici"
         self._inbox = folder / "inen"
-        await asyncio.to_thread(_prepare_profile, folder)
         if self._gate is None:
             self._gate = Gate(self._connect)
             self._gate.allows = lambda host, port: self.allows(host, port)
             self._proxy = await self._gate.start()
         if self._driver is None:
             self._driver = await async_playwright().start()
-        problem = ""
-        for channel in ("msedge", "chrome"):
-            try:
-                context = await self._driver.chromium.launch_persistent_context(
-                    folder / "profil",
-                    channel=channel,
-                    headless=self._headless,
-                    chromium_sandbox=True,
-                    no_viewport=True,
-                    proxy={"server": self._proxy, "bypass": "<-loopback>"},  # 127.0.0.1 de vekilden geçsin
-                    args=_ARGS,
-                    ignore_default_args=_KEEP_SAFE,
-                    downloads_path=self._inbox,
-                )
-                break
-            except Error as error:
-                problem = problem or error.message
-        else:
-            if "is not found" in problem:
-                raise ToolError("Edge ya da Chrome bulunamadı; tarayıcı araçları ikisinden birini ister.")
+        context = await self._launch(folder)
+        for seconds in _CLOSING_SECONDS:  # az önce kapanan tarayıcı profili hemen bırakmayabilir
+            if context is None:
+                await asyncio.sleep(seconds)
+                context = await self._launch(folder)
+        if context is None and not (folder / "profil" / "lockfile").exists():
+            with contextlib.suppress(ToolError):  # profil boşta: açılmayan, Edge'in kendisidir
+                context = await self._launch(folder, ("chrome",), "profil-chrome")
+        if context is None:
             raise ToolError(
-                "Tarayıcı açılamadı. Başka bir Doti penceresi aynı tarayıcıyı kullanıyor olabilir; "
-                "kullanıcıdan onu kapatmasını iste."
+                t(
+                    "Tarayıcı açılamadı. Başka bir Doti penceresi aynı tarayıcıyı kullanıyor ya da Edge "
+                    "bozuk veya engelli olabilir; kullanıcıya ikisini de söyle."
+                )
             )
         self._context = context  # hemen: bundan sonra durdurulursa Edge sahipsiz kalmasın
         context.set_default_timeout(_TOUCH_SECONDS * 1000)
@@ -551,6 +546,34 @@ class Browser:
             self._add_tab(page)
         await asyncio.to_thread(_empty, self._inbox)
         return context
+
+    async def _launch(
+        self, folder: Path, channels: Sequence[str] = ("msedge", "chrome"), profile: str = "profil"
+    ) -> BrowserContext | None:
+        """Edge kuruluysa o, değilse Chrome. ``None``: açılmadı, profil büyük ihtimalle başkasında.
+
+        Edge kurulu ama açılmıyorsa Chrome aynı profille denenmez: siteler oturumları unutabilir.
+        """
+        from playwright.async_api import Error
+
+        await asyncio.to_thread(_prepare_profile, folder / profile)
+        for channel in channels:
+            try:
+                return await self._driver.chromium.launch_persistent_context(
+                    folder / profile,
+                    channel=channel,
+                    headless=self._headless,
+                    chromium_sandbox=True,
+                    no_viewport=True,
+                    proxy={"server": self._proxy, "bypass": "<-loopback>"},  # 127.0.0.1 de vekilden geçsin
+                    args=_ARGS,
+                    ignore_default_args=_KEEP_SAFE,
+                    downloads_path=self._inbox,
+                )
+            except Error as error:
+                if "is not found" not in error.message:
+                    return None
+        raise ToolError(t("Edge ya da Chrome bulunamadı; tarayıcı araçları ikisinden birini ister."))
 
     async def _ready(self) -> BrowserContext:
         if self._is_driverless:
@@ -605,11 +628,14 @@ class Browser:
                 return found
             if number in self._shown:  # sayfanın kendi içindeki "Künye", "Yorumlar" sekmeleri
                 raise ToolError(
-                    f"{number} sayfadaki bir öğe, tarayıcı sekmesi değil: tarayici_tikla(no={number})"
+                    t(
+                        "{number} sayfadaki bir öğe, tarayıcı sekmesi değil: tarayici_tikla(no={number})",
+                        number=number,
+                    )
                 )
-            raise ToolError(f"{number} numaralı sekme yok. Açık sekmeler: tarayici_sekme()")
+            raise ToolError(t("{number} numaralı sekme yok. Açık sekmeler: tarayici_sekme()", number=number))
         if not tabs or self._context is None:
-            raise ToolError(_NOT_OPEN)
+            raise ToolError(t(_NOT_OPEN))
         tab = self._current
         while tab and tab not in tabs:
             tab = tab.source
@@ -638,24 +664,24 @@ class Browser:
                 self._accepted.append(asked)
                 await dialog.accept()
                 if self._catching is None:  # indirmede soruyu aracın kendi cevabı anlatır
-                    self._note(f"Sayfa «{text}» diye sordu, Tamam denildi.")
+                    self._note(t("Sayfa «{text}» diye sordu, Tamam denildi.", text=text))
             elif dialog.type in ("confirm", "prompt"):
                 await dialog.dismiss()
                 if dialog.type == "confirm":
                     self._declined.append(asked)
                 if self._catching is None:
-                    self._note(f"Sayfa «{text}» diye sordu, İptal denildi; o iş yapılmadı.")
+                    self._note(t("Sayfa «{text}» diye sordu, İptal denildi; o iş yapılmadı.", text=text))
             else:
                 await dialog.accept()
                 if dialog.type == "alert":
-                    self._note(f"Sayfa uyarı gösterdi: «{text}»")
+                    self._note(t("Sayfa uyarı gösterdi: «{text}»", text=text))
 
     async def _on_download(self, tab: _Tab, download: Download) -> None:
         if self._catching is not None and self._expects(tab):
             self._catching.put_nowait(download)
             return
         await download.cancel()
-        self._note("Sayfa dosya indirmek istedi, kaydedilmedi. Dosya gerekiyorsa tarayici_indir kullan.")
+        self._note(t("Sayfa dosya indirmek istedi, kaydedilmedi. Dosya gerekiyorsa tarayici_indir kullan."))
 
     async def _begin(self, tab: _Tab) -> None:
         self._acting, self._current = True, tab
@@ -723,15 +749,15 @@ class Browser:
         page = tab.page
         for tries in range(4):
             if tab.crashed:
-                raise ToolError(_CRASHED)
+                raise ToolError(t(_CRASHED))
             if self._is_driverless:
-                raise ToolError(_CLOSED)
+                raise ToolError(t(_CLOSED))
             address = page.url
             if address.startswith("chrome-error:"):
-                why = _LOST[self._gate_refused(tab, address)[1]]
-                raise ToolError(f'{why} Önceki sayfa: tarayici_git(adres="geri")')
+                why = t(_LOST[self._gate_refused(tab, address)[1]])
+                raise ToolError(t('{why} Önceki sayfa: tarayici_git(adres="geri")', why=why))
             if address.partition(":")[0] not in ("http", "https", "about", "blob"):
-                raise ToolError("Bu sekmede internet sayfası yok; Doti yalnızca web sayfalarını okur.")
+                raise ToolError(t("Bu sekmede internet sayfası yok; Doti yalnızca web sayfalarını okur."))
             try:
                 document, title, base, kind = await asyncio.wait_for(page.evaluate(_DOCUMENT), _READ_SECONDS)
                 tree = await self._tree(tab, document)
@@ -739,14 +765,14 @@ class Browser:
                 if after == document and page.url == address:
                     return _Snapshot(document, title, address, base, tree, kind == "application/pdf")
             except TimeoutError:
-                raise ToolError(_FROZEN) from None
+                raise ToolError(t(_FROZEN)) from None
             except Error as error:
                 if "Timeout" in error.message:
-                    raise ToolError(_FROZEN) from None
+                    raise ToolError(t(_FROZEN)) from None
                 if page.is_closed() or tries == 3:
                     raise
                 await self._loaded(tab)
-        raise ToolError("Sayfa sürekli değişiyor, okunamadı. Biraz sonra tarayici_oku ile bak.")
+        raise ToolError(t("Sayfa sürekli değişiyor, okunamadı. Biraz sonra tarayici_oku ile bak."))
 
     @staticmethod
     async def _tree(tab: _Tab, document: str) -> list[Any]:
@@ -832,15 +858,17 @@ class Browser:
             if now != last:
                 last, since = now, time.monotonic()
         if tab.is_sending:
-            self._note(_UNANSWERED)
+            self._note(t(_UNANSWERED))
         elif tab.is_leaving:
-            self._note("Yeni sayfa henüz gelmedi. Yeniden basma; biraz sonra tarayici_oku ile bak.")
+            self._note(t("Yeni sayfa henüz gelmedi. Yeniden basma; biraz sonra tarayici_oku ile bak."))
         view = await self._read(tab)
         if tab.is_partial and tab.told_partial != view.document:
             tab.told_partial = view.document
             self._note(
-                "Sayfanın içindeki bir bölüm henüz yüklenmedi. Aradığın aşağıda yoksa biraz sonra "
-                "tarayici_oku ile yeniden bak."
+                t(
+                    "Sayfanın içindeki bir bölüm henüz yüklenmedi. Aradığın aşağıda yoksa biraz "
+                    "sonra tarayici_oku ile yeniden bak."
+                )
             )
         return view
 
@@ -848,36 +876,49 @@ class Browser:
         """Modele giden metin. ``done`` doluysa ve sayfa aynıysa yalnızca değişenler yazılır."""
         notes, self._notes = self._notes, []
         if asks_for_human(view.rows):
-            notes.append(_HUMAN)
+            notes.append(t(_HUMAN))
         before, self._views[view.tab] = self._views.get(view.tab), view
         same = before and before.document == view.document and before.address == view.address
         if done and before and same:
             changes = listing.changes(before.rows, view.rows, CHANGE_CHARS)
             if changes == "" and not notes:
-                return Outcome(f"{done} {_WAITING if self._is_waiting(view) else _SAME}", view)
+                return Outcome(f"{done} {t(_WAITING) if self._is_waiting(view) else t(_SAME)}", view)
             if changes is not None:
-                body = f"Değişenler:\n{changes}" if changes else "Sayfanın kalanı aynı."
+                body = t("Değişenler:\n{changes}", changes=changes) if changes else t("Sayfanın kalanı aynı.")
                 return self._outcome("\n".join([done, *notes, body]), view)
         head = [done] if done else []
-        head += [f"Sayfa: «{view.title or 'başlıksız'}»", f"Adres: {self.shown(view.address)}", *notes, ""]
+        head += [
+            t("Sayfa: «{title}»", title=view.title or t("başlıksız")),
+            t("Adres: {address}", address=self.shown(view.address)),
+            *notes,
+            "",
+        ]
         parts = listing.sections(view.rows, SECTION_CHARS)
         if done and before and same and len(parts) > 1:
             section = listing.busiest_section(before.rows, view.rows, SECTION_CHARS)
-            head.insert(1, f"Sayfa çok değişti, değişenlerin çoğu şu bölümde: {section}")
+            head.insert(1, t("Sayfa çok değişti, değişenlerin çoğu şu bölümde: {section}", section=section))
         if view.is_pdf:
             body = self._about_pdf(view)
         elif find:
             body = listing.find(view.rows, find, SECTION_CHARS)
             if not body:
-                body = f"«{find}» bu sayfada geçmiyor. Sayfanın başı:\n{parts[0] if parts else ''}"
+                missing = t("«{find}» bu sayfada geçmiyor. Sayfanın başı:", find=find)
+                body = "\n".join([missing, *parts[:1]])
         elif not parts:
-            body = "(Sayfada yazı ya da öğe görünmüyor; yükleniyor olabilir, tarayici_oku ile yeniden bak.)"
+            body = t(
+                "(Sayfada yazı ya da öğe görünmüyor; yükleniyor olabilir, tarayici_oku ile yeniden bak.)"
+            )
         else:
             section = min(max(section, 1), len(parts))
             body = parts[section - 1]
         if not find and len(parts) > 1:
-            more = f" Devamı: tarayici_oku(bolum={section + 1})." if section < len(parts) else ""
-            body += f'\n\n(Bölüm {section}/{len(parts)}.{more} Belirli bir şey için: tarayici_oku(ara="…"))'
+            more = t(" Devamı: tarayici_oku(bolum={next}).", next=section + 1) if section < len(parts) else ""
+            body += t(
+                '\n\n(Bölüm {section}/{count}.{more} Belirli bir şey için: tarayici_oku(ara="…"))',
+                section=section,
+                count=len(parts),
+                more=more,
+            )
         return self._outcome("\n".join(head) + body, view)
 
     def _is_waiting(self, view: View) -> bool:
@@ -896,7 +937,7 @@ class Browser:
         if (
             tab.page.url == "about:blank" and tab.number not in self._views
         ):  # pencereyi sayfa doldurmuş olabilir
-            raise ToolError(_NOT_OPEN)
+            raise ToolError(t(_NOT_OPEN))
         return View(tab.number, "", tab.page.url, "", [], [])
 
     async def go(self, address: str, or_http: bool = False) -> Outcome:
@@ -918,7 +959,7 @@ class Browser:
         if view.is_pdf:
             raise ToolError(self._about_pdf(view))
         if status >= 400:
-            self._note(f"Site hata sayfası gösterdi (HTTP {status}).")
+            self._note(t("Site hata sayfası gösterdi (HTTP {status}).", status=status))
         return self._tell(view)
 
     async def _living_tab(self, context: BrowserContext) -> _Tab:
@@ -937,7 +978,7 @@ class Browser:
         with contextlib.suppress(Error, TimeoutError):
             await asyncio.wait_for(tab.page.close(), _ALIVE_SECONDS)
         self._tabs.remove(tab)
-        self._note("Önceki sekme yanıt vermediği için kapatıldı.")
+        self._note(t("Önceki sekme yanıt vermediği için kapatıldı."))
         return self._current
 
     async def back(self) -> Outcome:
@@ -947,9 +988,9 @@ class Browser:
         await tab.page.go_back(wait_until="domcontentloaded", timeout=_OPEN_SECONDS * 1000)
         if tab.page.url in (before, "about:blank"):
             others = (
-                " Önceki sayfa başka sekmede olabilir: tarayici_sekme()" if len(self._pages()) > 1 else ""
+                t(" Önceki sayfa başka sekmede olabilir: tarayici_sekme()") if len(self._pages()) > 1 else ""
             )
-            raise ToolError(f"Geri dönülecek sayfa yok.{others}")
+            raise ToolError(t("Geri dönülecek sayfa yok.{others}", others=others))
         return self._tell(await self._settled(tab))
 
     async def _open(self, tab: _Tab, address: str, referer: str | None = None) -> int:
@@ -979,25 +1020,28 @@ class Browser:
 
     def _about_pdf(self, view: View) -> str:
         """Edge'in görüntüleyicisinde açılan dosya. Adresi iş görmeyecekse (blob, gizli anahtar) önerilmez."""
-        how = "Kaydetmek için tarayici_indir(adres=…), yalnızca okumak için sayfa_oku kullan."
+        how = t("Kaydetmek için tarayici_indir(adres=…), yalnızca okumak için sayfa_oku kullan.")
         if not view.address.startswith("http") or self.shown(view.address) != view.address:
-            how = (
+            how = t(
                 "Bu adresle indirilemez. Önceki sayfadaki bir bağlantıysa numarasıyla indir: "
                 "tarayici_indir(no=…); düğmeyse kullanıcı pencereden kaydedebilir."
             )
-        back = 'Önceki sayfa: tarayici_git(adres="geri"), PDF yeni sekmedeyse tarayici_sekme()'
-        return f"Bu bir PDF; sekmede açıldı ama içi okunamaz. {how} {back}"
+        back = t('Önceki sayfa: tarayici_git(adres="geri"), PDF yeni sekmedeyse tarayici_sekme()')
+        return t("Bu bir PDF; sekmede açıldı ama içi okunamaz. {how} {back}", how=how, back=back)
 
     def _why_not(self, message: str, tab: _Tab, address: str) -> str:
         if "Download is starting" in message:
-            return _A_FILE
+            return t(_A_FILE)
         host, why = self._gate_refused(tab, address)
         if host != (urlsplit(address).hostname or ""):  # gittiği yerin adını site yazdı
-            host = f"{urlsplit(address).hostname} başka bir siteye yönlendirdi, orası"
+            host = t("{host} başka bir siteye yönlendirdi, orası", host=urlsplit(address).hostname)
         if why == "yerel":
-            return f"{host} bu bilgisayarda ya da yerel ağda; tarayıcı yalnızca internetteki sayfaları açar."
+            return t(
+                "{host} bu bilgisayarda ya da yerel ağda; tarayıcı yalnızca internetteki sayfaları açar.",
+                host=host,
+            )
         if why == "kural":
-            return f"{host}: kullanıcının izin kuralları bu siteyi yasaklıyor."
+            return t("{host}: kullanıcının izin kuralları bu siteyi yasaklıyor.", host=host)
         return f"{host}: {_explain(message)}"
 
     async def _check_place(self, tab: _Tab, source: str) -> None:
@@ -1005,7 +1049,9 @@ class Browser:
         address = tab.page.url
         if address.startswith("http") and not self.may_visit(address, source):
             await tab.page.goto("about:blank")
-            raise ToolError("Site, izin kurallarının yasakladığı bir sayfaya yönlendirdi; sayfa kapatıldı.")
+            raise ToolError(
+                t("Site, izin kurallarının yasakladığı bir sayfaya yönlendirdi; sayfa kapatıldı.")
+            )
 
     async def look(self, find: str = "", section: int = 0) -> Outcome:
         tab = self._tab()
@@ -1028,10 +1074,12 @@ class Browser:
         views = {} if views is None else views
         shown = self._shown.get(number)
         if shown is None:
-            raise ToolError(_NO_NUMBER.format(no=number))
+            raise ToolError(t(_NO_NUMBER, no=number))
         tab = next((tab for tab in self._pages() if tab.number == shown.tab), None)
         if tab is None:
-            raise ToolError(f"{number} numaralı öğenin sekmesi kapanmış. tarayici_oku ile bak.")
+            raise ToolError(
+                t("{number} numaralı öğenin sekmesi kapanmış. tarayici_oku ile bak.", number=number)
+            )
         if tab.dialog:
             await self._begin(tab)
         view = views.get(tab.number) or await self._read(tab)
@@ -1039,19 +1087,19 @@ class Browser:
         there = {_key(tab, view.document, item) for item in listing.items_in(view.lines)}
         shown = self._shown[number]
         if _key(tab, shown.document, shown.item) not in there:
-            raise ToolError(_GONE.format(no=number))
+            raise ToolError(t(_GONE, no=number))
         near = listing.beside(view.lines, shown.item.ref)
         if self._has_moved(view, shown.item, near):
-            raise ToolError(_MOVED.format(no=number))
+            raise ToolError(t(_MOVED, no=number))
         if not shown.item.enabled:
-            raise ToolError(_DISABLED.format(no=number))
+            raise ToolError(t(_DISABLED, no=number))
         locator = self._locator(tab.page, shown.item.ref)
         details, place = await asyncio.gather(self._inspect(locator), self._place_of(locator))
         if not site_of(place):
-            raise ToolError(_NO_SITE.format(no=number))
+            raise ToolError(t(_NO_SITE, no=number))
         if self._sites.setdefault(number, site_of(place)) != site_of(place):
             del self._sites[number]  # çerçeve, izin sorusundan sonra başka bir siteye geçmiş
-            raise ToolError(_GONE.format(no=number))
+            raise ToolError(t(_GONE, no=number))
         details = replace(
             details,
             at=place,
@@ -1059,7 +1107,7 @@ class Browser:
             secret=_key(tab, view.document, shown.item) in self._secret,
         )
         if is_human_check(details, shown.item.name):
-            raise ToolError(_HUMAN)
+            raise ToolError(t(_HUMAN))
         return Target(shown, details, view, near)
 
     def _has_moved(self, view: View, item: Item, near: str) -> bool:
@@ -1101,24 +1149,24 @@ class Browser:
         try:
             await self._click(tab, target.item)
         except ToolError as error:
-            if str(error) == _COVERED and (rows := await self._cover_of(tab, target)):
-                text = "\n".join([_COVERED, "Örten pencerede:", *rows])
+            if str(error) == t(_COVERED) and (rows := await self._cover_of(tab, target)):
+                text = "\n".join([t(_COVERED), t("Örten pencerede:"), *rows])
                 return replace(self._outcome(text, target.view), failed=True)
             raise
-        view = await self._after(tab, newest, f"Basıldı: {number}")
+        view = await self._after(tab, newest, t("Basıldı: {number}", number=number))
         await self._note_invalid(tab, view, target, complaints)
         if self._declined:
             # İkinci bir soru çıktıysa sonraki denemede ikisi birden onaylanır.
             self._asked[number] = (*self._accepted, *self._declined)
-            self._note(f"Kullanıcı bunu istiyorsa: tarayici_tikla(no={number}, onay=true)")
+            self._note(t("Kullanıcı bunu istiyorsa: tarayici_tikla(no={number}, onay=true)", number=number))
         else:
             self._asked.pop(number, None)
         await self._check_place(self._tab(view.tab), target.view.address)
         moved = ""
         if view.tab != tab.number:
             is_new = view.tab > newest
-            moved = " Yeni sekme açıldı." if is_new else " Pencere kapandı, önceki sekmeye dönüldü."
-        return self._tell(view, f"Basıldı: {number}.{moved}")
+            moved = t(" Yeni sekme açıldı.") if is_new else t(" Pencere kapandı, önceki sekmeye dönüldü.")
+        return self._tell(view, t("Basıldı: {number}.{moved}", number=number, moved=moved))
 
     async def _cover_of(self, tab: _Tab, target: Target) -> list[str]:
         """Öğeyi örten pencerenin satırları: uzun sayfada çerez penceresi en son bölümde kalabiliyor."""
@@ -1173,7 +1221,7 @@ class Browser:
                         name = listing.harmless(item.name, 80)
                         problems.append(f"{number} «{name}»: {listing.harmless(str(problem), 150)}")
         if problems:
-            self._note("Form gönderilmedi, düzeltilecek alanlar:\n" + "\n".join(problems[:10]))
+            self._note(t("Form gönderilmedi, düzeltilecek alanlar:\n") + "\n".join(problems[:10]))
 
     async def _after(self, tab: _Tab, newest: int, done: str) -> View:
         """İşlemin sonucu. Yeni sekme açıldıysa onunla, kendi sekmesi kapandıysa kalanla sürdürülür.
@@ -1195,7 +1243,7 @@ class Browser:
             return view
         except (ToolError, Error) as error:
             why = _explain(error.message) if isinstance(error, Error) else error
-            raise ToolError(f"{done}, yineleme; sonucu okunamadı. {why}") from None
+            raise ToolError(t("{done}, yineleme; sonucu okunamadı. {why}", done=done, why=why)) from None
 
     async def _wait_for_tab(self) -> None:
         def is_coming(request: Request, started: float) -> bool:
@@ -1208,8 +1256,10 @@ class Browser:
             await asyncio.sleep(0.1)
         if any(map(_is_tabless, self._opening)):
             self._note(
-                "Yeni bir sekme açılıyor ama site henüz yanıt vermedi. Yeniden basma; biraz sonra "
-                "tarayici_sekme ile bak."
+                t(
+                    "Yeni bir sekme açılıyor ama site henüz yanıt vermedi. Yeniden basma; biraz "
+                    "sonra tarayici_sekme ile bak."
+                )
             )
 
     async def _settled_if_open(self, tab: _Tab) -> View | None:
@@ -1263,35 +1313,42 @@ class Browser:
     async def _fitting(self, target: Target, value: str) -> str:
         item, details = target.item, target.details
         if details.type == "file":
-            raise ToolError("Bu alan dosya yükler. Doti siteye dosya yüklemez; kullanıcı kendisi seçmeli.")
+            raise ToolError(t("Bu alan dosya yükler. Doti siteye dosya yüklemez; kullanıcı kendisi seçmeli."))
         if details.tag == "select":
             tab = self._tab(target.shown.tab)
             options = await self._locator(tab.page, item.ref).evaluate(_CHOICES)
             try:
                 return options[choose(options, value)]
             except ToolError as error:
-                raise ToolError(f"{error} Liste başka bir alana bağlıysa önce o alan doldurulmalı.") from None
+                raise ToolError(
+                    t("{error} Liste başka bir alana bağlıysa önce o alan doldurulmalı.", error=error)
+                ) from None
         if item.role is Role.CHECK:
-            return "evet" if as_switch(value) else "hayır"
+            return later("evet") if as_switch(value) else later("hayır")
         if item.role is Role.RADIO:
             if not as_switch(value) and value.strip() != item.name:
-                raise ToolError("Seçenek düğmesi kaldırılmaz; istenen öteki seçeneğe evet yaz.")
+                raise ToolError(t("Seçenek düğmesi kaldırılmaz; istenen öteki seçeneğe evet yaz."))
             return "evet"
         if item.holds:
             raise ToolError(
-                "Bu alanın içinde ayrı öğeler var (onay kutusu, düğme); yazılsa hepsi silinirdi. İçindeki "
-                "öğeleri numaralarıyla kullan."
+                t(
+                    "Bu alanın içinde ayrı öğeler var (onay kutusu, düğme); yazılsa hepsi "
+                    "silinirdi. İçindeki öğeleri numaralarıyla kullan."
+                )
             )
         if details.readonly:
             raise ToolError(
-                "Alan salt okunur, yazılamaz. Takvim ya da liste açıyorsa önce "
-                f"tarayici_tikla(no={target.shown.number}) ile bas."
+                t(
+                    "Alan salt okunur, yazılamaz. Takvim ya da liste açıyorsa önce "
+                    "tarayici_tikla(no={number}) ile bas.",
+                    number=target.shown.number,
+                )
             )
         if details.tag in ("input", "textarea") or details.editable:
             return fit(value, details.type)
         if item.role is Role.COMBO:
-            raise ToolError("Bu liste tıklanarak açılır: önce tarayici_tikla ile aç, sonra seçeneğe bas.")
-        raise ToolError(f"Bu öğe ({item.role}) doldurulmaz. Yazı alanının numarasını ver.")
+            raise ToolError(t("Bu liste tıklanarak açılır: önce tarayici_tikla ile aç, sonra seçeneğe bas."))
+        raise ToolError(t("Bu öğe ({role}) doldurulmaz. Yazı alanının numarasını ver.", role=t(item.role)))
 
     async def fill(self, values: Sequence[tuple[int, str]], enter: bool = False) -> Outcome:
         planned = await self.plan(values)
@@ -1315,16 +1372,20 @@ class Browser:
         numbers = ", ".join(map(str, done))
         if enter:
             await self._press_enter(tab, last.item)
-        view = await self._after(tab, newest, f"Dolduruldu: {numbers}")
+        view = await self._after(tab, newest, t("Dolduruldu: {numbers}", numbers=numbers))
         await self._note_invalid(tab, view, last, complaints)
         await self._check_place(self._tab(view.tab), first.view.address)
         for target, value in planned.fields if not enter else ():
             mark = _mark_of(target.item, view.lines) if target.item.role in _STYLES else None
             if target.shown.number in done and mark is not None and mark != (value == "evet"):
-                self._note(f"{target.shown.number} numaraya basıldı ama site işareti geri çevirdi.")
+                self._note(
+                    t("{number} numaraya basıldı ama site işareti geri çevirdi.", number=target.shown.number)
+                )
         if refused:
-            self._note("\n".join([_NOT_FILLED, *refused]))
-        return self._tell(view, f"Dolduruldu: {numbers}{', Enter’a basıldı' if enter else ''}.")
+            self._note("\n".join([t(_NOT_FILLED), *refused]))
+        if enter:
+            return self._tell(view, t("Dolduruldu: {numbers}, Enter’a basıldı.", numbers=numbers))
+        return self._tell(view, t("Dolduruldu: {numbers}.", numbers=numbers))
 
     async def _press_enter(self, tab: _Tab, item: Item) -> None:
         from playwright.async_api import Error
@@ -1333,7 +1394,9 @@ class Browser:
             await self._locator(tab.page, item.ref).press("Enter")
         except Error as error:
             if not (_was_done(error.message) or tab.page.is_closed()):
-                raise ToolError(f"Alanlar dolduruldu ama Enter’a basılamadı. {_LOOK_AGAIN}") from None
+                raise ToolError(
+                    t("Alanlar dolduruldu ama Enter’a basılamadı. tarayici_oku ile yeniden bak.")
+                ) from None
 
     async def _is_checked(self, tab: _Tab, item: Item) -> bool:
         from playwright.async_api import Error
@@ -1350,7 +1413,11 @@ class Browser:
         end = time.monotonic() + _SWITCH_SECONDS
         while await self._is_checked(tab, item) != wanted:
             if time.monotonic() > end:
-                raise ToolError(f"Basıldı ama işareti değişmedi. Yeniden basmadan önce {_LOOK_AGAIN}")
+                raise ToolError(
+                    t(
+                        "Basıldı ama işareti değişmedi. Yeniden basmadan önce tarayici_oku ile yeniden bak.",
+                    )
+                )
             await asyncio.sleep(0.1)
 
     async def _put(self, tab: _Tab, target: Target, value: str) -> None:
@@ -1372,7 +1439,7 @@ class Browser:
                     with contextlib.suppress(Error):
                         await locator.press("Shift", timeout=1000)
                 if value.strip() and not (await locator.evaluate(_CONTENT)).strip():
-                    raise ToolError("Yazıldı ama alan boş kaldı; sayfa bu değeri kabul etmiyor.")
+                    raise ToolError(t("Yazıldı ama alan boş kaldı; sayfa bu değeri kabul etmiyor."))
         except Error as error:
             raise ToolError(_why_untouched(error.message)) from None
 
@@ -1451,11 +1518,13 @@ class Browser:
             return ToolError(self._why_not(error.message, tab, address))
         if response and response.ok and "html" in response.headers.get("content-type", ""):
             return ToolError(
-                "Bu adres dosya değil, web sayfası. Sayfayı açıp içindeki indirme bağlantısının "
-                "numarasını ver."
+                t(
+                    "Bu adres dosya değil, web sayfası. Sayfayı açıp içindeki indirme "
+                    "bağlantısının numarasını ver."
+                )
             )
         status = f" (HTTP {response.status})" if response else ""
-        return ToolError(f"{urlsplit(address).hostname} dosyayı vermedi{status}.")
+        return ToolError(t("{host} dosyayı vermedi{status}.", host=urlsplit(address).hostname, status=status))
 
     async def fetch_by_press(self, number: int) -> Received:
         """Dosyayı düğmenin kendisi hazırlıyorsa: basılır, başlayan indirme yakalanır.
@@ -1477,11 +1546,13 @@ class Browser:
             if self._declined:
                 self._asked[number] = (*self._accepted, *self._declined)
                 raise AskAgain(
-                    "Sayfa indirmeden önce onay istedi, İptal denildi. Kullanıcı dosyayı istiyorsa aynı "
-                    "çağrıyı yinele."
+                    t(
+                        "Sayfa indirmeden önce onay istedi, İptal denildi. Kullanıcı dosyayı "
+                        "istiyorsa aynı çağrıyı yinele."
+                    )
                 ) from None
             raise ToolError(
-                "Basıldı ama indirme başlamadı. tarayici_oku ile sayfada ne değiştiğine bak."
+                t("Basıldı ama indirme başlamadı. tarayici_oku ile sayfada ne değiştiğine bak.")
             ) from None
         return await self._receive(download)
 
@@ -1496,14 +1567,16 @@ class Browser:
                 if total != last:
                     last, since = total, time.monotonic()
                 if time.monotonic() - since > _STALL_SECONDS:
-                    raise ToolError("İndirme durdu, site veri göndermiyor. Biraz sonra bir kez daha dene.")
+                    raise ToolError(t("İndirme durdu, site veri göndermiyor. Biraz sonra bir kez daha dene."))
                 if size > MAX_FILE_BYTES or free < _SPARE_BYTES:
                     raise ToolError(
-                        f"İndirme durduruldu: dosya {MAX_FILE_BYTES // 1024**3} GB'tan büyük ya da diskte "
-                        "yer kalmadı."
+                        t(
+                            "İndirme durduruldu: dosya {size} GB'tan büyük ya da diskte yer kalmadı.",
+                            size=MAX_FILE_BYTES // 1024**3,
+                        )
                     )
             if ending.exception() or not ending.result():
-                raise ToolError("İndirme yarıda kesildi. Bir kez daha dene.")
+                raise ToolError(t("İndirme yarıda kesildi. Bir kez daha dene."))
             return Received(Path(ending.result()), download.suggested_filename)
         except BaseException:
             ending.cancel()
@@ -1564,8 +1637,8 @@ def _is_own_page(page: Page) -> bool:
     return page.url.startswith(("edge:", "chrome:", "devtools:", "chrome-extension:"))
 
 
-def _prepare_profile(folder: Path) -> None:
-    preferences = folder / "profil" / "Default" / "Preferences"
+def _prepare_profile(profile: Path) -> None:
+    preferences = profile / "Default" / "Preferences"
     if not preferences.exists():
         preferences.parent.mkdir(parents=True, exist_ok=True)
         preferences.write_text(json.dumps(_PREFERENCES), encoding="utf-8")
@@ -1633,26 +1706,28 @@ def _was_done(message: str) -> bool:
 def _why_untouched(message: str) -> str:
     """Playwright'ın dokunamama nedeni; mesajın kendisi sayfanın kodundan parçalar taşır."""
     if "intercepts pointer" in message:
-        return _COVERED
+        return t(_COVERED)
     if "not enabled" in message:
-        return "Öğe soluk, şu anda kullanılamıyor. Önce doldurulması gereken bir alan olabilir."
+        return t("Öğe soluk, şu anda kullanılamıyor. Önce doldurulması gereken bir alan olabilir.")
     if "not editable" in message:
-        return "Alan salt okunur."
+        return t("Alan salt okunur.")
     if "not visible" in message or "outside of the viewport" in message:
-        return "Öğe sayfada görünmüyor. Onu açan menü ya da sekmeye önce sen bas."
-    return f"Öğeye dokunulamadı. {_LOOK_AGAIN}"
+        return t("Öğe sayfada görünmüyor. Onu açan menü ya da sekmeye önce sen bas.")
+    return t("Öğeye dokunulamadı. tarayici_oku ile yeniden bak.")
 
 
 def _explain(message: str) -> str:
     code = next(iter(re.findall(r"net::(ERR_\w+)", message)), "")
     if "CERT" in code or "SSL" in code:
-        return "güvenlik sertifikası doğrulanamadı, sayfa açılmadı."
+        return t("güvenlik sertifikası doğrulanamadı, sayfa açılmadı.")
     if "Timeout" in message or "TIMED_OUT" in code:
-        return "zamanında yanıt vermedi. Biraz sonra yeniden dene ya da başka bir kaynak bul."
+        return t("zamanında yanıt vermedi. Biraz sonra yeniden dene ya da başka bir kaynak bul.")
     if code == "ERR_HTTP_RESPONSE_CODE_FAILURE":
-        return (
+        return t(
             "site boş bir hata sayfası verdi; otomatik tarayıcıyı geri çeviriyor olabilir. Başka site dene."
         )
     if code:
-        return f"siteye ulaşılamadı ({code}). Adresi denetle; adresi bilmiyorsan web_ara ile bul."
-    return "Tarayıcı bu işlemi yapamadı. tarayici_oku ile sayfaya yeniden bak."
+        return t(
+            "siteye ulaşılamadı ({code}). Adresi denetle; adresi bilmiyorsan web_ara ile bul.", code=code
+        )
+    return t("Tarayıcı bu işlemi yapamadı. tarayici_oku ile sayfaya yeniden bak.")

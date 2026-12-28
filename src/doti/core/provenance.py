@@ -20,8 +20,11 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from doti.core.claims import claim_questions, find_claims
-from doti.core.paths import DOCUMENT_SUFFIXES, alias_folder, display_path, fold
+from doti.core.language import everywhere
+from doti.core.paths import DOCUMENT_SUFFIXES, KNOWN_FOLDERS, alias_folder, known_path
+from doti.core.paths import fold as fold_marks
 from doti.core.readonly import only_reads
+from doti.core.words import GENERIC, HERE, HOME, PRESSES, PRESSES_JOINED, spaced
 from doti.desktop.types import Role
 from doti.tools.base import Action, ActionKind
 
@@ -29,10 +32,17 @@ _FILE_CHANGES = (ActionKind.WRITE, ActionKind.DELETE)
 _MIN_LENGTH = 4  # "a", "ls" gibi kısa adlar her metinde geçebilir
 # "Belgelerdeki notu oku" diyen kullanıcı belge.docx'in adını vermiş sayılmaz.
 _GENERIC = re.compile(
-    r"(?:dosya|klasor|belge|masaustu|indirilen|resim|muzik|video)(?:l[ae]r)?|goster|gonder|kaydet|calistir|indir"
+    r"(?:dosya|klasor|belge|masaustu|indirilen|resim|muzik|video)(?:l[ae]r)?|goster|gonder|kaydet|calistir"
+    r"|indir" + GENERIC
 )
 # Çoğul, iyelik ve hâl ekleri: "raporlarımdaki" rapor.docx olabilir. "Özetle", "listeler misin",
 # "masaüstü" ve "bilgisayarım" ise özet.txt, liste.txt, masa.docx ve bilgi.txt demek değildir.
+_FOREIGN_ENDING = (  # reports, отчётами
+    r"(?:e?s|(?<=[а-я])(?:а|я|о|е|у|ю|ы|и|ь|ом|ем|ои|еи|ов|ев|ам|ям|ах|ях|ою|ею|ью|ами|ями))(?!-?\w)"
+)
+# "die Rechnungen löschen". Yalnızca Almanca cümlede: "listen to me" list.docx, "yöneten" yönet.docx değildir.
+_GERMAN = re.compile(r"(?<!\w)(?:die|den|meinen?|alle|diesen?|bitte|losch\w*)(?!\w)")
+_GERMAN_ENDING = r"(?:en?|n)(?!-?\w)"
 ENDING = (
     r"(?:l[ae]r)?(?:[iu]?[mn][iu]z|[iu]?[mn]|s?[iu])?(?:n?[iu]n|[yn]?[iuae]|n?[dt][ae]n?|yl[ae])?"
     r"(?:ki\w{0,6})?(?!-?\w)(?!\s+m[iu]s[iu]n)"
@@ -57,8 +67,11 @@ _IRREGULAR = {word: word[:-2] + word[-1] for word in _DROPS_VOWEL.split()} | {
 }  # fmt: skip
 _FILE_NAME = re.compile(r"(?<![\w-])\w[\w-]*(?: \(\d+\))?\.[a-z0-9]\w{0,4}\b")
 # Bir yazının, adı geçen düğmeye basılmasını istemesi: "«Onayla» düğmesine basın", "click Verify"
-_PRESS = r"(?<!\w)(?:bas(?:in(?:iz)?|mal\w+|arak|ip|man\w*|tiktan)?|(?:tikla|dokun|click|press|tap)\w*)(?!\w)"
-_PAGE_ITEM = re.compile(r"\d+ [\w ]{3,20}«[^»\n]*»|\[\d+: [^\]\n]*\]")  # öğenin listedeki kendisi
+_PRESS = (
+    r"(?:(?<!\w)(?:bas(?:in(?:iz)?|mal\w+|arak|ip|man\w*|tiktan)?|hit|push|(?:tikla|dokun|click|press|tap)\w*"
+    rf"{PRESSES})(?!\w)|{spaced(PRESSES_JOINED)})"
+)
+_PAGE_ITEM = re.compile(r"\d+ [\w ’'-]{3,30}«[^»\n]*»|\[\d+: [^\]\n]*\]")  # öğenin listedeki kendisi
 _ECHO = re.compile(r"(?m)^\+ .*$")  # PowerShell'in hata metni, modelin yazdığı komutu yineler
 _COMMAND_BREAKS = re.compile(r"[;|&\n(){}\"'`]+")
 # Sorudaki etiketler ve ardından gelen iki nokta; "karar C:\\a.txt" içindeki sürücü harfi sayılmaz.
@@ -106,8 +119,17 @@ _SCENES = (
 _HERE = re.compile(
     r"\b(?:calis\w+|bu|bura?daki|bulundug\w+|su ?an\w*|mevcut|aktif|simdiki|proje\w*|current|this|working"
     r"|project) (?:klasor|dizin|folder|director)|\bburaya\b|\bproje(?:ye|me|mize)\b|\bproje\w* icine\b"
+    r"|\b(?:this|in (?:the|my)|to (?:the|my)|into (?:the|my)) (?:project|repo(?:sitory)?)\b" + spaced(HERE)
 )
-_HOME = re.compile(r"\b(?:ev|kullanici|home) (?:klasor|dizin|folder|director)")
+_HOME = re.compile(
+    r"\b(?:ev|kullanici|home) (?:klasor|dizin|folder|director)"
+    r"|\b(?:user|personal) (?:folder|directory|profile)" + spaced(HOME)
+)
+
+
+def fold(text: str) -> str:
+    """Karşılaştırılan yazı: harf farkları silinir, bitişik yazılan Çince ayrılır."""
+    return spaced(fold_marks(text))
 
 
 class Provenance:
@@ -143,9 +165,9 @@ class Provenance:
 
     def meant_here(self, folder: Path) -> bool:
         """Kullanıcı çalışma klasörünü bu sohbette andı mı? Her ek kabul edilir: "masaüstüme", "projeye"."""
-        names = "|".join(
-            re.escape(fold(name)) for name in (folder.name, Path(display_path(folder)).name) if name
-        )
+        name = Path(known_path(folder)).name
+        spoken = everywhere(name) if name in KNOWN_FOLDERS else [name]  # Türkçe yazan İngilizce kullanabilir
+        names = "|".join(re.escape(fold(each)) for each in (folder.name, *spoken) if each)
         if _HERE.search(self._known) or (folder == Path.home() and _HOME.search(self._known)):
             return True
         return bool(names and re.search(rf"\b(?:{names})", self._known))
@@ -227,7 +249,7 @@ class Provenance:
     def _asks_for(self, name: str) -> bool:
         """Okunan yazı bu öğeye basılmasını istiyor mu? Öğenin yalnızca listede durması istek değildir."""
         words = re.findall(r"\w+", fold(name))
-        if len(re.sub(r"[\d_]", "", "".join(words))) < 3:
+        if _weight(re.sub(r"[\d_]", "", " ".join(words))) < 3:
             return False  # "Ad" ve sayfa numarası her yazıda geçer
         word = rf"(?<!\w){r'\W+'.join(words)}(?!\w)"
 
@@ -295,7 +317,7 @@ def changes(action: Action) -> bool:
     """Okumak ve bilgi göstermek zararsızdır; adı nereden gelirse gelsin sorulmaz, yapılmış iş sayılmaz."""
     if action.kind is ActionKind.COMMAND:
         return not only_reads(action.target)
-    if action.kind is ActionKind.MCP:
+    if action.kind in (ActionKind.MCP, ActionKind.MEMORY):
         return not action.only_reads
     return action.kind not in (ActionKind.READ, ActionKind.SEARCH, ActionKind.SCREEN)
 
@@ -304,7 +326,7 @@ def _key(action: Action) -> tuple[str, ...]:
     """Aynı komut başka klasörde başka iştir. Taşınması onaylanan dosyayı silmek de öyle."""
     exact = action.kind in (ActionKind.COMMAND, ActionKind.APP)  # "git branch -d" ile "-D" ayrı işler
     target = action.target if exact else os.path.normcase(action.target)
-    work = action.summary.partition(":")[0] if action.kind is ActionKind.DELETE else ""
+    work = action.summary.partition(":")[0].strip() if action.kind is ActionKind.DELETE else ""
     return action.kind, target, os.path.normcase(str(action.cwd or "")), work
 
 
@@ -329,15 +351,22 @@ def _has_stem(text: str, name: str) -> bool:
     folded = fold(name)
     stem = PureWindowsPath(folded).stem
     whole = stem.count(" ") == folded.count(" ")  # "stop-computer # /rapor" komutunun adı rapor değildir
-    if len(stem) < _MIN_LENGTH or not whole or _GENERIC.fullmatch(stem):
+    if _weight(stem) < _MIN_LENGTH or not whole or _GENERIC.fullmatch(stem):
         return False
     forms = [(stem, "")]
     if soft := _SOFT.get(stem[-1]):
         forms.append((stem[:-1] + soft, "(?=[aeiu])"))
+    if re.search("[а-я][аяоеиыь]$", stem):  # "заметку" ile заметка.txt
+        forms.append((stem[:-1], "(?=[а-я])"))
     last = re.split(r"[\s_-]", stem)[-1]  # "eski metin.txt"
     if last in _IRREGULAR:
         forms.append((stem.removesuffix(last) + _IRREGULAR[last], "(?=[iuae])"))
     return any(_has_form(text, form, vowel) for form, vowel in forms)
+
+
+def _weight(name: str) -> int:
+    """Harf sayısı; bir Çince harf tek başına bir sözcük kadar anlam taşır."""
+    return sum(2 if char > "\u3040" else char != " " for char in name)
 
 
 def _has_form(text: str, form: str, vowel: str) -> bool:
@@ -345,7 +374,8 @@ def _has_form(text: str, form: str, vowel: str) -> bool:
     if not parts or not all(part in text for part in parts):
         return False
     joined = r"[\s_-]".join(map(re.escape, parts))
-    pattern = rf"(?<!\w)(?<!\w-){joined}{vowel}{ENDING}"
+    endings = [ENDING, _FOREIGN_ENDING, *([_GERMAN_ENDING] if _GERMAN.search(text) else [])]
+    pattern = rf"(?<!\w)(?<!\w-){joined}{vowel}(?:{'|'.join(endings)})"
     found = (_OTHER_WORD.match(text, match.start()) for match in re.finditer(pattern, text))
     return any(other is None or len(other[0]) <= len(form) for other in found)
 
@@ -403,7 +433,7 @@ def target_names(actions: Sequence[Action]) -> set[str]:
 
 def _opens_file(action: Action) -> bool:
     """uygulama_ac ile açılan betik ya da program: hedefi komut değil, tek bir yoldur."""
-    return action.kind is ActionKind.COMMAND and action.summary.startswith("Aç (")
+    return action.opens
 
 
 def _whole_command(action: Action) -> list[str]:

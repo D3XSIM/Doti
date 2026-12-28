@@ -59,7 +59,10 @@ async def test_new_model_is_installed_before_the_old_one_stops(backend):
     await backend.open("yerel")
     await backend.open("yerel", SECOND)
     assert backend.log[2:] == [f"kur {SECOND}", f"durdur {FIRST}", f"başlat {SECOND}"]
-    assert backend.settings.local_model == SECOND
+    assert backend._local_model == SECOND
+    backend.settings.thinking = False
+    backend.settings.save()
+    assert backend.settings.local_model == FIRST  # tek seferlik istek başka bir ayarla birlikte kaydedilmez
 
 
 async def test_model_picked_for_the_computer_is_remembered(backend):
@@ -81,6 +84,14 @@ async def test_first_model_is_remembered_even_if_given_on_the_command_line(backe
     assert Settings.load().local_model == FIRST  # yoksa sonraki açılış öteki modeli indirmek isterdi
     await backend.open("yerel", SECOND)
     assert Settings.load().local_model == FIRST  # tek seferlik istek seçimi değiştirmez
+
+
+async def test_downloaded_model_is_remembered_even_if_it_does_not_start(backend):
+    backend.settings = Settings()
+    backend.broken.add(SECOND)
+    with pytest.raises(EngineError):
+        await backend.open("yerel")
+    assert Settings.load().local_model == SECOND  # yoksa sonraki açılış başkasını indirmeyi önerebilirdi
 
 
 async def test_reason_is_told_only_with_a_download(monkeypatch):

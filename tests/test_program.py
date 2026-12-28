@@ -5,25 +5,30 @@ import ctypes
 import runpy
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 
 from doti import installed
 from doti.core import program
+from doti.core.store import Job, Store
 
 FOLDER = r"C:\Programs\Doti"
 
 
 @pytest.fixture
 def frozen(monkeypatch, tmp_path):
-    monkeypatch.setattr(installed, "RUNNING", tmp_path.name)  # kilit test süreci kapanana kadar durur
+    # Kilitler gerçekten açık duran Doti'ninkilerle karışmasın.
+    monkeypatch.setattr(program, "RUNNING", f"{tmp_path.name}-acik")
+    monkeypatch.setattr(program, "INSTALLING", f"{tmp_path.name}-kuruluyor")
 
     def as_program(name):
         monkeypatch.setattr(sys, "frozen", True, raising=False)
         monkeypatch.setattr(sys, "executable", rf"{FOLDER}\{name}.exe")
 
-    return as_program
+    yield as_program
+    program.let_setup_in()
 
 
 def test_installed_doti_starts_its_own_programs(frozen):
@@ -89,23 +94,69 @@ def test_started_programs_do_not_inherit_the_package():
 
 
 def test_setup_can_see_that_doti_is_running(frozen, monkeypatch):
-    """Kurulumdaki AppMutex ile aynı ad: açıkken üstüne kurulmaz, kaldırılmaz."""
-    recipe = (Path(__file__).parent.parent / "paket" / "kurulum.iss").read_text("utf-8-sig")
-    assert f"AppMutex={program.RUNNING}\n" in recipe
     seen = []
-    monkeypatch.setattr("doti.gui.app.main", lambda: seen.append(_exists(installed.RUNNING)))
+    monkeypatch.setattr("doti.gui.app.main", lambda: seen.append(program.is_held(program.RUNNING)))
     frozen("doti-pencere")
-    assert not _exists(installed.RUNNING)
+    assert not program.is_held(program.RUNNING)
     monkeypatch.setattr(sys, "argv", ["doti-pencere"])
     installed.main()
     assert seen == [True]
+    program.let_setup_in()  # kapanırken başlattığı kurulum onu açık sanmaz
+    assert not program.is_held(program.RUNNING)
 
 
-def _exists(lock):
-    handle = ctypes.windll.kernel32.OpenMutexW(0x00100000, False, lock)
-    if handle:
-        ctypes.windll.kernel32.CloseHandle(handle)
-    return bool(handle)
+def test_setup_recipe_knows_the_same_words():
+    recipe = (Path(__file__).parent.parent / "paket" / "kurulum.iss").read_text("utf-8-sig")
+    assert f"AppMutex={program.RUNNING}\n" in recipe
+    assert f"SetupMutex={program.INSTALLING}\n" in recipe
+    assert recipe.count(f'doti-pencere.exe"; Parameters: "{program.UPDATED}"') == 2
+    assert "{param:YENIDENAC|0}') = '1'" in recipe
+
+
+def test_unfinished_setup_leaves_the_old_version_working():
+    """Eski kitaplıklar, yenileri ve programlar yazıldıktan sonra silinir."""
+    folder = Path(__file__).parent.parent / "paket"
+    recipe = (folder / "kurulum.iss").read_text("utf-8-sig")
+    assert "[InstallDelete]" not in recipe
+    libraries, programs = recipe.index('Excludes: "\\*.exe"'), recipe.index("dist\\Doti\\*.exe")
+    assert libraries < programs
+    assert "Step = ssPostInstall" in recipe and "'_internal-{#Surum}'" in recipe
+    assert 'contents_directory=f"_internal-{__version__}"' in (folder / "doti.spec").read_text("utf-8")
+
+
+def test_job_that_meets_an_installation_is_not_lost(frozen, monkeypatch):
+    store = Store()
+    number = store.add_job(Job("haberler", Path("C:/"), "plan", "yerel", "", datetime(2030, 1, 1), "bir kez"))
+    monkeypatch.setattr(installed, "_tell", lambda text: pytest.fail("görev pencere açmamalı"))
+    frozen("doti-pencere")
+    lock = ctypes.windll.kernel32.CreateMutexW(None, False, program.INSTALLING)
+    monkeypatch.setattr(sys, "argv", ["doti-pencere", "gorev", "calistir", str(number)])
+    try:
+        with pytest.raises(SystemExit):
+            installed.main()
+    finally:
+        ctypes.windll.kernel32.CloseHandle(lock)
+    assert [each.outcome for each in store.unseen_jobs()] == ["Çalışmadı: Doti o sırada güncelleniyordu."]
+
+
+def test_doti_does_not_open_while_it_is_being_installed(frozen, monkeypatch):
+    """Kullandığı dosyalar değiştirilemez, kurulum yarım kalırdı."""
+    opened, told = [], []
+    monkeypatch.setattr("doti.gui.app.main", lambda: opened.append(sys.argv[1:]))
+    monkeypatch.setattr(installed, "_tell", told.append)
+    frozen("doti-pencere")
+    lock = ctypes.windll.kernel32.CreateMutexW(None, False, program.INSTALLING)
+    try:
+        monkeypatch.setattr(sys, "argv", ["doti-pencere"])
+        with pytest.raises(SystemExit):
+            installed.main()
+        assert opened == [] and "güncelleniyor" in told[0]
+        # Kurulumun kendisi, bitmek üzereyken açar.
+        monkeypatch.setattr(sys, "argv", ["doti-pencere", program.UPDATED, "--klasor", "x"])
+        installed.main()
+    finally:
+        ctypes.windll.kernel32.CloseHandle(lock)
+    assert opened == [["--klasor", "x"]] and len(told) == 1
 
 
 @pytest.mark.parametrize(("arguments", "with_keys"), [([], False), (["anahtarlar"], True)])
@@ -125,7 +176,7 @@ def test_records_are_not_deleted_while_doti_runs(frozen, monkeypatch):
     monkeypatch.setattr("doti.app.manage.forget_windows_records", lambda **options: asked.append(options))
     frozen("doti")
     monkeypatch.setattr(sys, "argv", ["doti", program.FORGET, "anahtarlar"])
-    lock = ctypes.windll.kernel32.CreateMutexW(None, False, installed.RUNNING)
+    lock = ctypes.windll.kernel32.CreateMutexW(None, False, program.RUNNING)
     try:
         with pytest.raises(SystemExit) as end:
             installed.main()

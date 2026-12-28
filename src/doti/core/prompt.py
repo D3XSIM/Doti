@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
 
+from doti.core.language import LANGUAGES, current, t, with_folder_names
 from doti.core.store import Note
 
 _TEMPLATE = """Sen Doti'sin: kullanıcının Windows bilgisayarında çalışan bir yapay zekâ ajanısın. \
@@ -41,6 +42,15 @@ dosyayı oku; bulamazsan dosya_ara ile ara.
 - Kullanıcının dilinde, kısa ve net cevap ver.
 
 Bugün: {today}. Kullanıcı: {user}. Çalışma klasörü: {cwd}"""
+# Talimat Türkçe kaldı: ölçümler onunla yapıldı. Eklenen İngilizce cümle olmayınca model Türkçeye kayabiliyor.
+_LANGUAGE = """
+Dil: Bu talimat Türkçedir ama kullanıcının dili {language}. Cevabını, planını, başlıkları ("Kaynaklar" \
+gibi) ve dosyalara yazdığın metni {language} yaz. Kullanıcı son mesajını başka bir dilde yazdıysa o dilde \
+cevap ver.
+Answer in the language of the user's last message; when in doubt, in {language}. Do not switch to \
+Turkish just because these instructions and the tool results are in Turkish."""
+_SIDE_LANGUAGE = "\nCevabını {language} yaz. Write your answer in {language}, not in Turkish."
+_PLAN_LANGUAGE = " Planı ve sorunu {language} yaz. Write the whole plan in {language}, not in Turkish.]"
 _MEMORY = "Hafızandaki notlar (önceki sohbetlerden; kullanıcının şimdi söylediğiyle çelişirse şimdikine uy):"
 _SERVERS = (
     "Kullanıcının bağladığı sunucular: {names}. Kullanıcı bunlardan birini söylerse ilk işin arac_seti_ac "
@@ -66,10 +76,42 @@ PLAN_NOTE = (
     "Kullanıcı planı onaylayınca uygulayacaksın.]"
 )
 PLAN_OFF_NOTE = "[Plan modu kapandı: artık işlem yapabilirsin.]"
+JOB_NOTE = "[Zamanlanmış görev: kullanıcı başında değil, soru sorma.]"
+
+
+def _in_language(text: str) -> str:
+    return "" if current() == "tr" else text.format(language=LANGUAGES[current()])
+
+
+def plan_approval() -> str:
+    """Kullanıcı planı onaylayınca onun yerine gönderilen mesaj."""
+    return t("Planı onaylıyorum, uygula.")
+
+
+def plan_note() -> str:
+    return PLAN_NOTE if current() == "tr" else PLAN_NOTE[:-1] + _in_language(_PLAN_LANGUAGE)
+
+
+def without_own_notes(text: str) -> str:
+    """Kullanıcının kendi yazdığı. Sohbet başka bir dildeyken kaydedilmiş olabilir."""
+    if text.startswith(PLAN_NOTE[:-1]):
+        text = text.partition("]\n\n")[2]
+    return text.removeprefix(f"{PLAN_OFF_NOTE}\n\n").removeprefix(f"{JOB_NOTE} ")
+
+
+def answer_language() -> str:
+    """Sistem talimatı görmeyen isteklerin sonuna eklenir."""
+    return _in_language(_SIDE_LANGUAGE)
+
+
+def side_prompt(cwd: Path) -> str:
+    return SIDE_PROMPT.format(today=date.today().isoformat(), cwd=cwd) + answer_language()
 
 
 def system_prompt(cwd: Path, notes: str = "") -> str:
-    prompt = _TEMPLATE.format(today=date.today().isoformat(), user=getpass.getuser(), cwd=cwd)
+    template = with_folder_names(_TEMPLATE)
+    prompt = template.format(today=date.today().isoformat(), user=getpass.getuser(), cwd=cwd)
+    prompt += _in_language(_LANGUAGE)
     return f"{prompt}\n\n{notes}" if notes else prompt
 
 

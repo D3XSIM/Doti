@@ -8,7 +8,7 @@ from fakes import FakeProvider, FakeTool, calls, says
 
 from doti.app.backend import Backend, server_of
 from doti.cli import main as cli
-from doti.core import schedule
+from doti.core import language, schedule
 from doti.core.config import Settings, home_dir, logs_dir
 from doti.core.instructions import read_instructions
 from doti.core.messages import ToolCall
@@ -330,3 +330,13 @@ def test_failed_job_is_announced(monkeypatch, model, job):
     model.script = [RuntimeError("beklenmedik")]
     assert run(monkeypatch, "gorev", "calistir", job[0]) == 1
     assert "beklenmedik" in job[1][0][1]
+
+
+def test_wrong_word_is_answered_with_the_words_of_the_language(monkeypatch, capsys):
+    assert run(monkeypatch, "anahtar", "foo") == 2
+    assert "ekle, sil, liste" in capsys.readouterr().err
+    monkeypatch.setattr(language, "of_windows", lambda: "en")
+    assert run(monkeypatch, "key", "foo") == 2
+    assert "must be one of: add, delete, list" in capsys.readouterr().err
+    assert run(monkeypatch, "--provider", "foo", "-p", "x") == 2
+    assert "local, openai" in capsys.readouterr().err

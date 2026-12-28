@@ -21,8 +21,10 @@ from urllib.parse import quote, urljoin
 from lxml import etree
 from lxml import html as lxml_html
 
+from doti.core.language import old_encoding, t
 from doti.core.paths import fold
 from doti.core.provenance import ENDING
+from doti.core.words import CJK, spaced
 from doti.tools.base import ToolError
 
 MAX_PDF_PAGES = 300
@@ -48,22 +50,32 @@ _HEADINGS = frozenset(("h1", "h2", "h3", "h4", "h5", "h6"))
 FILLER_WORDS = frozenset(  # aramada ayırt edici olmayan sözcükler
     """bir ile icin gibi daha cok hangi nedir nasil neden niye kac kactir kadar nerede neresi kimdir zaman
     olan olarak veya ama mi mu the and for with from that this what which who when where how are was does
-    bugun guncel son yeni oldu kacta anlama geliyor today latest current happened""".split()  # noqa: SIM905
+    bugun guncel son yeni oldu kacta anlama geliyor today latest current happened
+    der das und ist wie wer wann warum ein eine fur mit von heute aktuell
+    los las que como cual quien donde cuando por con una hoy actual
+    les des est quel quelle qui quand pourquoi comment pour avec dans sur
+    qual quem onde quando uma hoje atual
+    что как кто где когда почему какои какая сколько для это сегодня
+    什么 怎么 怎样 如何 哪里 哪个 多少 为什 是什 请问 一下 今天 最新""".split()  # noqa: SIM905
 )  # fmt: skip
 
 
+_CJK_RUN = re.compile(rf"[{CJK}]+")
+_PAGE_LANGUAGE = re.compile(rb"""<html[^>]{0,300}?\blang\s*=\s*["']?([a-z]{2})""", re.IGNORECASE)
 _ABOUT_PAGE = re.compile(r"Article|Posting|Page|Report")  # JSON-LD'de sayfanın kendisini anlatan türler
 # İkisi de ``fold`` edilmiş yazıda aranır. Tabloda sayı ile birimi ayrı hücrelerde olabilir.
 _PRICE = re.compile(
     r"\d[\s|]*(?:(?:bin|milyon|milyar)\s+)?"
-    r"(?:(?:tl|try|₺|usd|eur|\$|€|£)(?!\w)|(?:turk )?(?:lira|euro|avro|dolar|sterlin))|[$€£₺]\s*\d"
+    r"(?:(?:tl|try|₺|usd|eur|\$|€|£|₽|¥|rub|brl|cny|chf)(?!\w)"
+    r"|(?:turk )?(?:lira|euro|avro|dolar|dollar|sterlin|руб|reais|peso|yuan|元))|[$€£₺₽¥]\s*\d"
 )
 _ASKS_PRICE = re.compile(
     r"\b(?:fiyat|ucret|kac (?:para|tl|lira)|ne kadar(?! (?:sur|zaman|uzak|uzun|buyuk|yuksek|agir))"
     r"|(?:(?:dolar|euro|avro|sterlin|doviz|frank)\w*|altin|yen|usd|eur|gbp|chf|tl|try)"
     r"(?:[ /-](?:tl|try|usd|eur|dolar|euro|alis|satis))?"
     r" kur(?:u(?:n\w*)?|lar\w*)?\b"  # "kuru fasulye" değil
-    r"|price|costs?\b)"
+    r"|price|costs?\b|preis|kostet|precio|cuesta|prix\b|coute|combien|preco|custa|цен[аыу]|стоит|стоимост)"
+    r"|" + spaced("价格|价钱|售价|多少钱|费用")
 )
 _A_PRICE = "₺"  # aranan sözcükler arasında "herhangi bir fiyat"
 
@@ -106,11 +118,11 @@ async def in_time[**P, T](func: Callable[P, T], *args: P.args, **kwargs: P.kwarg
         async with asyncio.timeout(_DEADLINE):
             return await future
     except TimeoutError:
-        raise ToolError("Okuma çok uzun sürdü, bırakıldı. Belge bozuk olabilir.") from None
+        raise ToolError(t("Okuma çok uzun sürdü, bırakıldı. Belge bozuk olabilir.")) from None
 
 
 def decode(data: bytes, content_type: str = "") -> str:
-    """Sırayla: BOM, sunucunun ve sayfanın bildirdiği kodlama, UTF-8, Türkçe Windows."""
+    """Sırayla: BOM, sunucunun ve sayfanın bildirdiği kodlama, UTF-8, Doti'nin dilindeki eski kodlama."""
     for bom, codec in ((codecs.BOM_UTF8, "utf-8-sig"), (b"\xff\xfe", "utf-16"), (b"\xfe\xff", "utf-16")):
         if data.startswith(bom):
             return data.decode(codec, errors="replace")
@@ -127,7 +139,9 @@ def decode(data: bytes, content_type: str = "") -> str:
     try:
         return codecs.getincrementaldecoder("utf-8")().decode(data)  # sonu harfin ortasında kesilmiş olabilir
     except UnicodeDecodeError:
-        return data.decode("cp1254", errors="replace")
+        spoken = _PAGE_LANGUAGE.search(data[:4096])
+        codec = old_encoding(spoken[1].decode("ascii").lower() if spoken else "")
+        return data.decode(codec, errors="replace")
 
 
 # --- HTML -----------------------------------------------------------------------------------
@@ -144,7 +158,7 @@ def read_html(source: str, url: str) -> Page:
             tree = lxml_html.document_fromstring(source, parser=parser)
     except (ValueError, etree.ParserError):
         return Page("")
-    note = "Sayfanın kaynağı bozuk, sonu okunamadı" if _is_too_deep(parser) else ""
+    note = t("Sayfanın kaynağı bozuk, sonu okunamadı") if _is_too_deep(parser) else ""
     title = _first(tree, "//title//text()") or _first(tree, "//meta[@property='og:title']/@content")
     everything = _all_text(tree)
     # Çok uzun sayfada trafilatura dakikalar sürer; "\\(" ararken de programın tamamını durdurur.
@@ -377,7 +391,12 @@ def _address(node: lxml_html.HtmlElement, base: str) -> str:
     return address if address.startswith(("http://", "https://")) else ""
 
 
-_NEXT = re.compile(r"\W*(?:sonraki(?: sayfa)?|next(?: page)?)\W*", re.IGNORECASE)
+_NEXT = re.compile(
+    r"\W*(?:sonraki(?: sayfa)?|next(?: page)?|weiter|nächste(?: seite)?|(?:página )?siguiente"
+    r"|(?:page )?suivante?"
+    r"|próxima(?: página)?|(?:página )?seguinte|следующая(?: страница)?|далее|下一?页|后页)\W*",
+    re.IGNORECASE,
+)
 
 
 def _next_page(tree: lxml_html.HtmlElement, url: str) -> str:
@@ -413,7 +432,7 @@ def read_pdf(data: bytes) -> Page:
     try:
         reader = PdfReader(io.BytesIO(data))
         if reader.is_encrypted and not reader.decrypt(""):
-            raise ToolError("PDF parolayla korunuyor, okunamaz.")
+            raise ToolError(t("PDF parolayla korunuyor, okunamaz."))
         total = len(reader.pages)
         for number, page in enumerate(reader.pages[:MAX_PDF_PAGES], 1):
             if time.monotonic() - start > MAX_PDF_SECONDS:
@@ -425,36 +444,53 @@ def read_pdf(data: bytes) -> Page:
                 broken.append(str(number))
                 continue
             if text:
-                parts.append(f"[Sayfa {number}]\n{text}")
+                parts.append(f"[{t('Sayfa {number}', number=number)}]\n{text}")
         title = str((reader.metadata.title if reader.metadata else "") or "").strip()
     except ToolError:
         raise
     except Exception as error:  # bozuk dosyada pypdf her türden hata atabiliyor
-        raise ToolError(f"PDF açılamadı, dosya bozuk olabilir ({type(error).__name__}).") from None
+        raise ToolError(
+            t("PDF açılamadı, dosya bozuk olabilir ({name}).", name=type(error).__name__)
+        ) from None
     if broken and not parts:
-        raise ToolError("PDF açılamadı, dosya bozuk olabilir.")
+        raise ToolError(t("PDF açılamadı, dosya bozuk olabilir."))
     if not parts:
         raise ToolError(
-            "PDF'te yazı yok, taranmış görüntü olabilir. uygulama_ac ile kullanıcıya gösterebilirsin."
+            t("PDF'te yazı yok, taranmış görüntü olabilir. uygulama_ac ile kullanıcıya gösterebilirsin.")
         )
-    notes = [f"PDF {total} sayfa, yalnızca ilk {read} sayfası okundu"] if read < total else []
+    notes = (
+        [t("PDF {total} sayfa, yalnızca ilk {read} sayfası okundu", total=total, read=read)]
+        if read < total
+        else []
+    )
     if broken:
-        notes.append(f"Bozuk olduğu için okunamayan sayfalar: {', '.join(broken[:20])}")
+        notes.append(t("Bozuk olduğu için okunamayan sayfalar: {broken}", broken=", ".join(broken[:20])))
     return Page("\n\n".join(parts), title=title, note=". ".join(notes))
 
 
 # --- aranan yerler --------------------------------------------------------------------------
 
 
+def _fold(text: str) -> str:
+    return spaced(fold(text))
+
+
 def search_terms(query: str) -> list[str]:
-    """Aramada ayırt edici sözcükler, ekleri farklı olanlar bir kez."""
-    words = re.findall(r"\w+", fold(query))
+    """Aramada ayırt edici sözcükler, ekleri farklı olanlar bir kez.
+
+    Çincede sözcüklerin arası açılmaz; onların yerine yan yana iki harf aranır: 价格, 人工.
+    """
+    folded = fold(query)
+    pairs = [run[i : i + 2] for run in _CJK_RUN.findall(folded) for i in range(max(1, len(run) - 1))]
+    words = re.findall(r"\w+", _CJK_RUN.sub(" ", folded))
     kept = [w for w in words if (len(w) > 2 or re.search(r"\d", w)) and w not in FILLER_WORDS]
+    kept += [pair for pair in pairs if len(pair) > 1 and pair not in FILLER_WORDS]
+    words += pairs
     return list({w if w.isdigit() else w[:_STEM]: w for w in reversed(kept or words)}.values())[::-1]
 
 
 def mentions(text: str, terms: Sequence[str], stem: int = _STEM) -> set[str]:
-    return _matching(fold(text), terms, stem)
+    return _matching(_fold(text), terms, stem)
 
 
 def _matching(folded: str, terms: Sequence[str], stem: int = _STEM) -> set[str]:
@@ -464,7 +500,7 @@ def _matching(folded: str, terms: Sequence[str], stem: int = _STEM) -> set[str]:
     softened = {_soft(word) for word in words}
 
     def found(term: str) -> bool:
-        if term in words:
+        if term in words or (_CJK_RUN.match(term) and spaced(term) in folded):
             return True
         if re.search(r"\d", term):
             return bool(_MIXED.search(term)) and words.issuperset(_RUNS.findall(term))
@@ -495,13 +531,13 @@ def _shape(term: str, stem: int) -> tuple[str, frozenset[str]]:
 
 def passages(text: str, query: str, room: int) -> str:
     """Aranan sözcüklerin en yoğun geçtiği bölümler, metindeki sırasıyla. Hiç geçmiyorsa boş."""
-    terms = search_terms(query) + ([_A_PRICE] if _ASKS_PRICE.search(fold(query)) else [])
+    terms = search_terms(query) + ([_A_PRICE] if _ASKS_PRICE.search(_fold(query)) else [])
     # Sözcüğün kendisi, benzeyenlerden ("altın" için "altı ay") ayrı ve daha seyrek bir terim sayılır.
-    exact = {t: re.compile(rf"(?<!\w){re.escape(t)}{ENDING}") for t in terms if t != _A_PRICE}
+    exact = {t: re.compile(rf"(?<!\w){re.escape(spaced(t))}{ENDING}") for t in terms if t != _A_PRICE}
     blocks = _split(text)
     found = []
     for block in blocks:
-        folded = fold(block)
+        folded = _fold(block)
         found.append(_matching(folded, terms) | {f"={t}" for t, word in exact.items() if word.search(folded)})
     spread = Counter(term for terms_here in found for term in terms_here)
     # Her yerde geçen sözcük (sayfanın konusu) az, seyrek geçen (asıl soru) çok sayılır.

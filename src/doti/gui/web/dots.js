@@ -129,6 +129,7 @@ const SHAPES = {
     0.5 * hill(x - 0.5 - 0.42 * sin(time * 2.1), 0.12) + 0.5 * hill(x - 0.5 + 0.42 * sin(time * 2.1), 0.12) + 0.06,
   write: (x, time, energy) => (0.24 + 0.7 * energy) * hill(x - 0.5, 0.26) * (0.86 + 0.14 * sin(time * 5 + x * 9)),
   wait: (_, time) => 0.13 + 0.05 * sin(time * 2),
+  listen: (x, time, energy) => 0.07 + 0.85 * energy * hill(x - 0.5, 0.36) * (0.72 + 0.28 * sin(time * 9 + x * 34)),
 };
 
 export class Wave {
@@ -148,7 +149,7 @@ export class Wave {
     area.addEventListener("pointerleave", () => (this.#pointer = null));
   }
 
-  /** ``shape``: off, think, work, write ya da wait. */
+  /** ``shape``: off, think, work, write, wait ya da listen. */
   set shape(shape) {
     if (shape === this.#shape) return;
     this.#shape = shape;
@@ -158,6 +159,11 @@ export class Wave {
   /** Gelen yazı dalgayı kabartır. */
   feed(length) {
     this.#energy = min(1, this.#energy + length / 90);
+  }
+
+  /** Konuşanın sesi, 0-1. */
+  hear(level) {
+    this.#energy = max(this.#energy, level);
   }
 
   /** Gönder düğmesinden dökülen kıvılcımlar. */

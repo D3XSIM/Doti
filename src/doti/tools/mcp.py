@@ -24,6 +24,7 @@ from urllib.parse import unquote
 from pydantic import BaseModel, ConfigDict
 
 from doti.core.config import McpServer, logs_dir
+from doti.core.language import t
 from doti.core.links import urls_in
 from doti.core.messages import Image
 from doti.core.permissions import server_source
@@ -170,12 +171,25 @@ class Connection:
         if isinstance(error, ToolError):
             return str(error)
         if isinstance(error, FileNotFoundError):
-            return f"MCP sunucusu {self.name} başlatılamadı: {self.server.command} bulunamadı."
+            return t(
+                "MCP sunucusu {name} başlatılamadı: {command} bulunamadı.",
+                name=self.name,
+                command=self.server.command,
+            )
         # Hatanın metnini sunucu yazmış olabilir; modele değil günlüğe gider.
         self._write_log(f"\n{type(error).__name__}: {error}\n")
         late = isinstance(error, TimeoutError)
-        why = f": {CONNECT_SECONDS:.0f} saniyede cevap vermedi" if late else ""
-        return f"MCP sunucusu {self.name} bağlanmadı{why}. Ayrıntısı: {self.log_path}"
+        why = (
+            t(": {connect_seconds:.0f} saniyede cevap vermedi", connect_seconds=CONNECT_SECONDS)
+            if late
+            else ""
+        )
+        return t(
+            "MCP sunucusu {name} bağlanmadı{why}. Ayrıntısı: {log_path}",
+            name=self.name,
+            why=why,
+            log_path=self.log_path,
+        )
 
     def _revealed(self, values: dict[str, str]) -> dict[str, str]:
         """``anahtar:github`` yazan değerleri Windows Kimlik Bilgileri Yöneticisi'nden okur."""
@@ -211,12 +225,19 @@ class Connection:
                 return await request
         except TimeoutError:
             raise ToolError(
-                f"{self.name} {seconds:.0f} saniyede cevap vermedi. İş yapılmış olabilir, önce kontrol et."
+                t(
+                    "{name} {seconds:.0f} saniyede cevap vermedi. İş yapılmış olabilir, önce kontrol et.",
+                    name=self.name,
+                    seconds=seconds,
+                )
             ) from None
         except ConnectionClosedError:
             self._client = None  # sonraki çağrı yeniden başlatır
             raise ToolError(
-                f"{self.name} sunucusu iş sürerken kapandı. İş yapılmış olabilir, önce kontrol et."
+                t(
+                    "{name} sunucusu iş sürerken kapandı. İş yapılmış olabilir, önce kontrol et.",
+                    name=self.name,
+                )
             ) from None
         except Exception as error:  # kütüphanenin hataları ortak bir türden değil
             raise ServerError(self.hide_secrets(str(_root_cause(error)))[:_MAX_ERROR]) from None
@@ -257,7 +278,7 @@ class McpTool(Tool[_AnyArgs]):
         try:
             result = await self._connection.call(self._remote, args.model_extra or {})
         except ServerError as error:
-            return ToolResult(f"Sunucu hata verdi: {error}", True, untrusted=True, site=site)
+            return ToolResult(t("Sunucu hata verdi: {error}", error=error), True, untrusted=True, site=site)
         texts, images = [], []
         for block in result.content:
             match block.type:
@@ -268,15 +289,17 @@ class McpTool(Tool[_AnyArgs]):
                 case "resource_link":
                     texts.append(f"{block.name}: {block.uri}")
                 case "resource":
-                    texts.append(getattr(block.resource, "text", "") or f"(dosya: {block.resource.uri})")
+                    texts.append(
+                        getattr(block.resource, "text", "") or t("(dosya: {uri})", uri=block.resource.uri)
+                    )
                 case other:
-                    texts.append(f"({other} içeriği gösterilemiyor)")
+                    texts.append(t("({other} içeriği gösterilemiyor)", other=other))
         if not texts and result.structured_content:
             texts.append(json.dumps(result.structured_content, ensure_ascii=False))
         text = self._connection.hide_secrets("\n".join(texts))
         if len(text) > _MAX_RESULT:
-            text = f"{text[:_MAX_RESULT]}\n(Cevap çok uzun, gerisi alınmadı.)"
-        text = text or ("Resim geldi." if images else "Araç boş cevap verdi.")
+            text = t("{text}\n(Cevap çok uzun, gerisi alınmadı.)", text=text[:_MAX_RESULT])
+        text = text or (t("Resim geldi.") if images else t("Araç boş cevap verdi."))
         return ToolResult(
             text,
             bool(result.is_error),
@@ -326,15 +349,21 @@ def _tool_set(connection: Connection, taken: set[str]) -> ToolSet:
             taken.add(tool.name)
             tools.append(tool)
         if not tools:
-            raise ToolError(f"{connection.name} sunucusunda kullanılabilir araç yok.")
+            raise ToolError(t("{name} sunucusunda kullanılabilir araç yok.", name=connection.name))
 
     def guide() -> str:
-        text = f"{connection.name} araçları açıldı: {', '.join(tool.name for tool in tools)}."
+        text = t(
+            "{name} araçları açıldı: {names}.",
+            name=connection.name,
+            names=", ".join(tool.name for tool in tools),
+        )
         if left_out:
-            text += f" Yer kalmadığı için açılmayanlar: {', '.join(left_out)}."
+            text += t(" Yer kalmadığı için açılmayanlar: {left_out}.", left_out=", ".join(left_out))
         return text
 
-    purpose = connection.server.purpose or f"kullanıcının bağladığı {connection.name} MCP sunucusu"
+    purpose = connection.server.purpose or t(
+        "kullanıcının bağladığı {name} MCP sunucusu", name=connection.name
+    )
     return ToolSet(connection.name, guide, tools, purpose=purpose, connect=connect)
 
 
@@ -400,8 +429,11 @@ def _stored_key(name: str) -> str:
         raise ToolError(str(error)) from None
     if not key:
         raise ToolError(
-            f"mcp:{name} anahtarı kayıtlı değil. Kullanıcı Ayarlar'dan "
-            f"ya da `doti anahtar ekle mcp:{name}` ile eklemeli."
+            t(
+                "mcp:{name} anahtarı kayıtlı değil. Kullanıcı Ayarlar'dan ya da `doti anahtar "
+                "ekle mcp:{name}` ile eklemeli.",
+                name=name,
+            )
         )
     return key
 

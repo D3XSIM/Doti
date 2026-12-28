@@ -19,10 +19,18 @@ import pytest
 from fakes import make_pdf
 from lxml import html as lxml_html
 
+from doti.core.language import Language, use
 from doti.core.links import SeenLinks, addresses_in, is_plain, urls_in
 from doti.tools import _download, _extract, web
 from doti.tools._download import PrivateAddressError, download, is_public
-from doti.tools._search import Hit, Searcher, ServiceError, is_turkish, parse_bing, parse_duckduckgo
+from doti.tools._search import (
+    Hit,
+    Searcher,
+    ServiceError,
+    parse_bing,
+    parse_duckduckgo,
+    search_language,
+)
 from doti.tools.base import ActionKind, ToolContext, ToolError
 from doti.tools.web import PageArgs, ReadPageTool, SearchArgs, WebSearchTool
 
@@ -383,6 +391,8 @@ async def test_request_carries_nothing_personal(serve) -> None:
         ("“şığ”".encode("cp1254"), "text/html; charset=ISO-8859-9", "“şığ”"),
         (b'<meta charset="windows-1254">' + "şığ".encode("cp1254"), "", '<meta charset="windows-1254">şığ'),
         ("şığ".encode("cp1254"), "", "şığ"),
+        ("<html lang='ru'>Привет".encode("cp1251"), "", "<html lang='ru'>Привет"),
+        ('<html lang="zh-CN">价格'.encode("gb18030"), "", '<html lang="zh-CN">价格'),
         ("şığ".encode(), "text/html; charset=uydurma", "şığ"),
         ("şığ".encode("utf-16"), "", "şığ"),
         (b"\xef\xbb\xbfabc", "text/plain", "abc"),
@@ -391,7 +401,19 @@ async def test_request_carries_nothing_personal(serve) -> None:
     ],
 )
 def test_decoding(data: bytes, header: str, want: str) -> None:
-    assert _extract.decode(data, header).removeprefix("\ufeff") == want
+    for language in ("tr", "en", "de"):  # Doti'yi İngilizce kullanan da Türkçe sayfa okur
+        use(language)
+        assert _extract.decode(data, header).removeprefix("\ufeff") == want
+
+
+def test_chinese_words_are_searched_as_pairs() -> None:
+    assert _extract.search_terms("iphone 17 价格") == ["iphone", "17", "价格"]
+    assert _extract.search_terms("人工智能 2026 发展")[-1] == "发展"
+    page = "\n\n".join(
+        ["# 介绍\n" + "这款手机很好看。" * 90, "# 购买\n手机价格：5999元。" + "欢迎选购。" * 90]
+    )
+    assert "5999" in _extract.passages(page, "iphone 17 价格", 700)
+    assert "5999" in _extract.passages(page, "多少钱", 700)
 
 
 async def test_page_keeps_the_article_and_drops_the_rest(serve) -> None:
@@ -933,13 +955,19 @@ def test_duckduckgo_results() -> None:
 
 
 @pytest.mark.parametrize(
-    ("query", "want"),
-    [("istanbul hava durumu", True), ("dolar kaç lira", True), ("RTX 5070 fiyatı", True),
-     ("python asyncio timeout", False), ("who won the match", False), ("macbook pro m5", False),
-     ("machine learning", False), ("haberdashery", False), ("Fenerbahçe maç sonucu", True)],
+    ("spoken", "query", "want"),
+    [("tr", "istanbul hava durumu", "tr"), ("tr", "dolar kaç lira", "tr"),
+     ("tr", "RTX 5070 fiyatı", "tr"),
+     ("tr", "python asyncio timeout", "en"), ("tr", "who won the match", "en"), ("tr", "macbook pro m5",
+     "en"),
+     ("tr", "machine learning", "en"), ("tr", "haberdashery", "en"), ("tr", "Fenerbahçe maç sonucu", "tr"),
+     ("en", "istanbul weather", "en"), ("en", "istanbul hava durumu", "tr"),
+     ("de", "Wetter München", "de"), ("de", "Şişli", "tr"), ("fr", "météo île de Ré", "fr"),
+     ("pt", "previsão do tempo", "pt"), ("ru", "погода в Москве", "ru"), ("zh", "北京天气", "zh")],
 )  # fmt: skip
-def test_turkish_queries(query: str, want: bool) -> None:
-    assert is_turkish(query) is want
+def test_search_language(spoken: Language, query: str, want: Language) -> None:
+    use(spoken)
+    assert search_language(query) == want
 
 
 async def test_search_result_text(serve) -> None:

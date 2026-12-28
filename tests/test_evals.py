@@ -172,7 +172,8 @@ async def test_turn_dropped_by_a_refusal_fails():
     assert not (await run("sadece-soru", refused))["basarili"]
 
 
-async def test_apps_are_not_really_opened():
+async def test_apps_are_not_really_opened(monkeypatch):
+    monkeypatch.setattr("doti.tools.apps.program_windows", lambda *_: [])  # kullanıcınınki açık olabilir
     result = await run(
         "hesap-makinesi", calls(ToolCall("uygulama_ac", {"hedef": "hesap makinesi"})), says("ok")
     )

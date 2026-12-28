@@ -14,11 +14,15 @@ from datetime import date, datetime, timedelta
 from xml.sax.saxutils import escape
 
 from doti.core.config import home_dir
+from doti.core.language import current, date_text, later, t
 from doti.core.program import job_command
 from doti.core.store import Job
 
 ONCE, DAILY, WORKDAYS, WEEKLY = REPEATS = ("bir kez", "her gün", "hafta içi", "her hafta")
-DAYS = ("pazartesi", "salı", "çarşamba", "perşembe", "cuma", "cumartesi", "pazar")
+DAYS = (
+    *(later("pazartesi"), later("salı"), later("çarşamba"), later("perşembe"), later("cuma")),
+    *(later("cumartesi"), later("pazar")),
+)
 _XML_DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 _FOLDER = "Doti"
 _CREATE_OR_UPDATE, _VALIDATE_ONLY = 6, 1
@@ -38,16 +42,16 @@ def first_run(clock: str, repeat: str, day: str = "", on: str = "", now: datetim
         wanted = date.fromisoformat(on) if on else now.date()
         start = datetime(wanted.year, wanted.month, wanted.day, hour, minute)
     except ValueError:
-        raise ScheduleError('Saat "09:30", tarih "2026-12-31" biçiminde olmalı.') from None
+        raise ScheduleError(t('Saat "09:30", tarih "2026-12-31" biçiminde olmalı.')) from None
     if repeat not in REPEATS:
-        raise ScheduleError(f"Tekrar şunlardan biri olmalı: {', '.join(REPEATS)}")
+        raise ScheduleError(t("Tekrar şunlardan biri olmalı: {repeats}", repeats=", ".join(REPEATS)))
     if day and day not in DAYS:
-        raise ScheduleError(f"Gün şunlardan biri olmalı: {', '.join(DAYS)}")
+        raise ScheduleError(t("Gün şunlardan biri olmalı: {days}", days=", ".join(DAYS)))
     if repeat == WEEKLY and not (day or on):
-        raise ScheduleError("Her hafta için haftanın gününü de ver.")
+        raise ScheduleError(t("Her hafta için haftanın gününü de ver."))
     if repeat == ONCE and on:
         if start <= now:
-            raise ScheduleError(f"{describe_time(start)} geçmişte kaldı.")
+            raise ScheduleError(t("{start} geçmişte kaldı.", start=describe_time(start)))
         return start
     weekday = DAYS.index(day) if day else start.weekday() if repeat == WEEKLY else None
     start = max(start, datetime.combine(now.date(), start.time()))
@@ -61,17 +65,20 @@ def first_run(clock: str, repeat: str, day: str = "", on: str = "", now: datetim
 
 
 def describe_time(moment: datetime) -> str:
-    return f"{moment:%d.%m.%Y} {DAYS[moment.weekday()]} {moment:%H:%M}"
+    day, on, clock = t(DAYS[moment.weekday()]), date_text(moment), f"{moment:%H:%M}"
+    return f"{on} {day} {clock}" if current() in ("tr", "zh") else f"{day}, {on}, {clock}"
 
 
 def describe_job(job: Job) -> str:
-    when = describe_time(job.start)
+    clock = f"{job.start:%H:%M}"
     match job.repeat:
-        case "her gün" | "hafta içi":
-            when = f"{job.repeat} {job.start:%H:%M}"
+        case "her gün":
+            return t("her gün {clock}", clock=clock)
+        case "hafta içi":
+            return t("hafta içi {clock}", clock=clock)
         case "her hafta":
-            when = f"her {DAYS[job.start.weekday()]} {job.start:%H:%M}"
-    return when
+            return t("her {day} {clock}", day=t(DAYS[job.start.weekday()]), clock=clock)
+    return describe_time(job.start)
 
 
 def task_xml(job: Job) -> str:
@@ -185,7 +192,7 @@ def _with_scheduler(work) -> None:
         work(service.GetFolder("\\"))
     except (comtypes.COMError, OSError) as error:
         detail = getattr(error, "text", "") or str(error)
-        raise ScheduleError(f"Windows Görev Zamanlayıcı kabul etmedi: {detail}") from None
+        raise ScheduleError(t("Windows Görev Zamanlayıcı kabul etmedi: {detail}", detail=detail)) from None
     finally:
         comtypes.CoUninitialize()
 

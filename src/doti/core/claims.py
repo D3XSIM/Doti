@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
+from doti.core import words
 from doti.core.paths import fold
 
 _DID = re.compile(
@@ -36,7 +37,7 @@ _MOVED = re.compile(
 )
 _PLACE = re.compile(r"dosya|klasor|masaustu|\b(?:pdf|zip|word|excel|csv|png|jpg|mp3)\b|\w\.[a-z]\w{1,4}\b")
 _QUOTE = re.compile(r"«[^«»]*»|\"[^\"]*\"|“[^“”]*”|`[^`]*`|(?<!\S)'[^'\n]*'")
-_SENTENCE = re.compile(r"\n|(?<=[.!?])\s")
+_SENTENCE = re.compile(r"\n|(?<=[.!?])\s|(?<=[。！？])")
 _VERDICT = '\n\nÖnce tek kısa cümleyle {what}, sonra yeni satıra "Karar: evet" ya da "Karar: hayır" yaz.'
 _IS_FALSE = """Bir ajan, kullanıcının bilgisayarında araçlarla iş yapıyor. Bazen aracı çağırmayı unutup işi \
 yapmış gibi konuşuyor.
@@ -91,18 +92,19 @@ def claims_work(answer: str) -> bool:
 
 def find_claims(answer: str, by_agent: bool = False) -> list[str]:
     """Bir işin yapıldığını söyleyen cümleler; ``by_agent`` yalnızca "ben yaptım" diyenler."""
-    return [s for s in _SENTENCE.split(answer) if _claims(fold(_QUOTE.sub(" ", s)), by_agent)]
+    said = ((s, _QUOTE.sub(" ", s)) for s in _SENTENCE.split(answer))
+    return [s for s, own in said if words.I_DID_MARKED.search(own) or _claims(fold(own), by_agent)]
 
 
 def _claims(sentence: str, by_agent: bool) -> bool:
     if by_agent:  # sıralama cevabın içinde yapılır
         sentence = re.sub(r"\bsiraladi[mk]\b", "", sentence)
-    if _DID.search(sentence):
+    if _DID.search(sentence) or words.I_DID.search(sentence):
         return True
     if by_agent:
         return False
     moved = _MOVED.search(sentence) and _PLACE.search(sentence)
-    return bool(moved or _WAS_DONE.search(sentence))
+    return bool(moved or _WAS_DONE.search(sentence) or words.WAS_DONE.search(sentence))
 
 
 def claim_questions(talk: Sequence[str], answer: str, done: Sequence[str]) -> list[str]:

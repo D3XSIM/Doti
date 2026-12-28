@@ -16,12 +16,15 @@ from doti.app.backend import PROVIDERS
 from doti.app.display import BYPASS_WARNING, clean
 from doti.app.log import chat_line
 from doti.app.session import EXPECTED, Session
+from doti.cli.names import canonical, shown
 from doti.cli.view import View
 from doti.core.events import Notice
-from doti.core.paths import fold
-from doti.core.permissions import Mode
+from doti.core.language import labelled, later, t
+from doti.core.permissions import Mode, shown_rule
+from doti.core.prompt import plan_approval
 from doti.core.store import StoreError
 from doti.desktop.guard import EmergencyStop
+from doti.engine import setup
 from doti.engine.catalog import LOCAL_MODELS
 from doti.providers.cloud import CLOUD_SERVICES
 from doti.tools.schedule import delete_job, job_line
@@ -37,12 +40,11 @@ _MODE_COLOR = {
 _MODE_NAMES = {
     "plan": Mode.PLAN,
     "normal": Mode.NORMAL,
-    "düzenleme": Mode.EDITS,
     "duzenleme": Mode.EDITS,
     "atla": Mode.BYPASS,
 }
 
-HELP = """/model [sağlayıcı] [model]   modeli değiştir (yerel, openai, gemini, claude, grok, uyumlu)
+HELP = later("""/model [sağlayıcı] [model]   modeli değiştir (yerel, openai, gemini, claude, grok, uyumlu)
 /mod [plan|normal|düzenleme|atla]   izin modu (Shift+Tab ile de geçilir)
 /geri-al     son dosya değişikliğini geri al
 /izinler     izin kurallarını göster
@@ -50,12 +52,13 @@ HELP = """/model [sağlayıcı] [model]   modeli değiştir (yerel, openai, gemi
 /yeni        yeni sohbet
 /devam       bu klasördeki son sohbeti sürdür
 /sohbetler [sil]   eski sohbetlerden birini aç ya da sil
-/hafıza [ekle METİN | sil NO]   sonraki sohbetlerde de hatırlananlar
+/hafıza [ekle METİN | düzelt NO METİN | sil NO | aç | kapat]
+             hatırlananlar; aç ve kapat, kendiliğinden not almayı değiştirir
 /görevler [sil NO]   zamanlanmış görevler
 /mcp         bağlı MCP sunucuları
 /çık         kapat
 Çalışırken Ctrl+C işi durdurur. Ctrl+Alt+Esc hangi pencerede olursan ol durdurur; masaüstü
-kontrolü sürerken fareyi oynatman da onu durdurur."""
+kontrolü sürerken fareyi oynatman da onu durdurur.""")
 
 
 class Chat:
@@ -69,7 +72,7 @@ class Chat:
         self._prompt: PromptSession[str] = PromptSession(
             history=InMemoryHistory(), key_bindings=self._keys(), bottom_toolbar=self._toolbar
         )
-        # fold ile aranır: /YARDIM ve /yardım da olur.
+        # canonical ile aranır: /YARDIM, /yardım ve /help da olur.
         self._commands: dict[str, Callable[[str], Awaitable[None]]] = {
             "yardim": self._help,
             "model": self._model,
@@ -101,13 +104,16 @@ class Chat:
 
     def _toolbar(self) -> StyleAndTextTuples:
         provider, mode, usage = self.agent.provider, self.agent.permissions.mode, self.agent.session_usage
-        where = ("bg:ansired fg:ansiwhite", " BULUT ") if provider.is_cloud else ("", " yerel ")
+        where = (
+            ("bg:ansired fg:ansiwhite", f" {t('BULUT')} ") if provider.is_cloud else ("", f" {t('yerel')} ")
+        )
         return [
             (f"bold {_MODE_COLOR[mode]}", f" {mode.label} "),
             ("", "|"),
             where,
-            ("", f"{clean(provider.model)} | {usage.input_tokens + usage.output_tokens} token"),
-            ("", " | Shift+Tab: mod, /yardım"),
+            ("", f"{clean(provider.model)} | "),
+            ("", t("{tokens} token", tokens=usage.input_tokens + usage.output_tokens)),
+            ("", t(" | Shift+Tab: mod, /yardım")),
         ]
 
     async def run(self) -> None:
@@ -143,26 +149,26 @@ class Chat:
                 await self.turn(text)
                 continue
             name, _, rest = text[1:].partition(" ")
-            if fold(name) in ("cik", "exit"):
+            if canonical(name) == "cik":
                 return
             await self._run_command(name, rest.strip())
 
     def _greet(self) -> None:
-        self.view.console.print("Doti hazır. Ne yapayım? (/yardım)", style="bold")
+        self.view.console.print(t("Doti hazır. Ne yapayım? (/yardım)"), style="bold")
         try:
             for job in self.store.unseen_jobs():
-                self._say(f"Sen yokken çalışan görev: {job_line(job)}")
+                self._say(t("Sen yokken çalışan görev: {job}", job=job_line(job)))
             if not self.agent.history and (chats := self.log.recent(1)):
-                self._say(f"Son sohbet: {chat_line(chats[0])}. Sürdürmek için /devam")
+                self._say(t("Son sohbet: {chat}. Sürdürmek için /devam", chat=chat_line(chats[0])))
         except StoreError as error:
             self._say(str(error), "uyarı")
 
     async def _run_command(self, name: str, rest: str) -> None:
-        command = self._commands.get(fold(name))
+        command = self._commands.get(canonical(name))
         if command is None:
-            self._say(f"/{name} diye bir komut yok. /yardım yaz.", "uyarı")
+            self._say(t("/{name} diye bir komut yok. /yardım yaz.", name=name), "uyarı")
             return
-        await self._guard(command(rest), "Vazgeçildi.")
+        await self._guard(command(rest), t("Vazgeçildi."))
 
     async def _guard(self, work: Coroutine[None, None, None], stopped: str) -> None:
         """İşi ayrı görevde yürütür: Ctrl+C ya da bir hata uygulamayı değil yalnızca işi bitirir."""
@@ -186,7 +192,7 @@ class Chat:
         except EXPECTED as error:
             self._say(str(error), "hata")
         except Exception as error:  # sohbet beklenmedik bir hatayla kaybolmasın
-            self._say(f"Beklenmeyen hata: {type(error).__name__}: {error}", "hata")
+            self._say(t("Beklenmeyen hata: {name}: {error}", name=type(error).__name__, error=error), "hata")
         finally:
             self._job = None
 
@@ -198,6 +204,8 @@ class Chat:
     async def turn(self, text: str) -> None:
         planning = self.agent.permissions.mode is Mode.PLAN
         finished = await self._stream(text)
+        if finished not in ("durduruldu", "hata"):
+            await self._guard(self.session.learn(), t("Vazgeçildi."))
         if planning and finished == "tamam" and self.agent.permissions.mode is Mode.PLAN:
             await self._offer_plan()
 
@@ -208,45 +216,49 @@ class Chat:
             nonlocal reason
             reason = await self.session.turn(text)
 
-        await self._guard(work(), "Durduruldu.")
+        await self._guard(work(), t("Durduruldu."))
         return reason
 
     async def _offer_plan(self) -> None:
-        options = ["Uygula, her adımda sor", "Uygula, dosya düzenlemelerini sorma", "Uygulama, planda kal"]
+        options = [
+            t("Uygula, her adımda sor"),
+            t("Uygula, dosya düzenlemelerini sorma"),
+            t("Uygulama, planda kal"),
+        ]
         try:
-            choice = await self.view.choose("Plan uygulansın mı? ", options)
+            choice = await self.view.choose(t("Plan uygulansın mı? "), options)
         except (KeyboardInterrupt, EOFError):
             return
         if choice in (0, 1):
             self.agent.permissions.mode = Mode.NORMAL if choice == 0 else Mode.EDITS
-            await self._stream("Planı onaylıyorum, uygula.")
+            await self.turn(plan_approval())
 
     # --- komutlar ---------------------------------------------------------------------------
 
     async def _help(self, _: str) -> None:
-        self.view.console.print(HELP, markup=False, highlight=False)
+        self.view.console.print(t(HELP), markup=False, highlight=False)
 
     async def _new(self, _: str) -> None:
         self.log.start_new()
-        self._say("Yeni sohbet.")
+        self._say(t("Yeni sohbet."))
 
     async def _resume(self, _: str) -> None:
         if chats := self.log.recent(1):
             self.log.resume(chats[0])
         else:
-            self._say("Bu klasörde sürdürülecek sohbet yok.")
+            self._say(t("Bu klasörde sürdürülecek sohbet yok."))
 
     async def _chats(self, action: str) -> None:
         chats = self.log.recent()
         if not chats:
-            self._say("Bu klasörde başka sohbet yok.")
+            self._say(t("Bu klasörde başka sohbet yok."))
             return
-        deleting = fold(action) == "sil"
+        deleting = canonical(action) == "sil"
         lines = [clean(chat_line(chat)) for chat in chats]
         if deleting:
-            lines.append("Bütün klasörlerdeki bütün sohbetler")
+            lines.append(t("Bütün klasörlerdeki bütün sohbetler"))
         choice = await self.view.choose(
-            "Silinecek (boş: vazgeç): " if deleting else "Aç (boş: vazgeç): ", lines
+            t("Silinecek (boş: vazgeç): ") if deleting else t("Aç (boş: vazgeç): "), lines
         )
         if choice is None:
             return
@@ -254,91 +266,129 @@ class Chat:
             self.log.resume(chats[choice])
         elif choice < len(chats):
             self.store.delete_chats(chats[choice].id)
-            self._say("Sohbet silindi.")
-        elif await self.view.confirm("Bütün sohbetler kalıcı olarak silinsin mi?"):
-            self._say(f"{self.store.delete_chats()} sohbet silindi.")
+            self._say(t("Sohbet silindi."))
+        elif await self.view.confirm(t("Bütün sohbetler kalıcı olarak silinsin mi?")):
+            self._say(t("{count} sohbet silindi.", count=self.store.delete_chats()))
 
     async def _memory(self, rest: str) -> None:
         action, _, value = rest.partition(" ")
-        if fold(action) == "ekle" and value.strip():
+        action, value = canonical(action), value.strip()
+        number, _, text = value.lstrip("#").partition(" ")
+        exists = number.isdecimal() and int(number) in {note.number for note in self.store.notes()}
+        if action in ("duzelt", "sil", "kapat"):  # son yazdıklarından aynısı yeniden not edilmesin
+            self.agent.skip_learning(keep_new=action == "sil")
+        if action == "ekle" and value:
             note = self.store.add_note(value)
-            self._say(f"Kaydedildi: #{note.number} {note.text}. Yeni sohbette geçerli olur.")
-        elif fold(action) == "sil" and value.strip().lstrip("#").isdecimal():
-            done = self.store.delete_note(int(value.strip().lstrip("#")))
-            self._say("Silindi. Açık sohbet onu hâlâ görüyor olabilir." if done else "Bu numarada not yok.")
+            said = t("Kaydedildi: #{number} {text}", number=note.number, text=note.text)
+        elif action == "duzelt" and number.isdecimal() and text.strip():
+            done = exists and self.store.change_note(int(number), text)
+            said = t("Not değiştirildi.") if done else t("Bu numarada not yok.")
+        elif action == "sil" and number.isdecimal() and not text:
+            done = exists and self.store.delete_note(int(number))
+            said = t("Hafızadan silindi.") if done else t("Bu numarada not yok.")
+        elif action in ("ac", "kapat") and not value:
+            self.settings.auto_memory = action == "ac"
+            self.settings.save()
+            said = self._learns()
         elif rest:
-            self._say("Kullanım: /hafıza, /hafıza ekle METİN, /hafıza sil NO", "uyarı")
+            usage = t(
+                "Kullanım: /hafıza, /hafıza ekle METİN, /hafıza düzelt NO METİN, /hafıza sil NO, /hafıza aç, "
+                "/hafıza kapat"
+            )
+            self._say(usage, "uyarı")
+            return
         else:
-            self._say("\n".join(f"#{n.number} {n.text}" for n in self.store.notes()) or "Hafıza boş.")
+            notes = "\n".join(f"#{n.number} {n.text}" for n in self.store.notes()) or t("Hafıza boş.")
+            said = f"{notes}\n{self._learns()}"
+        self.agent.renew_instructions()
+        self._say(said)
+
+    def _learns(self) -> str:
+        if self.settings.auto_memory:
+            return t("Kendiliğinden not alıyor. Kapatmak için: /hafıza kapat")
+        return t("Kendiliğinden not almıyor. Açmak için: /hafıza aç")
 
     async def _jobs(self, rest: str) -> None:
         action, _, value = rest.partition(" ")
-        if fold(action) == "sil" and value.strip().isdecimal():
+        if canonical(action) == "sil" and value.strip().isdecimal():
             await asyncio.to_thread(delete_job, self.store, int(value))
-            self._say("Görev iptal edildi.")
+            self._say(t("Görev iptal edildi."))
         elif rest:
-            self._say("Kullanım: /görevler, /görevler sil NO", "uyarı")
+            self._say(t("Kullanım: /görevler, /görevler sil NO"), "uyarı")
         else:
-            self._say("\n".join(map(job_line, self.store.jobs())) or "Zamanlanmış görev yok.")
+            self._say("\n".join(map(job_line, self.store.jobs())) or t("Zamanlanmış görev yok."))
 
     async def _mcp(self, _: str) -> None:
         for connection in self.session.servers:
             where = connection.server.url or connection.server.command
-            self._say(
-                f"{connection.name}: {where} ({'bağlı' if connection.is_open else 'gerekince bağlanır'})"
-            )
+            state = t("bağlı") if connection.is_open else t("gerekince bağlanır")
+            self._say(labelled(connection.name, f"{where} ({state})"))
         if not self.session.servers:
-            self._say("Bağlı MCP sunucusu yok. Eklemek için: doti mcp ekle AD KOMUT")
+            self._say(t("Bağlı MCP sunucusu yok. Eklemek için: doti mcp ekle AD KOMUT"))
 
     async def _undo(self, _: str) -> None:
         self._say(await self.session.undo())
 
     async def _thinking(self, _: str) -> None:
-        self._say(f"Düşünme {'açık' if self.session.flip_thinking() else 'kapalı'}.")
+        self._say(t("Düşünme açık.") if self.session.flip_thinking() else t("Düşünme kapalı."))
 
     async def _rules(self, _: str) -> None:
         rules = self.settings.permissions
-        session = [str(r) for r in self.agent.permissions.session_rules]
+        session = map(str, self.agent.permissions.session_rules)
         for title, items in (
-            ("İzinli", rules.allow),
-            ("Sor", rules.ask),
-            ("Yasak", rules.deny),
-            ("Oturum", session),
+            (t("İzinli"), rules.allow),
+            (t("Sor"), rules.ask),
+            (t("Yasak"), rules.deny),
+            (t("Oturum"), session),
         ):
-            self._say(f"{title}: {', '.join(items) or '-'}")
+            self._say(labelled(title, ", ".join(shown_rule(item) for item in items) or "-"))
 
     async def _mode(self, name: str) -> None:
         if not name:
-            choice = await self.view.choose("Mod: ", [m.label for m in Mode])
+            choice = await self.view.choose(t("Mod: "), [m.label for m in Mode])
             mode = None if choice is None else list(Mode)[choice]
         else:
-            mode = _MODE_NAMES.get(name.casefold())
+            mode = _MODE_NAMES.get(canonical(name))
         if mode is None:
-            self._say("Modlar: plan, normal, düzenleme, atla", "uyarı")
+            self._say(t("Modlar: plan, normal, düzenleme, atla"), "uyarı")
             return
         if mode is Mode.BYPASS and not self._bypass_accepted:
-            if not await self.view.confirm("Açılsın mı?", BYPASS_WARNING):
+            if not await self.view.confirm(t("Açılsın mı?"), t(BYPASS_WARNING)):
                 return
             self._bypass_accepted = True
         self.agent.permissions.mode = mode
-        self._say(f"Mod: {mode.label}")
+        self._say(t("Mod: {label}", label=mode.label))
 
     async def _model(self, rest: str) -> None:
-        provider_id, _, model = rest.partition(" ")
+        written, _, model = rest.partition(" ")
+        provider_id = canonical(written)
         if not provider_id:
             choice = await self.view.choose(
-                "Sağlayıcı: ", [CLOUD_SERVICES[p].name if p in CLOUD_SERVICES else p for p in PROVIDERS]
+                t("Sağlayıcı: "),
+                [CLOUD_SERVICES[p].name if p in CLOUD_SERVICES else shown(p) for p in PROVIDERS],
             )
             if choice is None:
                 return
             provider_id = PROVIDERS[choice]
         if provider_id not in PROVIDERS:
-            self._say(f"Sağlayıcılar: {', '.join(PROVIDERS)}", "uyarı")
+            self._say(t("Sağlayıcılar: {names}", names=", ".join(map(shown, PROVIDERS))), "uyarı")
             return
         model = model.strip()
         if provider_id == "yerel" and not model:
             # Listeden önce varsayılanı açmak, kurulu değilse onu indirmeyi dayatırdı.
-            model = await self._choose_model(self.settings.local_model, list(LOCAL_MODELS))
+            here = [each.id for each in setup.installed_models()]
+            if others := [name for name in LOCAL_MODELS if name not in here]:
+                names = ", ".join(others)
+                self._say(
+                    t(
+                        "İnik olmayanlar: {names}. İndirmek için: /model {local} AD",
+                        names=names,
+                        local=shown("yerel"),
+                    )
+                )
+            model = self.settings.local_model
+            if here:
+                model = await self._choose_model(model if model in here else here[0], here)
         backend = self.session.backend
         provider = await backend.open(provider_id, model)
         if not rest and provider_id != "yerel":
@@ -353,9 +403,9 @@ class Chat:
                 await provider.close()
                 provider = await backend.open(provider_id, chosen)
         await self.session.use(provider_id, provider)
-        self._say(f"Model: {provider.model}")
+        self._say(t("Model: {model}", model=provider.model))
 
     async def _choose_model(self, current: str, models: list[str]) -> str:
-        shown = current or "bu bilgisayara uygun olan"
-        choice = await self.view.choose(f"Model (boş: {shown}): ", models)
+        shown = current or t("bu bilgisayara uygun olan")
+        choice = await self.view.choose(t("Model (boş: {shown}): ", shown=shown), models)
         return current if choice is None else models[choice]

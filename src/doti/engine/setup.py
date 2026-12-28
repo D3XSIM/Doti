@@ -11,8 +11,10 @@ from pathlib import Path
 import httpx
 
 from doti.core.config import Settings, downloads_dir, home_dir
+from doti.core.language import t
 from doti.engine.catalog import (
     ENGINE_BUILDS,
+    LOCAL_MODELS,
     SERVER_EXE,
     Backend,
     EngineBuild,
@@ -80,6 +82,16 @@ class SetupPlan:
         return sum(item.remaining for item in self.downloads)
 
 
+def installed_models() -> list[LocalModel]:
+    """Bütün dosyaları bu bilgisayarda olanlar."""
+    return [model for model in LOCAL_MODELS.values() if not _missing(model)]
+
+
+def remaining_bytes(model: LocalModel) -> int:
+    """İnmemiş ya da indirmesi yarıda kalmış modelin daha ineceği."""
+    return sum(file.size - _partial_size(_download_target(model, file), file) for file in _missing(model))
+
+
 async def prepare(
     settings: Settings,
     progress: ProgressCallback | None = None,
@@ -96,7 +108,7 @@ async def prepare(
 
     engine_missing = not build.executable.exists()
     wanted = [*build.archives] if engine_missing else []
-    wanted += [file for file in (model.weights, model.mmproj) if not _is_installed(model, file)]
+    wanted += _missing(model)
 
     downloads: list[PendingDownload] = []
     reusable: list[RemoteFile] = []
@@ -158,6 +170,10 @@ def create_server(
     )
 
 
+def _missing(model: LocalModel) -> list[RemoteFile]:
+    return [file for file in (model.weights, model.mmproj) if not _is_installed(model, file)]
+
+
 def _is_installed(model: LocalModel, file: RemoteFile) -> bool:
     """Hedef ad ancak özet doğrulandıktan sonra oluştuğu için açılışta boyuta bakmak yeter."""
     path = model.folder / file.name
@@ -187,13 +203,15 @@ def _adopt_models(plan: SetupPlan) -> None:
         try:
             replace_with_retry(source, target)
         except OSError as error:
-            raise EngineError(f"{file.name} yerine taşınamadı: {error.strerror or error}") from error
+            raise EngineError(
+                t("{name} yerine taşınamadı: {reason}", name=file.name, reason=error.strerror or error)
+            ) from error
 
 
 async def _install_engine(build: EngineBuild, progress: ProgressCallback | None) -> None:
     archives = [downloads_dir() / file.name for file in build.archives]
     await extract_zips(archives, build.folder, progress)
     if not build.executable.exists():
-        raise EngineError(f"Motor arşivinde {SERVER_EXE} bulunamadı.")
+        raise EngineError(t("Motor arşivinde {server_exe} bulunamadı.", server_exe=SERVER_EXE))
     for archive in archives:
         await asyncio.to_thread(archive.unlink, missing_ok=True)

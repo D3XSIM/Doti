@@ -10,11 +10,13 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import psutil
 import pytest
 from fakes import FakeApprover, FakeProvider, calls, says
+from playwright.async_api import Error as PlaywrightError
 
 from doti.browser import session
 from doti.browser.rules import Details, file_name, is_secret, refuse_value, shown_address
@@ -1180,7 +1182,8 @@ async def test_program_behind_a_question_can_be_downloaded(web):
     done = await results(
         make(web, script, FakeApprover(*[Answer.ONCE] * 3)), "kitapci.test'ten kurulumu indir"
     )
-    assert [r.asks_again for r in done] == [False, True, True, False]
+    assert [r.is_error for r in done] == [False, True, True, False]
+    assert not any(r.asks_again for r in done), "iş başladıysa ne olduğu ekranda görünmeli"
     assert "İndirildi" in done[-1].text
 
 
@@ -1415,6 +1418,76 @@ def test_closed_browser_opens_again(sites, tmp_path):
         assert "Hoş geldiniz" in web.open()
     finally:
         browser.close()
+
+
+def test_browser_that_is_still_closing_is_waited_for(sites, tmp_path, monkeypatch):
+    monkeypatch.setattr(session, "_CLOSING_SECONDS", (1.0,))
+    first = Browser(sites.connect, headless=True, profile=tmp_path / "p")
+    second = Browser(sites.connect, headless=True, profile=tmp_path / "p")
+    tries, launch = [], second._launch
+
+    async def close_after_the_first_try(folder):
+        tries.append(await launch(folder))
+        if len(tries) == 1:
+            await asyncio.to_thread(first.close)
+        return tries[-1]
+
+    monkeypatch.setattr(second, "_launch", close_after_the_first_try)
+    try:
+        Tools(first, tmp_path / "1").open()
+        assert "Hoş geldiniz" in Tools(second, tmp_path / "2").open()
+        assert tries[0] is None and len(tries) == 2
+    finally:
+        first.close()
+        second.close()
+
+
+@pytest.mark.parametrize(
+    ("problem", "tried"), [("locked", ["msedge"]), ("is not found", ["msedge", "chrome"])]
+)
+async def test_chrome_is_used_only_without_edge(tmp_path, problem, tried):
+    """Edge'in profilini Chrome açarsa sitelerdeki oturumlar kaybolabilir."""
+    channels = []
+
+    async def launch(folder, *, channel, **options):
+        channels.append(channel)
+        if channel == "msedge":
+            raise PlaywrightError(problem)
+        return "chrome penceresi"
+
+    browser = Browser(profile=tmp_path)
+    browser._proxy, browser._inbox = "", tmp_path
+    browser._driver = SimpleNamespace(chromium=SimpleNamespace(launch_persistent_context=launch))
+    assert await browser._launch(tmp_path) == (None if problem == "locked" else "chrome penceresi")
+    assert channels == tried
+
+
+@pytest.mark.parametrize("held", [False, True])
+async def test_broken_edge_is_replaced_by_chrome(tmp_path, monkeypatch, held):
+    """Edge engelliyse Chrome kendi profiliyle açılır; profil başka Doti'deyse Chrome denenmez."""
+    monkeypatch.setattr(session, "_CLOSING_SECONDS", (0.0,))
+    tried = []
+
+    async def launch(folder, *, channel, **options):
+        tried.append((channel, folder.name))
+        assert (folder / "Default" / "Preferences").exists()
+        if channel == "msedge":
+            raise PlaywrightError("Target page, context or browser has been closed")
+        return SimpleNamespace(pages=[], set_default_timeout=lambda _: None, on=lambda *_: None)
+
+    if held:
+        (tmp_path / "profil").mkdir()
+        (tmp_path / "profil" / "lockfile").touch()
+    browser = Browser(profile=tmp_path)
+    browser._gate, browser._proxy = SimpleNamespace(), ""
+    browser._driver = SimpleNamespace(chromium=SimpleNamespace(launch_persistent_context=launch))
+    if held:
+        with pytest.raises(ToolError, match="Başka bir Doti penceresi"):
+            await browser._start()
+        assert tried == [("msedge", "profil")] * 2
+    else:
+        await browser._start()
+        assert tried == [("msedge", "profil")] * 2 + [("chrome", "profil-chrome")]
 
 
 # --- ajanla birlikte

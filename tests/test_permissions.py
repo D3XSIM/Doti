@@ -8,8 +8,9 @@ import pytest
 
 from doti.core.command_guard import ProtectedPaths, check_command
 from doti.core.config import PermissionRules, home_dir
+from doti.core.language import t, use
 from doti.core.paths import resolve_path
-from doti.core.permissions import Mode, PermissionEngine, Rule, Verdict
+from doti.core.permissions import UNTITLED, Mode, PermissionEngine, Rule, Verdict, shown_target
 from doti.tools.base import Action, ActionKind
 
 ALLOW, ASK, DENY = Verdict.ALLOW, Verdict.ASK, Verdict.DENY
@@ -1553,7 +1554,13 @@ def test_rule_for_one_link_does_not_open_the_others(tmp_path):
     ("message", "private"),
     [("dolar kaç lira", False), ("https://site.test/a?id=123456789012 sayfasını oku", False),
      ("2026 bütçesi 12 500 lira", False), ("ad@posta.test adresine yazdım", True),
-     ("TC 123 456 789 01", True), ("numaram 0(532) 123 45 67", True), ("0532-123-45-67 benim", True),
+     ("TC 123 456 789 01", True), ("numaram 0(532) 123 45 67", True),
+     ("мой номер +7 912 345-67-89", True), ("8 (912) 345-67-89", True), ("+49 151 23456789", True),
+     ("0151 23456789", True), ("06 12 34 56 78", True), ("+34 612 345 678", True), ("07911 123456", True),
+     ("我的电话是 138 1234 5678", True), ("(11) 91234-5678", True), ("CPF 123.456.789-09", True),
+     ("SSN 123-45-6789", True), ("11010519491231002X", True),
+     ("8 912 тыс.", False), ("1 000 000 000", False), ("192.168.1.1", False), ("978 3 16 148410 0", False),
+     ("0532-123-45-67 benim", True),
      ("+90 532 123 45 67", True), ("kartım 4543-1234-5678-9010", True), ("0532.123.45.67", True),
      ("TR33 0006 1005 1978 6457 8413 26", True), ("2023 2024 2025 enflasyonu araştır", False),
      ("react@19 yenilikleri", False), ("1 000 000 000 won kaç lira", False), ("9789750718533 kimin", False),
@@ -2037,3 +2044,11 @@ def test_name_of_a_download_is_checked_when_it_is_known(tmp_path):
     eng = engine(tmp_path, deny=["Yaz(**/*.csv)"])
     assert not eng.may_write(DESKTOP / "a.csv")
     assert eng.may_write(DESKTOP / "a.pdf")
+
+
+def test_page_without_a_title_is_shown_in_the_language_of_the_user():
+    target = f"magaza.test: {UNTITLED}: düğme «Sepet»"
+    assert shown_target(ActionKind.INPUT, target) == target
+    use("en")
+    assert shown_target(ActionKind.INPUT, target) == f"magaza.test: {t(UNTITLED)}: button «Sepet»"
+    assert t(UNTITLED) != UNTITLED

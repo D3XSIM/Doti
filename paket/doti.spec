@@ -24,6 +24,7 @@ analysis = Analysis(
     datas=[
         (str(SOURCE / "doti" / "gui" / "web"), "doti/gui/web"),
         (str(SOURCE / "doti" / "gui" / "doti.ico"), "doti/gui"),
+        (str(SOURCE / "doti" / "languages"), "doti/languages"),
         (str(SOURCE / "doti" / "tools" / "run_command.ps1"), "doti/tools"),
         *collect_data_files("trafilatura"),
     ],
@@ -45,6 +46,7 @@ def program(name: str, console: bool) -> EXE:
         analysis.scripts,
         exclude_binaries=True,
         name=name,
+        contents_directory=f"_internal-{__version__}",  # paket/kurulum.iss: yeni sürüm eskisinin üstüne yazılmaz
         console=console,
         icon=str(SOURCE / "doti" / "gui" / "doti.ico"),
         upx=False,  # sıkıştırılmış program virüs sanılabiliyor

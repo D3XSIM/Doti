@@ -178,6 +178,13 @@ class SeenLinks:
         """
         self._keep(self._written, (url for url in _all_in(text) if page_key(url) not in self._own))
 
+    def take_over(self, saved: dict[str, Any], text: str) -> None:
+        """Eski sohbetten alıntı: orada görülmüş adresler. Modelin orada kendi yazdığı, burada da öyledir."""
+        there = SeenLinks()
+        there.restore(saved)
+        # has() "#" sonrasına bakmaz; orası da bilgi taşıyabilir
+        self.show(u for u in addresses_in(text) if (there.is_exact(u) if "#" in u else there.has(u)))
+
     def _keep(self, known: dict[str, str], urls: Iterable[str]) -> None:
         for url in urls:
             known.setdefault(page_key(url), url)

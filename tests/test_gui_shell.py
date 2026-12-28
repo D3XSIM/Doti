@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from hidden_desktop import run_hidden
 
+from doti.gui.shell import _DARK, _LIGHT, _background
 from doti.gui.single import SingleInstance
 
 _PAGE = """<!doctype html><meta charset="utf-8"><title>Deneme</title>
@@ -207,6 +208,14 @@ def pick(trial):
         picker.join(10)
     result["picked"] = [picked[0].samefile(page), picked[1]]  # biri kısa adla (RUNNER~1) yazılmış olabilir
 
+def paint(trial):
+    dark = "matchMedia('(prefers-color-scheme: dark)').matches"
+    result["themes"] = []
+    for theme in ("koyu", "açık", "sistem"):  # sayfa yeni temayı biraz sonra öğrenir
+        trial.shell.set_theme(theme)
+        is_dark = module._background(theme) == module._DARK
+        result["themes"].append(until(lambda: trial.ask(dark) == is_dark))
+
 def use_tray(trial):
     for item in list(trial.shell._tray.ContextMenuStrip.Items)[1:]:
         trial.gui(item.PerformClick)
@@ -214,7 +223,7 @@ def use_tray(trial):
 
 def use(trial):
     result["ports"] = [debug_ports(trial)]
-    for work in (talk, escape, open_menu, hide, notify, pick, use_tray):
+    for work in (talk, escape, open_menu, hide, notify, pick, paint, use_tray):
         work(trial)
 
 trial = Trial(use)
@@ -287,6 +296,11 @@ def test_opens_with_working_shortcuts(seen: dict) -> None:
     assert python_in_page == "undefined"  # pywebview'in nesnesi sayfaya konmadı
     assert keys == ["Ctrl+Alt+Esc", "Ctrl+Alt+N"]
     assert error == ""
+
+
+def test_chosen_theme_reaches_the_page(seen: dict) -> None:
+    assert seen["themes"] == [True, True, True]
+    assert [_background("koyu"), _background("açık")] == [_DARK, _LIGHT]
 
 
 def test_messages_arrive_whole_and_in_order(seen: dict) -> None:

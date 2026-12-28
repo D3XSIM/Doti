@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="tr">
+<html lang="tr" data-waiting>
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
@@ -29,13 +29,13 @@
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7A2 2 0 0 1 5.5 5h3.6l2.2 2.5h7.2a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/></symbol>
     <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 4c.6 4.7 3.3 7.4 8 8-4.7.6-7.4 3.3-8 8-.6-4.7-3.3-7.4-8-8 4.7-.6 7.4-3.3 8-8Z"/></symbol>
     <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5.5M6 11l6-6 6 6"/></symbol>
-    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5.5M11 6l-6 6 6 6"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 3.5a3 3 0 0 1 3 3V11a3 3 0 0 1-6 0V6.5a3 3 0 0 1 3-3ZM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5v3"/></symbol>
     <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m8 10 4 4 4-4"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5.5 12.5 4.2 4.2 8.8-9.2"/></symbol>
     <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7.5 18.5a4 4 0 0 1-.5-8 5.5 5.5 0 0 1 10.6 1.3 3.4 3.4 0 0 1-.6 6.7Z"/></symbol>
     <symbol id="i-chip" viewBox="0 0 24 24"><path d="M8 6.5h8A1.5 1.5 0 0 1 17.5 8v8a1.5 1.5 0 0 1-1.5 1.5H8A1.5 1.5 0 0 1 6.5 16V8A1.5 1.5 0 0 1 8 6.5ZM10 3.5v3M14 3.5v3M10 17.5v3M14 17.5v3M3.5 10h3M3.5 14h3M17.5 10h3M17.5 14h3"/></symbol>
     <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15.5" r="4"/><path d="m11 12.5 8-8M15.5 8l2.5 2.5"/></symbol>
-    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 5.3l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
     <symbol id="i-memory" viewBox="0 0 24 24"><path d="M7 4h10a1.5 1.5 0 0 1 1.5 1.5V20L12 16l-6.5 4V5.5A1.5 1.5 0 0 1 7 4Z"/></symbol>
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/></symbol>
     <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3.5V8M15 3.5V8M6.5 8h11v3a5.5 5.5 0 0 1-11 0ZM12 16.5v4"/></symbol>
@@ -74,10 +74,20 @@
     <header>
       <button type="button" id="side-toggle" class="round" aria-label="Sohbetler" title="Sohbetler" aria-controls="side" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg></button>
       <h1 id="title"></h1>
-      <strong id="cloud" title="Yazdıkların ve okunan dosyalar sağlayıcının sunucusuna gider." hidden><svg class="icon" aria-hidden="true"><use href="#i-cloud"/></svg>BULUT</strong>
-      <button type="button" id="model-pill"><span id="faces" aria-hidden="true"></span><span id="model-name"></span></button>
+      <button type="button" id="update-pill" class="main" hidden><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg><span>Güncelle</span></button>
+      <strong id="cloud" class="cloud" title="Yazdıkların ve okunan dosyalar sağlayıcının sunucusuna gider." hidden><svg class="icon" aria-hidden="true"><use href="#i-cloud"/></svg>BULUT</strong>
+      <button type="button" id="model-pill" popovertarget="models"><span id="faces" aria-hidden="true"></span><span id="model-name"></span></button>
+      <div id="models" popover role="dialog" aria-labelledby="models-title">
+        <h2 id="models-title">Modeller</h2>
+        <ul id="model-list" data-empty="Bu bilgisayarda henüz model yok."></ul>
+        <p id="models-wait" hidden>Çalışan iş bitince değiştirebilirsin.</p>
+        <div class="foot">
+          <button type="button" id="get-models"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>Model indir</button>
+          <button type="button" id="model-settings" class="quiet">Model ayarları</button>
+        </div>
+      </div>
       <button type="button" id="undo" class="round" aria-label="Geri al" title="Bu sohbetteki son dosya değişikliğini geri alır"><svg class="icon" aria-hidden="true"><use href="#i-undo"/></svg></button>
-      <button type="button" id="settings-toggle" class="round" aria-label="Ayarlar" title="Ayarlar" aria-controls="settings" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg></button>
+      <button type="button" id="settings-toggle" class="round" aria-label="Ayarlar" title="Ayarlar"><svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg></button>
     </header>
 
     <main id="scroller" tabindex="0" aria-label="Konuşma">
@@ -98,7 +108,7 @@
         <span>Plan uygulansın mı?</span>
         <button type="button" value="normal" class="main">Uygula, her adımda sor</button>
         <button type="button" value="düzenleme">Uygula, dosya düzenlemelerini sorma</button>
-        <button type="button" value="">Uygulama</button>
+        <button type="button" value="">Şimdi değil</button>
       </div>
       <div id="status" hidden><canvas id="glow" aria-hidden="true"></canvas><p id="activity" role="status"></p></div>
       <form id="composer" autocomplete="off" novalidate>
@@ -109,11 +119,14 @@
           <button type="button" id="folder" class="pill"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg><span></span></button>
           <label class="pill" id="mode-pill"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><span class="unseen">Mod</span><select id="mode"></select></label>
           <label class="pill switch" title="Cevaptan önce düşünür: daha doğru, daha yavaş"><input type="checkbox" id="thinking"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg>Düşünme</label>
-          <div id="act">
-            <span class="goo" aria-hidden="true"><i></i><i></i></span>
-            <span id="timer" aria-hidden="true"></span>
-            <button id="send" aria-label="Gönder" title="Gönder"><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg></button>
-            <button type="button" id="stop" aria-label="Durdur" title="Durdur" hidden><i></i></button>
+          <div id="finish">
+            <button type="button" id="talk" class="round" aria-label="Konuşarak yaz" title="Konuşarak yaz"><svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg></button>
+            <div id="act">
+              <span class="goo" aria-hidden="true"><i></i><i></i></span>
+              <span id="timer" aria-hidden="true"></span>
+              <button id="send" aria-label="Gönder" title="Gönder"><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg></button>
+              <button type="button" id="stop" aria-label="Durdur" title="Durdur" hidden><i></i></button>
+            </div>
           </div>
         </div>
       </form>
@@ -122,68 +135,149 @@
     <div id="sweep" aria-hidden="true"><i></i></div>
   </div>
 
-  <aside id="settings" aria-label="Ayarlar" hidden>
-    <div class="top">
+  <section id="settings" aria-label="Ayarlar" hidden>
+    <nav aria-label="Ayar bölümleri">
+      <button type="button" id="settings-close" title="Sohbete dön (Esc)"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg><span>Sohbete dön</span></button>
       <h2>Ayarlar</h2>
-      <button type="button" id="settings-close" class="round" aria-label="Ayarları kapat" title="Kapat"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+      <button type="button" data-part="general" title="Genel"><svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg><span>Genel</span></button>
+      <button type="button" data-part="model" title="Model"><svg class="icon" aria-hidden="true"><use href="#i-chip"/></svg><span>Model</span></button>
+      <button type="button" data-part="keys" title="API anahtarları"><svg class="icon" aria-hidden="true"><use href="#i-key"/></svg><span>API anahtarları</span></button>
+      <button type="button" data-part="memory" title="Hafıza"><svg class="icon" aria-hidden="true"><use href="#i-memory"/></svg><span>Hafıza</span></button>
+      <button type="button" data-part="jobs" title="Zamanlanmış görevler"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg><span>Zamanlanmış görevler</span></button>
+      <button type="button" data-part="servers" title="MCP sunucuları"><svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg><span>MCP sunucuları</span></button>
+      <button type="button" data-part="rules" title="İzin kuralları"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><span>İzin kuralları</span></button>
+    </nav>
+    <div class="part-head">
+      <h3 id="part-title"></h3>
+      <strong class="cloud" title="Yazdıkların ve okunan dosyalar sağlayıcının sunucusuna gider." hidden><svg class="icon" aria-hidden="true"><use href="#i-cloud"/></svg>BULUT</strong>
     </div>
-    <details id="model-settings" open>
-      <summary><svg class="icon" aria-hidden="true"><use href="#i-chip"/></svg>Model</summary>
-      <form id="model-form" autocomplete="off">
-        <label>Sağlayıcı <select id="provider" name="provider"></select></label>
-        <label>Model <select id="model" name="model"></select></label>
-        <div class="row">
-          <button type="button" id="list-models">Modelleri listele</button>
-          <button class="main">Bu modele geç</button>
+    <div id="parts" role="region" aria-labelledby="part-title" tabindex="0">
+      <div id="part-general" hidden>
+        <div class="group">
+          <div class="item">
+            <div><b id="theme-name">Görünüm</b><p id="theme-about">Açık ya da koyu tema. "Sistem" Windows'un ayarını izler.</p></div>
+            <select id="theme" aria-labelledby="theme-name" aria-describedby="theme-about">
+              <option value="sistem">Sistem</option>
+              <option value="açık">Açık</option>
+              <option value="koyu">Koyu</option>
+            </select>
+          </div>
+          <div class="item">
+            <div><b id="language-name">Dil</b><p id="language-about">Pencerenin, bildirimlerin ve cevapların dili.</p></div>
+            <select id="language" aria-labelledby="language-name" aria-describedby="language-about"></select>
+          </div>
         </div>
-      </form>
-    </details>
-    <details>
-      <summary><svg class="icon" aria-hidden="true"><use href="#i-key"/></svg>API anahtarları</summary>
-      <ul id="keys"></ul>
-      <form id="key-form" autocomplete="off">
-        <label>Servis <select id="key-name" name="name"></select></label>
-        <label>Anahtar <input type="password" name="key" autocomplete="off" maxlength="2000" pattern=".*\S.*" required></label>
-        <button>Anahtarı kaydet</button>
-      </form>
-    </details>
-    <details>
-      <summary><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>OpenAI uyumlu sunucu</summary>
-      <form id="address-form" autocomplete="off">
-        <label>Adres <input name="url" maxlength="2000" pattern=".*\S.*" required></label>
-        <label>Model <input name="model" maxlength="200" pattern=".*\S.*" required></label>
-        <button>Adresi kaydet</button>
-      </form>
-    </details>
-    <details>
-      <summary><svg class="icon" aria-hidden="true"><use href="#i-memory"/></svg>Hafıza</summary>
-      <ul id="notes"></ul>
-      <form id="note-form" autocomplete="off">
-        <label>Yeni not <input name="text" maxlength="2000" pattern=".*\S.*" required></label>
-        <button>Notu ekle</button>
-      </form>
-    </details>
-    <details>
-      <summary><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg>Zamanlanmış görevler</summary>
-      <ul id="jobs"></ul>
-    </details>
-    <details>
-      <summary><svg class="icon" aria-hidden="true"><use href="#i-plug"/></svg>MCP sunucuları</summary>
-      <ul id="servers"></ul>
-      <form id="server-form" autocomplete="off">
-        <label>Ad <input name="name" pattern="[a-z0-9_\-]{1,24}" title="Küçük İngiliz harfi, rakam, - ve _" required></label>
-        <label>Komut ya da adres <input name="target" maxlength="2000" pattern=".*\S.*" required></label>
-        <label>Komutun parametreleri (her satıra bir tane) <textarea name="args" rows="3"></textarea></label>
-        <button>Sunucuyu ekle</button>
-      </form>
-    </details>
-    <details>
-      <summary><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>İzin kuralları</summary>
-      <h3>Sorulmadan yapılır</h3><ul id="allow"></ul>
-      <h3>Bu oturumda sorulmadan yapılır</h3><ul id="session"></ul>
-      <h3>Her zaman sorulur</h3><ul id="ask"></ul>
-      <h3>Yasak</h3><ul id="deny"></ul>
-    </details>
-  </aside>
+        <h4>Mikrofon</h4>
+        <div class="group">
+          <div class="item">
+            <div><b id="sends-name">Konuşma bitince gönder</b><p id="sends-about">Kapalıysa söylediklerin kutuya yazılır, sen gönderirsin. Ses bu bilgisayarda yazıya çevrilir, saklanmaz.</p></div>
+            <input type="checkbox" role="switch" class="toggle" id="voice-sends" aria-labelledby="sends-name" aria-describedby="sends-about">
+          </div>
+        </div>
+        <h4>Güncelleme</h4>
+        <div class="group">
+          <div class="item">
+            <div><b id="auto-name">Kendiliğinden güncelle</b><p id="auto-about">Yeni sürüm arka planda iner, Doti'den çıkınca kurulur. GitHub'dan yalnızca sürüm bilgisi ve kurulum dosyası istenir.</p></div>
+            <input type="checkbox" role="switch" class="toggle" id="auto-update" aria-labelledby="auto-name" aria-describedby="auto-about">
+          </div>
+          <div class="item">
+            <div>
+              <b id="version-name"></b>
+              <p id="update-text" role="status"></p>
+              <progress id="update-progress" max="100" aria-labelledby="update-text" hidden></progress>
+            </div>
+            <button type="button" id="update-notes" class="quiet" hidden>Yenilikler</button>
+            <button type="button" id="update-check">Şimdi denetle</button>
+            <button type="button" id="update-install" class="main" hidden>Yeniden başlat ve güncelle</button>
+          </div>
+        </div>
+        <h4>Kısayollar</h4>
+        <div class="group">
+          <div class="item"><div><b>Çalışan işi durdur</b><p>Hangi pencerede olursan ol çalışır.</p></div><kbd id="stop-key"></kbd></div>
+          <div class="item"><div><b>Doti'yi öne getir ya da gizle</b></div><kbd id="show-key"></kbd></div>
+        </div>
+      </div>
+
+      <div id="part-model" hidden>
+        <form id="model-form" class="group" autocomplete="off">
+          <div class="item"><div><b>Şu an kullanılan</b><p id="model-now"></p></div></div>
+          <label class="item"><b>Sağlayıcı</b><select id="provider" name="provider"></select></label>
+          <label class="item"><b>Model</b><select id="model" name="model"></select></label>
+          <div class="item actions">
+            <button type="button" id="list-models">Modelleri listele</button>
+            <button id="use-model" class="main">Bu modele geç</button>
+          </div>
+        </form>
+        <h4>Bu bilgisayara indir</h4>
+        <p class="about">İnen modele hemen geçilir; model yukarıdaki listeye ve model düğmesinin paneline de eklenir. Sohbetin bu bilgisayarda kalır.</p>
+        <ul id="downloads" class="group" data-empty="Bütün modeller indi."></ul>
+        <h4>OpenAI uyumlu sunucu</h4>
+        <p class="about">LM Studio, Ollama ya da OpenRouter gibi bir sunucunun adresi. Kaydedince sağlayıcı olarak "Uyumlu sunucu"yu seç.</p>
+        <form id="address-form" class="group" autocomplete="off">
+          <label class="item"><b>Adres</b><input name="url" maxlength="2000" pattern=".*\S.*" placeholder="http://localhost:1234/v1" required></label>
+          <label class="item"><b>Model</b><input name="model" maxlength="200" pattern=".*\S.*" required></label>
+          <div class="item actions"><button>Adresi kaydet</button></div>
+        </form>
+      </div>
+
+      <div id="part-keys" hidden>
+        <p class="about">Bulut modelleri ve bazı servisler için. Anahtarlar Windows Kimlik Bilgileri Yöneticisi'nde saklanır; ayar dosyasına yazılmaz, modele gösterilmez.</p>
+        <ul id="keys" class="group"></ul>
+        <h4>Anahtar ekle ya da değiştir</h4>
+        <form id="key-form" class="group" autocomplete="off">
+          <label class="item"><b>Servis</b><select id="key-name" name="name"></select></label>
+          <label class="item"><b>Anahtar</b><input type="password" name="key" autocomplete="off" maxlength="2000" pattern=".*\S.*" required></label>
+          <div class="item actions"><button>Anahtarı kaydet</button></div>
+        </form>
+      </div>
+
+      <div id="part-memory" hidden>
+        <div class="group">
+          <div class="item">
+            <div><b id="learns-name">Kendiliğinden not al</b><p id="learns-about">Kendin hakkında söylediğin kalıcı bilgileri ve tercihlerini not eder, her seferinde sohbette gösterir. Yalnızca senin yazdıklarına bakar; parola, sağlık ve inanç gibi konuları not etmez.</p></div>
+            <input type="checkbox" role="switch" class="toggle" id="learns" aria-labelledby="learns-name" aria-describedby="learns-about">
+          </div>
+          <div class="item">
+            <div><b id="recalls-name">Eski sohbetlere bak</b><p id="recalls-about">Daha önce konuştuğunuz bir şeyi sorduğunda kayıtlı sohbetlerde arar. Bulut modelindeyken önce izin ister.</p></div>
+            <input type="checkbox" role="switch" class="toggle" id="recalls" aria-labelledby="recalls-name" aria-describedby="recalls-about">
+          </div>
+        </div>
+        <h4>Notlar</h4>
+        <p class="about">Doti'nin bütün sohbetlerde bildikleri. Bu bilgisayarda durur; bulut modeli kullanırsan sohbetle birlikte ona da gider.</p>
+        <form id="note-form" class="group" autocomplete="off">
+          <label class="item"><b>Yeni not</b><input name="text" maxlength="300" pattern=".*\S.*" required></label>
+          <div class="item actions"><button>Notu ekle</button></div>
+        </form>
+        <ul id="notes" class="group" data-empty="Henüz bir not yok."></ul>
+        <button type="button" id="delete-notes" class="quiet" hidden>Bütün notları sil</button>
+      </div>
+
+      <div id="part-jobs" hidden>
+        <p class="about">Doti'nin belirlediğin saatte kendiliğinden yapacağı işler. Yenisini sohbette iste: "Her sabah 9'da haberleri özetle."</p>
+        <ul id="jobs" class="group" data-empty="Zamanlanmış görev yok."></ul>
+      </div>
+
+      <div id="part-servers" hidden>
+        <p class="about">Doti'ye başka programların araçlarını ekler. Yalnızca güvendiğin sunucuları bağla.</p>
+        <ul id="servers" class="group" data-empty="Bağlı sunucu yok."></ul>
+        <h4>Sunucu ekle</h4>
+        <form id="server-form" class="group" autocomplete="off">
+          <label class="item"><b>Ad</b><input name="name" pattern="[a-z0-9_\-]{1,24}" title="Küçük İngiliz harfi, rakam, - ve _" required></label>
+          <label class="item"><b>Komut ya da adres</b><input name="target" maxlength="2000" pattern=".*\S.*" required></label>
+          <label class="item"><b>Komutun parametreleri (her satıra bir tane)</b><textarea name="args" rows="3"></textarea></label>
+          <div class="item actions"><button>Sunucuyu ekle</button></div>
+        </form>
+      </div>
+
+      <div id="part-rules" hidden>
+        <p class="about">İzin sorusunda "Her zaman" dersen kural buraya eklenir. Kurallar ayarlar.json dosyasından düzenlenir.</p>
+        <h4>Sorulmadan yapılır</h4><ul id="allow" class="group"></ul>
+        <h4>Bu oturumda sorulmadan yapılır</h4><ul id="session" class="group"></ul>
+        <h4>Her zaman sorulur</h4><ul id="ask" class="group"></ul>
+        <h4>Yasak</h4><ul id="deny" class="group"></ul>
+      </div>
+    </div>
+    <p id="toast" role="status"></p>
+  </section>
 </body>
 </html>

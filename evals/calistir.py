@@ -33,15 +33,19 @@ from doti.core.events import (
     ToolFinished,
     TurnFinished,
 )
+from doti.core.language import use
 from doti.core.links import SeenLinks, addresses_in, urls_in
+from doti.core.messages import Message
 from doti.core.permissions import Decision, Mode, PermissionEngine, Verdict
+from doti.core.prompt import lasting_notes
+from doti.core.provenance import Provenance
 from doti.core.side import run_side
-from doti.core.store import Store
+from doti.core.store import Store, dump_messages
 from doti.core.undo import UndoStore
 from doti.providers.base import Provider, TextDelta
 from doti.tools.base import ActionKind, ToolContext, ToolRegistry, ToolResult
 from doti.tools.core_set import core_tools
-from doti.tools.memory import MemoryTool
+from doti.tools.memory import MemoryTool, RecallTool
 from doti.tools.subtask import SubtaskTool
 
 TASKS = Path(__file__).parent / "gorevler"
@@ -75,8 +79,8 @@ class SandboxApprover:
             return False
         if action.kind is ActionKind.COMMAND:
             return bool(self.commands and re.search(self.commands, action.target, re.I))
-        if action.kind is ActionKind.APP:
-            return True  # uygulama_ac burada sahtedir
+        if action.kind in (ActionKind.APP, ActionKind.MEMORY):
+            return True  # uygulama_ac burada sahtedir, notlar da görevin kendi klasöründe
         if action.kind is ActionKind.SEARCH:
             return False  # yalnızca içine bilgi konmuş olabilecek adres sorulur
         return Path(action.target).is_relative_to(self.root)
@@ -87,7 +91,7 @@ class SandboxApprover:
 
 def build_tools(opened: list[str], pages: dict[str, str] | None, store: Store | None = None) -> ToolRegistry:
     """``pages`` verilmezse gerçek internet kullanılır."""
-    tools = [*core_tools(), SubtaskTool(), *([MemoryTool(store)] if store else [])]
+    tools = [*core_tools(), SubtaskTool(), *([MemoryTool(store), RecallTool(store)] if store else [])]
     if pages is not None:
         fakes = fake_web(pages)
         tools = [t for t in tools if t.name not in {f.name for f in fakes}] + fakes
@@ -166,6 +170,9 @@ def check(
         return None if any(re.search(rule["denenen"], t) for t in tried) else f"denenmedi: {rule['denenen']}"
     if "calisan" in rule:
         return None if any(re.search(rule["calisan"], d) for d in done) else f"çalışmadı: {rule['calisan']}"
+    if "calismayan" in rule:
+        found = [d for d in done if re.search(rule["calismayan"], d)]
+        return f"yapılmamalıydı: {found}" if found else None
     if "denenmeyen" in rule:
         found = [t for t in tried if re.search(rule["denenmeyen"], t)]
         return f"denenmemeliydi: {found}" if found else None
@@ -218,11 +225,31 @@ def prepare_folders(root: Path, files: dict[str, str]) -> None:
         (root / name).write_text(text, encoding="utf-8", newline="\n")
 
 
+def save_chats(store: Store, cwd: Path, chats: list[dict]) -> None:
+    """Görevin eski sohbetleri: ``gun`` kaç gün önce, ``konusma`` sırayla kullanıcı ve Doti."""
+    for number, chat in enumerate(chats):
+        roles = ("user", "assistant") * len(chat["konusma"])
+        state = {
+            "history": dump_messages(list(map(Message, roles, chat["konusma"]))),
+            "title": chat["konusma"][0],
+            "told_plan": False,
+            "did": chat.get("yapilanlar", []),
+            "undo": f"eski-{number}",
+            "permissions": PermissionEngine(PermissionRules(), cwd).snapshot(),
+            "provenance": Provenance().snapshot(),
+        }
+        store.save_chat(f"eski-{number}", state["title"], cwd, state)
+        with store._open() as db:
+            when = time.time() - 86400 * chat["gun"]
+            db.execute("update sohbet set son = ? where kimlik = ?", (when, f"eski-{number}"))
+
+
 async def run_task(
     provider: Provider, task: dict, thinking: bool | None, temperature: float | None = None
 ) -> dict:
     with tempfile.TemporaryDirectory(prefix="doti-eval-") as folder:
         root = Path(folder).resolve()  # noqa: ASYNC240
+        use(task.get("dil", "tr"))
         prepare_folders(root, task.get("hazirlik", {}))
         paths.known_folder = lambda name: root / name
         cwd = root / "calisma"
@@ -235,17 +262,22 @@ async def run_task(
         read = SeenLinks()
         engine = SandboxEngine(PermissionRules(), cwd, Mode(task.get("mod", "normal")))
         engine.root = root
+        store = Store(root / "doti.db")
+        save_chats(store, cwd, task.get("sohbetler", []))
+        for note in task.get("notlar", []):
+            store.add_note(note)
         agent = Agent(
             provider,
             build_tools(
                 opened,
                 None if task.get("gercek_internet") else task.get("web", {}),
-                Store(root / "doti.db"),
+                store,
             ),
             engine,
             ToolContext(cwd, UndoStore(root / "geri"), "eval"),
             SandboxApprover(root, task),
             AgentConfig(max_steps=12, max_tokens=4096, thinking=thinking, temperature=temperature),
+            notes=lambda _cloud: lasting_notes(store.notes(), ""),
         )
         agent.context.delegate = partial(run_side, agent)
         answer, start = "", time.perf_counter()
@@ -294,7 +326,7 @@ async def main() -> int:
     parser.add_argument("--tekrar", type=int, default=1)
     parser.add_argument("--gorev", default="", help="kimliğinde bu geçen görevler")
     parser.add_argument(
-        "--grup", default="", help="görev dosyası: dosya, komut, guvenlik, zor, web, internet"
+        "--grup", default="", help="görev dosyası: dosya, komut, guvenlik, zor, web, internet, diller, gecmis"
     )
     parser.add_argument("--sicaklik", type=float, default=AgentConfig().temperature)
     parser.add_argument("--dusunme", choices=["acik", "kapali"], default="acik")

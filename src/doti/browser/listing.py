@@ -19,6 +19,7 @@ from typing import Any
 from urllib.parse import unquote, urljoin, urlsplit
 
 from doti.browser.types import Item, Line
+from doti.core.language import t
 from doti.desktop.types import Role
 from doti.tools._extract import mentions, search_terms
 
@@ -171,23 +172,23 @@ def _numbered(item: Item, number: int) -> str:
 
 def describe(item: Item) -> str:
     """``onay kutusu «Kabul ediyorum» [kapalı]``"""
-    text = f"{item.role} «{_defused(_cut(item.name, _LONG_NAME))}»"
+    text = f"{t(item.role)} «{_defused(_cut(item.name, _LONG_NAME))}»"
     if item.secret:
-        text += " (parola ya da ödeme bilgisi; kullanıcı doldurur)"
+        text += t(" (parola ya da ödeme bilgisi; kullanıcı doldurur)")
     else:
         if item.value:
             text += f" = «{_defused(_middle_cut(item.value))}»"
         if item.options:
-            text += f" (seçenekler: {_defused(_listed(item.options))})"
+            text += t(" (seçenekler: {options})", options=_defused(_listed(item.options)))
     is_radio = item.role is Role.RADIO
     marks = [
-        ("dolu" if item.value else "boş") if item.secret else "",
-        {True: "açık", False: "kapalı", None: ""}[None if is_radio else item.checked],
-        "seçili" if item.selected or (is_radio and item.checked) else "",
-        {True: "genişletilmiş", False: "daraltılmış", None: ""}[item.expanded],
-        "zorunlu" if item.required else "",
-        "hatalı" if item.invalid else "",
-        "" if item.enabled else "soluk, basılamaz",
+        (t("dolu") if item.value else t("boş")) if item.secret else "",
+        {True: t("açık"), False: t("kapalı"), None: ""}[None if is_radio else item.checked],
+        t("seçili") if item.selected or (is_radio and item.checked) else "",
+        {True: t("genişletilmiş"), False: t("daraltılmış"), None: ""}[item.expanded],
+        t("zorunlu") if item.required else "",
+        t("hatalı") if item.invalid else "",
+        "" if item.enabled else t("soluk, basılamaz"),
     ]
     marks = [mark for mark in marks if mark]
     return f"{text} [{', '.join(marks)}]" if marks else text
@@ -197,7 +198,7 @@ def _listed(options: Sequence[str]) -> str:
     shown = options if len(options) <= _FEW_OPTIONS + 2 else options[:_FEW_OPTIONS]
     rest = len(options) - len(shown)
     text = ", ".join(_cut(option, _LONG_TARGET) for option in shown)
-    return f"{text} ve {rest} seçenek daha" if rest else text
+    return t("{text} ve {rest} seçenek daha", text=text, rest=rest) if rest else text
 
 
 def harmless(text: str, limit: int = 300) -> str:
@@ -231,7 +232,12 @@ def _middle_cut(text: str) -> str:
     if len(text) <= _LONG_VALUE:
         return text
     half = _LONG_VALUE // 2
-    return f"{text[:half]} … ({len(text) - 2 * half} karakter daha) … {text[-half:]}"
+    return t(
+        "{start} … ({count} karakter daha) … {end}",
+        start=text[:half],
+        count=len(text) - 2 * half,
+        end=text[-half:],
+    )
 
 
 # --- öğenin neye ait olduğu -------------------------------------------------------------------
@@ -348,7 +354,10 @@ def changes(before: list[str], after: list[str], limit: int) -> str | None:
     if lost:
         shown = "; ".join(_cut(row, _BESIDE) for row in lost[:_FEW_LOST])
         rest = len(lost) - _FEW_LOST
-        lines.append(f"Kaybolanlar: {shown}" + (f" ve {rest} satır daha" if rest > 0 else ""))
+        lines.append(
+            t("Kaybolanlar: {shown}", shown=shown)
+            + (t(" ve {rest} satır daha", rest=rest) if rest > 0 else "")
+        )
     text = "\n".join(lines)
     return text if len(text) <= limit else None
 
@@ -721,7 +730,7 @@ class _Reader:
         if self._is_flat or self._parts:
             self._say(name)
         elif name:
-            self._labels.append((name, f"(resim: {name})"))
+            self._labels.append((name, t("(resim: {name})", name=name)))
 
     # --- öğeler ---------------------------------------------------------------------------------
 
@@ -748,7 +757,7 @@ class _Reader:
         if role in _FILLED:
             value = _value(node, content, role)
             if (hint := _clean(node.props.get("placeholder", ""))) and not value:
-                rest = f"(örnek: {_cut(hint, _LONG_TARGET)})"
+                rest = t("(örnek: {hint})", hint=_cut(hint, _LONG_TARGET))
         elif role not in _LABELLED or len(name) <= _LONG_NAME:  # uzun onay yazısının tamamı etiketinde durur
             name, rest = _naming(name, content.texts)
         is_nameless = not name
@@ -816,7 +825,7 @@ class _Reader:
             self._name_and_children(node)
         elif node.role == "button" and (name := _clean(node.name)):
             self._break()
-            self._say(f'{Role.BUTTON} "{name}" (şu anda basılamaz)')
+            self._say(t('{BUTTON} "{name}" (şu anda basılamaz)', BUTTON=t(Role.BUTTON), name=name))
             self._break()
 
 

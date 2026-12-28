@@ -41,6 +41,13 @@ def test_chats_are_listed_per_folder_newest_first(store, tmp_path, monkeypatch):
     assert store.delete_chats() == 2
 
 
+def test_chats_saved_in_the_same_instant_keep_their_order(store, tmp_path, monkeypatch):
+    monkeypatch.setattr(store_module.time, "time", lambda: 1_000_000.0)
+    for name in ("a", "b", "c", "a"):
+        store.save_chat(name, name, tmp_path, {})
+    assert [chat.id for chat in store.chats()] == ["a", "c", "b"]
+
+
 def test_old_chats_are_forgotten_and_deleted_text_leaves_the_file(store, tmp_path, monkeypatch):
     store.save_chat("eski", "benzersizbaslik", tmp_path, {"history": ["benzersizmetin"]})
     now = store_module.time.time()
@@ -65,6 +72,48 @@ def test_notes(store):
     assert store.add_note("yeni").number > MAX_NOTES  # silinen numara başka nota verilmez
     with pytest.raises(StoreError):
         store.add_note("a" * 301)
+
+
+def test_undoing_a_note_leaves_later_changes_alone(store):
+    note = store.add_note("Öğretmen.", learned=True)
+    store.change_note(note.number, "Lisede öğretmen.")
+    assert not store.undo_note(note.number, "Öğretmen.", "") and len(store.notes()) == 1
+    assert store.undo_note(note.number, "Lisede öğretmen.", "Öğretmen.")
+    assert store.notes()[0].text == "Öğretmen."
+    assert store.undo_note(note.number, "Öğretmen.", "") and store.notes() == []
+    assert not store.undo_note(note.number, "Öğretmen.", "")
+
+
+def test_a_note_cannot_become_a_copy_of_another(store):
+    store.add_note("Kısa yaz.")
+    other = store.add_note("Uzun yaz.")
+    with pytest.raises(StoreError, match="#1"):
+        store.change_note(other.number, "kısa yaz.")
+    assert store.change_note(other.number, "Uzun  yaz.") and len(store.notes()) == 2
+
+
+def test_notes_can_be_changed_and_deleted_at_once(store):
+    learned = store.add_note("Ankara'da yaşıyor.", learned=True)
+    assert learned.learned and learned.when is not None
+    assert store.change_note(learned.number, " İzmir'de\nyaşıyor. ")
+    assert [(n.number, n.text, n.learned) for n in store.notes()] == [(1, "İzmir'de yaşıyor.", False)]
+    assert not store.change_note(99, "yok")
+    with pytest.raises(StoreError):
+        store.change_note(1, " ")
+    store.add_note("ikinci")
+    assert store.delete_notes() == 2 and store.notes() == []
+
+
+def test_notes_of_an_older_version_are_kept(tmp_path):
+    store = Store(tmp_path / "eski.db")
+    store.add_note("eski not")
+    with sqlite3.connect(store.path) as db:
+        db.execute("alter table hafiza drop column zaman")
+        db.execute("alter table hafiza drop column ogrenildi")
+    db.close()
+    [note] = Store(store.path).notes()
+    assert (note.text, note.when, note.learned) == ("eski not", None, False)
+    assert Store(store.path).add_note("yeni").when is not None
 
 
 def test_instructions_are_accepted_per_content(store, tmp_path):
@@ -105,3 +154,11 @@ def test_newer_or_broken_file_is_not_touched(tmp_path):
     with pytest.raises(StoreError, match="kullanılamadı"):
         Store(broken)
     assert broken.read_bytes().startswith(b"bu bir")
+
+
+def test_two_saves_in_one_clock_tick_differ(tmp_path, monkeypatch):
+    """Öteki pencerenin kaydı bu farktan anlaşılıyor; Windows saati 15 ms adımla ilerler."""
+    store = Store(tmp_path / "doti.db")
+    monkeypatch.setattr("doti.core.store.time.time", lambda: 1_800_000_000.0)
+    moments = [store.save_chat("a", "sohbet", tmp_path, {}) for _ in range(3)]
+    assert len(set(moments)) == 3 and store.saved_at("a") == moments[-1]

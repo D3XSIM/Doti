@@ -9,8 +9,10 @@ from dataclasses import dataclass
 import httpx
 
 from doti.core.events import ApprovalRequest
+from doti.core.language import decimal, later, t
 from doti.core.messages import Message
-from doti.core.prompt import PLAN_NOTE, PLAN_OFF_NOTE
+from doti.core.permissions import shown_target
+from doti.core.prompt import without_own_notes
 from doti.tools.base import ActionKind
 
 # Model ya da bir dosya, ekrana sahte onay penceresi çizebilecek terminal kodları yazamasın.
@@ -30,11 +32,11 @@ _MAX_MARKS = 2  # bir harfe binen işaret; fazlası üst satırları karalayıp 
 _SITE = re.compile(r"""https?:[/\\]{2}[^\s"'`<>|;/\\?#]+""", re.IGNORECASE)
 
 FINISH_NOTES = {
-    "adım_sınırı": "Adım sınırına ulaşıldı. Devam etmek için “devam et” yaz.",
-    "döngü": "Model aynı yerde döndüğü için durduruldu.",
-    "bütçe": "Bulut token sınırında duruldu.",
+    "adım_sınırı": later("Adım sınırına ulaşıldı. Devam etmek için “devam et” yaz."),
+    "döngü": later("Model aynı yerde döndüğü için durduruldu."),
+    "bütçe": later("Bulut token sınırında duruldu."),
 }
-BYPASS_WARNING = (
+BYPASS_WARNING = later(
     "Bu modda dosya silme ve komut çalıştırma dahil işler sorulmadan yapılır; yalnızca çok "
     "riskli ya da isteğinde görünmeyen birkaç durumda sorulur. "
     "Küçük modeller hata yapabilir. Reddetme kuralların geçerli kalır ama bir komut, "
@@ -86,13 +88,16 @@ def spoken(message: Message) -> str:
         return ""
     text = message.text
     if message.role == "user":
-        for note in (PLAN_NOTE, PLAN_OFF_NOTE):
-            text = text.removeprefix(f"{note}\n\n")
+        text = without_own_notes(text)
     return clean(text).strip()
 
 
 def token_question(used_tokens: int, limit: int) -> str:
-    return f"Bu oturumda buluta {used_tokens:,} token gitti (sınır {limit:,}).".replace(",", ".")
+    return t(
+        "Bu oturumda buluta {used} token gitti (sınır {limit}).",
+        used=decimal(f"{used_tokens:,}"),
+        limit=decimal(f"{limit:,}"),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,11 +121,13 @@ def cards(request: ApprovalRequest) -> list[Card]:
     for summary in dict.fromkeys(a.summary for a in request.actions):
         actions = [a for a in request.actions if a.summary == summary]
         folder = next((a.cwd for a in actions if a.kind is ActionKind.COMMAND and a.cwd), None)
+        told = "\n".join(a.detail for a in actions if a.kind is ActionKind.MEMORY)  # "Şimdiki not: …"
+        aims = [a for a in actions if a.kind is not ActionKind.MEMORY or a.detail or a.target not in told]
         found.append(
             Card(
-                kinds=list(dict.fromkeys(a.kind.value for a in actions)),
+                kinds=list(dict.fromkeys(t(a.kind) for a in actions)),
                 summary=visible(summary),
-                targets=list(dict.fromkeys(visible(a.target) for a in actions)),
+                targets=list(dict.fromkeys(visible(shown_target(a.kind, a.target)) for a in aims)),
                 beside=[visible(text) for text in dict.fromkeys(a.beside for a in actions if a.beside)],
                 folder=visible(str(folder)) if folder else "",
                 hosts=list(dict.fromkeys(host for a in actions for host in _real_hosts(a.target))),
@@ -134,8 +141,11 @@ def warnings(request: ApprovalRequest) -> list[str]:
     found = [clean(request.reason)] if request.reason else []
     if request.foreign:
         found.append(
-            f"Dikkat: «{visible(request.foreign)}» senin mesajlarında yok, okunan bir metinde geçiyor."
+            t(
+                "Dikkat: «{foreign}» senin mesajlarında yok, okunan bir metinde geçiyor.",
+                foreign=visible(request.foreign),
+            )
         )
     elif request.unasked:
-        found.append("Dikkat: bu iş isteğinde görünmüyor, model yine de yapmak istiyor.")
+        found.append(t("Dikkat: bu iş isteğinde görünmüyor, model yine de yapmak istiyor."))
     return found

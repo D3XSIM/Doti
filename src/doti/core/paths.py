@@ -13,24 +13,26 @@ import re
 import unicodedata
 from collections.abc import Callable, Collection
 from ctypes import wintypes
+from functools import cache
 from pathlib import Path
 from uuid import UUID
 
+from doti.core.language import LANGUAGES, Language, current, later, t, texts
 from doti.tools.base import ToolError
 
 _HOME = "~"
 
 # Görünen ad -> (Windows bilinen klasör kimliği, sorgu başarısız olursa kullanılacak ad)
-_KNOWN_FOLDERS = {
-    "Masaüstü": ("B4BFCC3A-DB2C-424C-B029-7FE99A87C641", "Desktop"),
-    "Belgeler": ("FDD39AD0-238F-46AF-ADB4-6C85480369C7", "Documents"),
-    "İndirilenler": ("374DE290-123F-4565-9164-39C4925E467B", "Downloads"),
-    "Resimler": ("33E28130-4E1E-4676-835A-98395C3BC3BB", "Pictures"),
-    "Müzik": ("4BD8D571-6D19-48D3-BE97-422220080E43", "Music"),
-    "Videolar": ("18989B1D-99B5-455B-841C-AB7C74E4DDFC", "Videos"),
+KNOWN_FOLDERS = {
+    later("Masaüstü"): ("B4BFCC3A-DB2C-424C-B029-7FE99A87C641", "Desktop"),
+    later("Belgeler"): ("FDD39AD0-238F-46AF-ADB4-6C85480369C7", "Documents"),
+    later("İndirilenler"): ("374DE290-123F-4565-9164-39C4925E467B", "Downloads"),
+    later("Resimler"): ("33E28130-4E1E-4676-835A-98395C3BC3BB", "Pictures"),
+    later("Müzik"): ("4BD8D571-6D19-48D3-BE97-422220080E43", "Music"),
+    later("Videolar"): ("18989B1D-99B5-455B-841C-AB7C74E4DDFC", "Videos"),
 }
 
-# Anahtarlar ``fold`` edilmiş haldedir.
+# Doti'nin o anki dilindeki adlara ek olarak her zaman tanınanlar. Anahtarlar ``fold`` edilmiş haldedir.
 _ALIASES = {
     "masaustu": "Masaüstü",
     "masaustum": "Masaüstü",
@@ -101,7 +103,7 @@ def fold(text: str) -> str:
 
 def known_folder(name: str) -> Path:
     """``Masaüstü`` gibi bir adın gerçek yeri; OneDrive'a taşınmışsa orası."""
-    guid, fallback = _KNOWN_FOLDERS[name]
+    guid, fallback = KNOWN_FOLDERS[name]
     pointer = ctypes.c_void_p()
     status = _shell32.SHGetKnownFolderPath(
         UUID(guid).bytes_le, _KF_FLAG_DONT_VERIFY, None, ctypes.byref(pointer)
@@ -114,17 +116,49 @@ def known_folder(name: str) -> Path:
         _ole32.CoTaskMemFree(pointer)
 
 
-def alias_folder(segment: str) -> Path | None:
-    """Tek bir yol parçası bilinen bir klasörün adıysa o klasör."""
-    name = _ALIASES.get(fold(segment))
+def alias_folder(segment: str, *, spoken: bool = True) -> Path | None:
+    """Tek bir yol parçası bilinen bir klasörün adıysa o klasör.
+
+    ``spoken=False``: yalnızca her dilde tanınan adlar. Ayarlarda yazan yol böyle çözülür; yoksa bir
+    izin ya da yasak, Doti'nin dili değişince başka bir klasörü gösterirdi.
+    """
+    wanted = fold(segment)
+    name = _ALIASES.get(wanted) or (_spoken_folders(current()).get(wanted) if spoken else None)
     if name is None:
         return None
     return Path.home() if name == _HOME else known_folder(name)
 
 
-def resolve_path(text: str, cwd: Path) -> Path:
+@cache
+def _spoken_folders(language: Language) -> dict[str, str]:
+    return {fold(texts(language).get(name, name)): name for name in KNOWN_FOLDERS}
+
+
+def meanings(text: str) -> list[str]:
+    """Ayarlarda yazan yolun gösterebileceği yerler, ``spoken=False`` ile çözülecek hâlde.
+
+    İlki yazıldığı gibi olanıdır. ``Bilder/Gizli`` ya da ``~/Bilder/Gizli`` ise Almanca yazılmış da
+    olabilir; koruyan kural Doti'nin dili ne olursa olsun ikisini de korur.
+    """
+    cleaned = text.strip().strip(_QUOTES).strip()
+    fixed = re.split(r"[*?]", cleaned, maxsplit=1)[0]
+    whole = re.sub(r"[\\/]+(?:\.[\\/]+)*", r"\\", _expand_env(fixed) + cleaned[len(fixed) :])
+    home = str(Path.home()) + "\\"
+    if whole.startswith("~\\"):
+        whole = whole[2:]
+    elif whole.casefold().startswith(home.casefold()):
+        whole = whole[len(home) :]
+    head, slash, rest = whole.partition("\\")
+    wanted = fold(head)
+    if wanted in _ALIASES:
+        return [text]
+    named = {_spoken_folders(language).get(wanted) for language in LANGUAGES}
+    return [text, *(f"{name}{slash}{rest}" for name in KNOWN_FOLDERS if name in named)]
+
+
+def resolve_path(text: str, cwd: Path, *, spoken: bool = True) -> Path:
     """``Masaüstü/notlar.txt`` gibi bir metni mutlak ve bağlantıları çözülmüş yola çevirir."""
-    return _real_path(_absolute(text, cwd), text)
+    return _real_path(_absolute(text, cwd, spoken=spoken), text)
 
 
 def resolve_entry(text: str, cwd: Path) -> Path:
@@ -173,31 +207,39 @@ def is_gone(path: Path, removed: Collection[Path]) -> bool:
 
 def disk_error(error: OSError) -> str:
     """Windows'un Türkçe açıklaması; dolu diski Python İngilizce söylüyor."""
-    return "diskte yer yok" if error.errno == errno.ENOSPC else error.strerror or str(error)
+    return t("diskte yer yok") if error.errno == errno.ENOSPC else error.strerror or str(error)
 
 
 def is_link(path: Path | str) -> bool:
     return os.path.islink(path) or os.path.isjunction(path)
 
 
-def _absolute(text: str, cwd: Path) -> Path:
+def _absolute(text: str, cwd: Path, *, spoken: bool = True) -> Path:
     cleaned = _expand_env(text.strip().strip(_QUOTES).strip()).replace("/", "\\")
     if not cleaned:
-        raise ToolError(r"Yol boş. Örnek: Masaüstü\notlar.txt")
+        raise ToolError(t("Yol boş. Örnek: Masaüstü\\notlar.txt"))
     if cleaned.startswith(("\\\\.\\", "\\\\?\\", "\\??\\")):
-        raise ToolError(f"Aygıt yolu kullanılamaz: {text}")
+        raise ToolError(t("Aygıt yolu kullanılamaz: {text}", text=text))
     if cleaned.startswith("\\\\"):
-        raise ToolError(f"Ağ yolu (\\\\sunucu\\...) desteklenmiyor: {text}. Sürücü harfi olan bir yol ver.")
+        raise ToolError(
+            t("Ağ yolu (\\\\sunucu\\...) desteklenmiyor: {text}. Sürücü harfi olan bir yol ver.", text=text)
+        )
     drive, rest = _split_drive(cleaned, text)
     segments = [part for part in rest.split("\\") if part]
     for segment in segments:
         _check_segment(segment, text)
-    return _anchor(drive, rest, segments, cwd)
+    return _anchor(drive, rest, segments, cwd, spoken)
 
 
 def display_path(path: Path) -> str:
     r"""Kullanıcıya gösterilecek kısa yol: ``Masaüstü\notlar.txt``. ``resolve_path`` geri çözebilir."""
-    for name in _KNOWN_FOLDERS:
+    folder, slash, rest = known_path(path).partition("\\")
+    return f"{t(folder)}{slash}{rest}" if folder in KNOWN_FOLDERS else f"{folder}{slash}{rest}"
+
+
+def known_path(path: Path) -> str:
+    """Aynı kısa yolun izin kurallarındaki yazılışı; Doti'nin dili değişince de aynı kalır."""
+    for name in KNOWN_FOLDERS:
         folder = known_folder(name)
         for root in (folder, Path(os.path.realpath(folder))):
             if path.is_relative_to(root):
@@ -212,7 +254,7 @@ def is_protected(path: Path) -> bool:
     """Taşınması ya da silinmesi hiçbir zaman istenmeyen kökler: sürücü, ev, Masaüstü..."""
     if path == Path(path.anchor):
         return True
-    roots = [Path.home(), *(known_folder(name) for name in _KNOWN_FOLDERS)]
+    roots = [Path.home(), *(known_folder(name) for name in KNOWN_FOLDERS)]
     # Masaüstü'nün kendisi başka yere giden bir bağlantı olabilir; iki yol da korunur.
     return any(Path(p).is_relative_to(path) for root in roots for p in (root, os.path.realpath(root)))
 
@@ -228,12 +270,12 @@ def _expand_env(text: str) -> str:
         if found is None:
             return match[0]
         if not _FOLDER_VALUE.fullmatch(found) and match[1].upper() not in _NAME_VARIABLES:
-            raise ToolError(f"Ortam değişkeni bir klasör göstermiyor: {match[0]}")
+            raise ToolError(t("Ortam değişkeni bir klasör göstermiyor: {match}", match=match[0]))
         return found
 
     expanded = re.sub(r"%([^%\\/]+)%", value, text)
     if unknown := re.match(r"%(\w+)%(?=[\\/]|$)", expanded):
-        raise ToolError(f"Ortam değişkeni tanımlı değil: {unknown[0]}")
+        raise ToolError(t("Ortam değişkeni tanımlı değil: {unknown}", unknown=unknown[0]))
     return expanded
 
 
@@ -242,7 +284,14 @@ def _split_drive(cleaned: str, text: str) -> tuple[str, str]:
         return "", cleaned
     drive, rest = cleaned[:2], cleaned[2:]
     if rest and not rest.startswith("\\"):
-        raise ToolError(f"Sürücü harfinden sonra \\ gelmeli: {text}. Örnek: {drive}\\{rest}")
+        raise ToolError(
+            t(
+                "Sürücü harfinden sonra \\ gelmeli: {text}. Örnek: {drive}\\{rest}",
+                text=text,
+                drive=drive,
+                rest=rest,
+            )
+        )
     return drive, rest or "\\"
 
 
@@ -250,33 +299,42 @@ def _check_segment(segment: str, text: str) -> None:
     if segment in (".", ".."):
         return
     if ":" in segment:
-        raise ToolError(f"Dosya adında ':' olamaz (gizli veri akışı): {text}")
+        raise ToolError(t("Dosya adında ':' olamaz (gizli veri akışı): {text}", text=text))
     if bad := _INVALID_CHARS.search(segment):
-        raise ToolError(f"Dosya adında şu karakter olamaz: {bad[0]!r} ({text})")
+        raise ToolError(t("Dosya adında şu karakter olamaz: {bad!r} ({text})", bad=bad[0], text=text))
     if segment.endswith((".", " ")):
-        raise ToolError(f"Dosya adı nokta ya da boşlukla bitemez: '{segment}'")
+        raise ToolError(t("Dosya adı nokta ya da boşlukla bitemez: '{segment}'", segment=segment))
     if segment.split(".")[0].rstrip().upper() in _DEVICE_NAMES:
-        raise ToolError(f"'{segment}' Windows'ta ayrılmış bir aygıt adı. Başka bir ad kullan.")
+        raise ToolError(
+            t("'{segment}' Windows'ta ayrılmış bir aygıt adı. Başka bir ad kullan.", segment=segment)
+        )
 
 
-def _anchor(drive: str, rest: str, segments: list[str], cwd: Path) -> Path:
+def _anchor(drive: str, rest: str, segments: list[str], cwd: Path, spoken: bool) -> Path:
     if drive:
-        return _localized_home_child(Path(f"{drive}\\", *segments))
+        return _localized_home_child(Path(f"{drive}\\", *segments), spoken)
     if rest.startswith("\\"):
         return Path(cwd.absolute().drive + "\\", *segments)
-    folder = alias_folder(segments[0]) if segments else None
-    if folder is not None:
-        return _localized_home_child(folder.joinpath(*segments[1:]))
-    return cwd.absolute().joinpath(*segments)
+    here = cwd.absolute().joinpath(*segments)
+    folder = alias_folder(segments[0], spoken=spoken) if segments else None
+    if folder is None:
+        return here
+    there = folder.joinpath(*segments[1:])
+    if alias_folder(segments[0], spoken=False) is None:
+        # "images/logo.png": Fransızcada Resimler de olabilir, projenin kendi klasörü de.
+        is_own = os.path.exists(cwd.absolute() / segments[0]) and not os.path.exists(there)
+        if is_own or os.path.exists(here):
+            return here
+    return _localized_home_child(there, spoken)
 
 
-def _localized_home_child(path: Path) -> Path:
+def _localized_home_child(path: Path, spoken: bool) -> Path:
     r"""``C:\Users\Ali\Masaüstü`` diskte yoktur; Gezgin öyle gösterdiği için sık yazılır."""
     home = Path.home()
     if not path.is_relative_to(home):
         return path
     child, *tail = path.relative_to(home).parts or ("",)
-    folder = alias_folder(child)
+    folder = alias_folder(child, spoken=spoken)
     if folder is None or folder == home or (home / child).exists():
         return path
     return folder.joinpath(*tail)
@@ -286,7 +344,7 @@ def _real_path(path: Path, text: str) -> Path:
     try:
         resolved = path.resolve()
     except (OSError, RuntimeError, ValueError) as exc:
-        raise ToolError(f"Yol çözülemedi: {text} ({exc})") from exc
+        raise ToolError(t("Yol çözülemedi: {text} ({exc})", text=text, exc=exc)) from exc
     if str(resolved).startswith("\\\\?\\"):
-        raise ToolError(f"Yol çok uzun ya da desteklenmiyor: {text}")
+        raise ToolError(t("Yol çok uzun ya da desteklenmiyor: {text}", text=text))
     return resolved

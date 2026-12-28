@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
+from doti.core.language import later, t
 from doti.core.messages import Image, Message, ToolCall
 from doti.providers.base import ErrorKind, ModelInfo, Provider, ProviderError
 
@@ -49,6 +50,11 @@ CLOUD_SERVICES = {
         ),
     )
 }
+PROVIDER_NAMES = {
+    "yerel": later("Yerel model"),
+    "uyumlu": later("Uyumlu sunucu"),
+    **{service.id: service.name for service in CLOUD_SERVICES.values()},
+}
 
 
 def create_cloud_provider(provider_id: str, model: str, api_key: str) -> Provider:
@@ -65,7 +71,9 @@ def create_cloud_provider(provider_id: str, model: str, api_key: str) -> Provide
         from doti.providers.claude import ClaudeProvider
 
         return ClaudeProvider(model, api_key)
-    raise ProviderError(ErrorKind.BAD_REQUEST, f"Bilinmeyen bulut sağlayıcısı: {provider_id}")
+    raise ProviderError(
+        ErrorKind.BAD_REQUEST, t("Bilinmeyen bulut sağlayıcısı: {provider_id}", provider_id=provider_id)
+    )
 
 
 # --- ortak sağlayıcı davranışı -------------------------------------------------------------
@@ -154,8 +162,11 @@ class CloudProvider(Provider):
         name = CLOUD_SERVICES[self.id].name
         return ProviderError(
             ErrorKind.NETWORK,
-            f"{name} bağlantısı kurulamadı ya da yarıda kesildi. "
-            "İnternet bağlantını denetleyip yeniden dene.",
+            t(
+                "{name} bağlantısı kurulamadı ya da yarıda kesildi. İnternet bağlantını "
+                "denetleyip yeniden dene.",
+                name=name,
+            ),
         )
 
     def _failed(self, failure: Failure) -> ProviderError:
@@ -283,31 +294,44 @@ def _explain(service: CloudService, kind: ErrorKind, failure: Failure, api_key: 
     name = service.name
     if kind is ErrorKind.AUTH:
         if failure.status == 403 or _PERMISSION_CODES & {c.lower() for c in failure.codes}:
-            return (
-                f"{name} anahtarının bu modele ya da işleme izni yok. Başka model seç "
-                f"veya anahtarın yetkilerini denetle: {service.key_url}"
+            return t(
+                "{name} anahtarının bu modele ya da işleme izni yok. Başka model seç veya "
+                "anahtarın yetkilerini denetle: {key_url}",
+                name=name,
+                key_url=service.key_url,
             )
-        return (
-            f"{name} API anahtarı geçersiz. Yenisini Ayarlar'dan "
-            f"ya da `doti anahtar ekle {service.id}` ile kaydet."
+        return t(
+            "{name} API anahtarı geçersiz. Yenisini Ayarlar'dan ya da `doti anahtar ekle {id}` ile kaydet.",
+            name=name,
+            id=service.id,
         )
     if kind is ErrorKind.QUOTA:
-        return (
-            f"{name} hesabının kredisi bitti ya da harcama sınırı doldu. "
-            f"Bakiyeni denetle: {service.billing_url}"
+        return t(
+            "{name} hesabının kredisi bitti ya da harcama sınırı doldu. Bakiyeni denetle: {billing_url}",
+            name=name,
+            billing_url=service.billing_url,
         )
     if kind is ErrorKind.RATE_LIMIT:
-        return f"{name} hız sınırına takıldı. Biraz bekleyip yeniden dene."
+        return t("{name} hız sınırına takıldı. Biraz bekleyip yeniden dene.", name=name)
     if kind is ErrorKind.CONTEXT_OVERFLOW:
-        return f"Konuşma bu {name} modeline sığmıyor. Yeni sohbet aç ya da daha uzun bağlamlı bir model seç."
+        return t(
+            "Konuşma bu {name} modeline sığmıyor. Yeni sohbet aç ya da daha uzun bağlamlı bir model seç.",
+            name=name,
+        )
     if kind is ErrorKind.SERVER:
-        return f"{name} şu anda yanıt veremiyor. Birazdan yeniden dene."
+        return t("{name} şu anda yanıt veremiyor. Birazdan yeniden dene.", name=name)
     detail = _safe_detail(failure.message, api_key)
     if kind is ErrorKind.REFUSAL:
-        return f"{name} bu isteği içeriği yüzünden geri çevirdi. {detail}".rstrip()
+        return t(
+            "{name} bu isteği içeriği yüzünden geri çevirdi. {detail}", name=name, detail=detail
+        ).rstrip()
     if failure.status == 404:
-        return f"{name} bu modeli bulamadı. Model listesinden başka bir model seç. {detail}".rstrip()
-    return f"{name} isteği kabul etmedi. {detail}".rstrip()
+        return t(
+            "{name} bu modeli bulamadı. Model listesinden başka bir model seç. {detail}",
+            name=name,
+            detail=detail,
+        ).rstrip()
+    return t("{name} isteği kabul etmedi. {detail}", name=name, detail=detail).rstrip()
 
 
 def _safe_detail(text: str, api_key: str) -> str:
@@ -316,7 +340,7 @@ def _safe_detail(text: str, api_key: str) -> str:
     # Sunucular hatalı anahtarı bazen kısaltarak geri yazar.
     text = re.sub(r"\b(sk|xai|AIza|AQ)[-_.\w*]{8,}", "***", text)
     text = " ".join(text.split())
-    return f"Ayrıntı: {text[:300]}" if text else ""
+    return t("Ayrıntı: {text}", text=text[:300]) if text else ""
 
 
 # --- mesaj dönüştürme ----------------------------------------------------------------------
@@ -341,9 +365,9 @@ def parse_arguments(raw: str) -> tuple[dict[str, Any], str | None]:
     try:
         value = json.loads(raw)
     except ValueError as error:
-        return {}, f"JSON çözülemedi ({error})"
+        return {}, t("JSON çözülemedi ({error})", error=error)
     if not isinstance(value, dict):
-        return {}, "JSON nesnesi bekleniyordu"
+        return {}, t("JSON nesnesi bekleniyordu")
     return value, None
 
 

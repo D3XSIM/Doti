@@ -7,13 +7,24 @@ Kısa tanıtım ve kurulum: [README](../README.md)
 <p align="center"><img src="../assets/pencere.png" alt="Doti penceresi: adımlar ve cevap"></p>
 
 Terminaldeki her şey pencereden de yapılır: sohbet, izin soruları, mod, model ve anahtar seçimi, geri alma, eski
-sohbetler, hafıza, görevler, MCP. Model, anahtar, hafıza ve izin kuralları sağ üstteki Ayarlar'dadır.
+sohbetler, hafıza, görevler, MCP.
 
 - **Yazma kutusundaki noktalar** Doti çalışırken renklenir; düşünürken, araç kullanırken ve yazarken başka türlü
   hareket eder. Kehribar rengi senden cevap beklediğini söyler.
 - **Adımlar:** yapılan her iş cevabın üstünde sırayla görünür, sonucu tıklayınca açılır.
 - **BULUT yazısı** üstte duruyorsa yazdıkların bir şirketin sunucusuna gidiyordur.
-- **Görünüm** Windows'un açık ya da koyu temasını izler. Windows'ta animasyonları kapattıysan hareketler de durur.
+- **Model düğmesi** (sağ üstte modelin adı) kullanabileceğin modelleri açar: bu bilgisayara inmiş olanlar ve API
+  anahtarını girdiğin servisler. Birine tıklayınca ona geçer. Yeni model "Model indir" ile iner; bitince listeye gelir ve
+  hemen ona geçilir.
+- **Mikrofon düğmesi** söylediğini yazıya çevirip gönderir: [Konuşarak yazma](#konuşarak-yazma).
+- **Ayarlar** sağ üstteki düğmeyle ayrı bir sayfada açılır: görünüm, güncelleme, model, API anahtarları, hafıza,
+  zamanlanmış görevler, MCP sunucuları, izin kuralları. Süren iş arkada devam eder; Esc ya da "Sohbete dön" geri
+  götürür.
+- **Dil** Windows'unkidir, Doti o dili bilmiyorsa İngilizce konuşur. Ayarlar > Genel'den Türkçe, İngilizce, Almanca,
+  İspanyolca, Fransızca, Portekizce (Brezilya), Rusça ve Çince seçilebilir. Model de o dilde cevap verir; başka bir
+  dilde yazarsan o dilde karşılık verir.
+- **Görünüm** Windows'un açık ya da koyu temasını izler; Ayarlar > Genel'den birini seçebilirsin. Windows'ta
+  animasyonları kapattıysan hareketler de durur.
 - **Kapatma düğmesi yalnızca gizler.** Doti saatin yanındaki simgesinde çalışmaya devam eder; kapatmak için simgeye
   sağ tıklayıp "Çık"ı seç.
 - **Kısayollar:** Ctrl+Alt+N pencereyi öne getirir ya da gizler, Ctrl+Alt+Esc çalışan işi durdurur.
@@ -21,6 +32,42 @@ sohbetler, hafıza, görevler, MCP. Model, anahtar, hafıza ve izin kuralları s
 - **İzin soruları** çıktıktan kısa bir süre sonra basılabilir olur; o sırada başka yere yazarken yanlışlıkla izin
   vermezsin. Enter, sen bir düğmeyi seçmedikçe izin vermez. Uzun bir komutta önce sonuna kadar kaydırman gerekir.
 - Microsoft Edge WebView2 gerekir; Windows 11'de hazır gelir.
+
+## Konuşarak yazma
+
+Mikrofon düğmesine bas, konuş, bitince düğmeye yeniden bas. Söylediğin yazıya çevrilir ve gönderilir. Vazgeçmek için
+Esc'e bas.
+
+- **Önce okumak istersen** Ayarlar > Genel'den "Konuşma bitince gönder"i kapat; metin kutuya yazılır, sen gönderirsin.
+  Yazmakta olduğun mesaj silinmez, söylediğin sonuna eklenir. Doti çalışırken de konuşabilirsin; o zaman metin kutuda
+  bekler.
+- **İlk basışta** Doti konuşma modelini indirmek için sorar (yaklaşık 850 MB, bir kez). İndirme bitince mikrofon
+  kendiliğinden açılmaz.
+- **Ses bu bilgisayardan çıkmaz ve diske yazılmaz.** Yazıya çeviren [whisper.cpp](https://github.com/ggml-org/whisper.cpp)
+  bu bilgisayarda çalışır ve iş bitince kapanır. Çıkan metin, yazdığın mesaj gibidir: bulut modeli kullanıyorsan ona
+  gider.
+- **Ne kadar sürer?** Yerel model kuruluysa yazıya çevirme de onun gibi ekran kartını kullanır; söylediğin bir iki
+  saniyede yazılır. Ekran kartı yoksa ya da belleği yetmezse işlemci çalışır, o zaman 10-15 saniye beklersin.
+- **Mikrofon yalnızca sen basınca dinler.** Pencereyi gizlersen ya da Ctrl+Alt+Esc'e basarsan kayıt silinir. Bir kayıt en
+  çok 5 dakika sürer. Süre dolar ya da mikrofon koparsa o ana kadar söylediğin kutuda bekler, kendiliğinden gönderilmez.
+- Doti'yi hangi dilde kullanıyorsan o dilde konuşulduğunu varsayar.
+- Mikrofon açılmıyorsa Windows Ayarlar > Gizlilik ve güvenlik > Mikrofon'da "Masaüstü uygulamalarının mikrofonunuza
+  erişmesine izin verin" açık olmalı.
+
+## Güncelleme
+
+Doti açılışta ve açıkken 6 saatte bir GitHub'a yeni sürüm var mı diye bakar. Varsa kurulum dosyasını arka planda
+indirir ve SHA-256 değerini denetler. İndikten sonra:
+
+- üstte çıkan **Güncelle** düğmesi Doti'yi kapatır, yeni sürümü kurar ve yeniden açar; sohbetin ve yarım yazdığın
+  mesaj kalır,
+- düğmeye basmazsan saatin yanındaki simgeden "Çık" dediğinde kurulur. Windows kapanırken kurulum başlamaz.
+
+GitHub'a yazdıkların ya da dosyaların gitmez; her indirmede olduğu gibi IP adresini ve Doti'nin sürümünü görür. Ayarlar
+> Genel'den kapatabilirsin; "Şimdi denetle" kapalıyken de çalışır. Doti terminalde ya da zamanlanmış bir görevde de
+açıksa güncelleme kurulmaz; onlar kapanınca Güncelle'ye yeniden bas ya da bırak, sonraki çıkışta kurulur. 3.0.0 kendini
+güncelleyemez, yeni sürümü bir kez elle kur; ayarların ve sohbetlerin kalır. Kaynak koddan çalıştırılan Doti `git pull`
+ile güncellenir.
 
 ## Terminal
 
@@ -33,7 +80,8 @@ Set-Alias doti "$env:LOCALAPPDATA\Programs\Doti\doti.exe"
 Kaynaktan çalıştırıyorsan `doti` yerine `uv run doti` yaz.
 
 `doti` sohbeti terminalde açar. Çalışırken Ctrl+C işi durdurur, `/geri-al` son dosya değişikliğini geri alır, `/yardım`
-öbür komutları gösterir. Tek bir istek için: `doti -p "isteğin"`. Bu kullanımda soru sorulamadığı için izin isteyen işler
+öbür komutları gösterir. Komutların İngilizce adları da vardır ve her dilde çalışır: `/undo`, `/help`,
+`doti key add openai`. Tek bir istek için: `doti -p "isteğin"`. Bu kullanımda soru sorulamadığı için izin isteyen işler
 reddedilir.
 
 Bulut modeli kullanmak için (`openai`, `gemini`, `claude`, `grok`):
@@ -68,8 +116,8 @@ engelleyebilir. Kendi [Tavily](https://tavily.com) anahtarını eklersen önce o
 ## Tarayıcı
 
 "kitapci.com'a gir, Sefiller'in fiyatına bak", "şu formu doldur" ya da "faturayı indir" dersen Doti yüklü Edge'i
-(yoksa Chrome'u) **ayrı bir profille** açar. Kendi Edge pencerelerine, yer imlerine ve oturumlarına dokunmaz. Sayfadaki
-bağlantı, düğme ve alanları numarayla listeler, model numaraya basar.
+(yoksa ya da açılmıyorsa Chrome'u) **ayrı bir profille** açar. Kendi Edge pencerelerine, yer imlerine ve
+oturumlarına dokunmaz. Sayfadaki bağlantı, düğme ve alanları numarayla listeler, model numaraya basar.
 
 - **Giriş:** parola, doğrulama kodu ve kart bilgisini Doti yazmaz, okuduğu sayfadan da çıkarır. O pencerede kendin
   giriş yapıp "devam et" yaz; giriş Doti'nin profilinde kalır (`%LOCALAPPDATA%\Doti\v3\tarayici`). Robot
@@ -105,13 +153,24 @@ basar. Orada görünmeyen yazıyı ekrandan tanır, en son çare olarak ekran g�
 
 ## Sohbetler ve hafıza
 
-Sohbet her adımdan sonra saklanır; pencere kapansa da kalır. `/devam` ya da `doti --devam` bu klasördeki son
-sohbeti sürdürür, `/sohbetler` eskileri listeler, `/sohbetler sil` siler. 90 gün açılmayan sohbet kendiliğinden
-silinir. Sürdürülen sohbet Normal modda açılır, "bu oturumda hep" izinleri geri gelmez.
+Sohbet her adımdan sonra saklanır; pencere kapansa da kalır. `/devam` ya da `doti --devam` bu klasördeki son sohbeti
+sürdürür, `/sohbetler` eskileri listeler, `/sohbetler sil` siler. 90 gün açılmayan sohbet kendiliğinden silinir.
+Sürdürülen sohbetin eski modu ve o zamanki "bu oturumda hep" izinleri geri gelmez; o anda açık olan mod geçerlidir.
 
-- **Hafıza:** "kahveyi şekersiz içerim, aklında tut" dersen sonraki sohbetlerde de bilir. `/hafıza` listeler,
-  `/hafıza ekle` ve `/hafıza sil` düzenler. Parola ve kart bilgisi kaydedilmez. Bir sayfa ya da dosya okunduktan
-  sonra hafızaya yazmak her modda sorulur.
+- **Kendiliğinden hatırlama:** kendin hakkında söylediğin kalıcı bir şeyi ("ben öğretmenim", "bana hep kısa yaz") Doti
+  cevabından sonra not eder ve sonraki sohbetlerde de bilir. Her not sohbette görünür, yanındaki "Geri al" ile silinir.
+  Yalnızca senin yazdığına bakar: okuduğu dosya ve sayfalar, yapıştırdığın uzun yazılar buna girmez. Parola, kart,
+  telefon, sağlık, inanç, siyaset ve para durumu gibi konular not edilmez. "Yalnızca yerel" klasörde ya da onun içeriği
+  okunan sohbette, `doti -p` ile ve zamanlanmış görevlerde not alınmaz; plan modunda yazdıklarına ancak o moddan
+  çıkınca bakılır. Ayarlar > Hafıza'dan ya da `/hafıza kapat` ile kapatılır.
+- **İstediğin not:** "kahveyi şekersiz içerim, aklında tut" ya da "kedimin adını unut" dersen Doti izin sorup yapar. Bilgi
+  değişince ("adı artık Duman, notu güncelle") eskisinin yerine yazar; izin kutusunda eski not da görünür. Bir sayfa
+  ya da dosya okunduktan sonra bunlar her modda sorulur.
+- **Notları düzenleme:** Ayarlar > Hafıza'da hepsi, ne zaman ve kimin eklediğiyle durur; düzeltir, siler, yenisini
+  eklersin. Terminalde `/hafıza`, `/hafıza ekle`, `/hafıza düzelt`, `/hafıza sil`. En çok 100 not tutulur.
+- **Eski sohbetler:** "geçen gün tatil bütçesi konuşmuştuk, kaç lira çıkmıştı?" diye sorabilirsin; Doti kayıtlı
+  sohbetlerde arar. Bulut modelindeyken aramadan önce sorar, çünkü bulunanlar o şirkete gider;
+  "yalnızca yerel" içerikli sohbetleri orada hiç göstermez. Bu da Ayarlar > Hafıza'dan kapanır.
 - **Proje talimatı:** çalışma klasöründe `DOTI.md` varsa içeriği gösterilir ve bir kez sorulur; onaylarsan model
   o klasörde hep ona uyar. Dosya değişirse yeniden sorulur.
 - **Nerede durur:** hepsi `%LOCALAPPDATA%\Doti\v3\doti.db` dosyasında, şifresiz. Bulut modeli kullanırsan hafızan
@@ -154,6 +213,8 @@ Bilgisayar o saatte kapalıysa açılınca çalışır.
 - Kurulduğu andaki modeli kullanır. O model bulutsa her çalışma ücretlidir.
 - Oyun açıkken çalışmaz. `/görevler` listeler, `/görevler sil NO` iptal eder.
 
+<a id="izinler"></a>
+
 ## İzinler
 
 | Mod | Okuma, internette arama, sayfa açma | Dosya yazma, uygulama açma | Komut, silme, tıklama, form |
@@ -163,13 +224,14 @@ Bilgisayar o saatte kapalıysa açılınca çalışır.
 | Düzenlemeleri kabul et | serbest | Masaüstü, Belgeler, İndirilenler ve çalışma klasöründe serbest | sorar |
 | İzinleri atla | serbest | serbest | serbest |
 
-Mod Shift+Tab ya da `/mod` ile değişir. "İzinleri atla" yalnızca `/mod atla` ile ve onayınla açılır. O modda da dört
-durumda sana sorulur: çok şeyi silebilecek ya da yerinden oynatabilecek komut (Belgeler'de `del *.docx`, Geri Dönüşüm
-Kutusu'nu boşaltma, klasörün tamamını taşıma) ile silen ya da para harcatabilecek düğme, okunan bir metinden
-kaynaklanabilecek ve isteğinde görünmeyen işte modelin ısrar etmesi, bunun için denetlenemeyecek kadar uzun komut,
-"yalnızca yerel" bir klasör okunduktan sonra internete giden iş. Parola içerebilecek dosyalar öbür modlarda okunurken de
-sorulur. Disk biçimlendirme ve kullanıcı klasörünü silme gibi işlemler her modda engellidir. Bu denetim bir emniyet
-kemeridir, korumalı alan değildir: çalışan bir komut, senin hesabının yapabildiği her şeyi yapabilir.
+Mod Shift+Tab ya da `/mod` ile değişir. "İzinleri atla" listeden ya da `/mod atla` ile, onayınla açılır; `doti --mod
+atla` ile başlatırsan ayrıca sorulmaz. O modda da dört durumda sana sorulur: çok şeyi silebilecek ya da yerinden
+oynatabilecek komut (Belgeler'de `del *.docx`, Geri Dönüşüm Kutusu'nu boşaltma, klasörün tamamını taşıma) ile silen ya
+da para harcatabilecek düğme, okunan bir metinden kaynaklanabilecek ve isteğinde görünmeyen işte modelin ısrar etmesi,
+bunun için denetlenemeyecek kadar uzun komut, "yalnızca yerel" bir klasör okunduktan sonra internete giden iş. Parola
+içerebilecek dosyalar öbür modlarda okunurken de sorulur. Disk biçimlendirme ve kullanıcı klasörünü silme gibi işlemler
+her modda engellidir. Bu denetim bir emniyet kemeridir, korumalı alan değildir: çalışan bir komut, senin hesabının
+yapabildiği her şeyi yapabilir.
 
 Kalıcı kurallar `%LOCALAPPDATA%\Doti\v3\ayarlar.json` dosyasındadır:
 
@@ -195,6 +257,9 @@ Kalıcı kurallar `%LOCALAPPDATA%\Doti\v3\ayarlar.json` dosyasındadır:
 - Bir klasörde `Oku` yasağı varsa, onu da içeren üst klasörü alt klasörleriyle okuyan ya da kopyalayan komut sorulur.
 - `*` klasör sınırını geçmez, `**` alt klasörleri de kapsar.
 - `local_only_dirs` içindeki dosyalar bulut modellerine gönderilmez.
+- `Masaüstü`, `Belgeler`, `İndirilenler` gibi klasör adları `deny`, `ask` ve `local_only_dirs` içinde Doti'nin bütün
+  dillerinde anlaşılır (`Desktop`, `Dokumente`, `Загрузки`). `allow` içinde yalnızca Türkçe ve İngilizce adlar geçerlidir;
+  dili değiştirmek hiçbir iznin yerini kaydırmaz.
 - Dosyada yazım hatası varsa Doti kuralları yok saymaz, hatayı gösterip açılmaz.
 
 ## Kaldırma

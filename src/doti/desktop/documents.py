@@ -11,6 +11,7 @@ import re
 from collections.abc import Hashable
 from dataclasses import dataclass, field
 
+from doti.core import words
 from doti.desktop.rules import plain
 from doti.desktop.types import Element, Role, Window
 
@@ -19,9 +20,11 @@ _HARMLESS = {*CARET_KEYS, "esc", "ctrl", "alt", "shift", "win", "menu"}
 _HARMLESS |= {f"f{number}" for number in range(1, 25)} - {"f5"}  # Not Defteri'nde f5 saati yazar
 _HARMLESS_WITH_CTRL = {*CARET_KEYS, *"acfghnopstw+-0", "insert", "esc", "tab", "f4", "ctrl", "shift"}
 _EDITS_WITH_ALT = {"backspace", "up", "down"}  # eski "geri al"; kod düzenleyicilerinde satırı taşır
-_CHANGES = re.compile(r"(kes|geri al|yinele|(tumunu )?temizle|cut|undo|redo|clear)\b|.*\b(yapistir|paste)\b")
-_CHANGES_IN_MENU = re.compile(r"(sil|delete)\b|.*\b(saat|tarih|time|date)\b")
-_REPLACES = re.compile(r"((tumunu|hepsini) )?degistir\b|replace\b")
+_CHANGES = re.compile(
+    r"(kes|geri al|yinele|(tumunu )?temizle|cut|undo|redo|clear)\b|.*\b(yapistir|paste)\b" + words.CHANGES
+)
+_CHANGES_IN_MENU = re.compile(r"(sil|delete)\b|.*\b(saat|tarih|time|date)\b" + words.CHANGES_IN_MENU)
+_REPLACES = re.compile(r"((tumunu|hepsini) )?degistir\b|replace\b" + words.REPLACES)
 _UNSAVED = re.compile(r"^[*●•\s]+|[*●•\s]+$")  # başlıktaki "kaydedilmedi" işareti
 
 

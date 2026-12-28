@@ -7,30 +7,51 @@ import os
 import sys
 from pathlib import Path
 
-from doti.core.program import FORGET, OPEN, RUNNING, WINDOW
+from doti.core import program
+from doti.core.config import speak
+from doti.core.language import later, t
+from doti.core.program import FORGET, OPEN, WINDOW
 
-_SYNCHRONIZE = 0x00100000
+_INFORMATION = 0x40
+_INSTALLING = later("Doti şu an güncelleniyor. Birkaç saniye sonra yeniden aç.")
+_JOB_SKIPPED = later("Çalışmadı: Doti o sırada güncelleniyordu.")
 
 
 def main() -> None:
     _drop_package_traces()
+    speak()
     match sys.argv[1:]:
         case [command, target, folder] if command == OPEN:
             sys.exit(_open(target, folder))
         case [command, *rest] if command == FORGET:
             # Kaldırıcı buraya Doti kapanınca gelir; modelin çalıştırdığı bir komut ise Doti açıkken.
-            if ctypes.windll.kernel32.OpenMutexW(_SYNCHRONIZE, False, RUNNING):
-                sys.exit("Doti açıkken çalışmaz.")
+            if program.is_held(program.RUNNING):
+                sys.exit(t("Doti açıkken çalışmaz."))
             from doti.app.manage import forget_windows_records
 
             sys.exit(forget_windows_records(with_keys="anahtarlar" in rest))
-    # Tutamaç bilerek kapatılmaz: kilit, süreç bitene kadar durur.
-    ctypes.windll.kernel32.CreateMutexW(None, False, RUNNING)
+    if sys.argv[1:2] == [program.UPDATED]:
+        del sys.argv[1]
+    elif program.is_held(program.INSTALLING):
+        # Açık kalsaydı kullandığı dosyalar değiştirilemez, kurulum yarım kalırdı.
+        match sys.argv[1:]:
+            case ["gorev", "calistir", number]:
+                from doti.core.store import Store
+
+                Store().finish_job(int(number), t(_JOB_SKIPPED))  # sonraki açılışta söylenir
+            case _:
+                _tell(t(_INSTALLING))
+        sys.exit(1)
+    program.mark_running()
     if Path(sys.executable).stem.casefold() == WINDOW and sys.argv[1:2] != ["gorev"]:
         from doti.gui.app import main as start
     else:
         from doti.cli.main import main as start
     start()
+
+
+def _tell(text: str) -> None:
+    ctypes.windll.user32.MessageBoxW(None, text, "Doti", _INFORMATION)
 
 
 def _drop_package_traces() -> None:

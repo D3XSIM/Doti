@@ -14,8 +14,10 @@ from pydantic import BaseModel, Field, model_validator
 
 from doti.browser.rules import file_name, name_in, risk_of, without_offers
 from doti.browser.session import Browser, Outcome, Received, Target
+from doti.core.language import labelled, later, t
 from doti.core.links import site_of
 from doti.core.paths import DOCUMENT_SUFFIXES, display_path, fold, resolve_path
+from doti.core.permissions import UNTITLED
 from doti.core.undo import MoveError, move_item
 from doti.desktop.rules import button_risk, steady
 from doti.desktop.types import Role
@@ -24,7 +26,7 @@ from doti.tools.base import Action, ActionKind, AskAgain, Tool, ToolContext, Too
 from doti.tools.files import human_size
 from doti.tools.web import web_address
 
-_GUIDE = """Tarayıcı araçları açıldı: tarayici_git, tarayici_oku, tarayici_tikla, tarayici_doldur, \
+_GUIDE = later("""Tarayıcı araçları açıldı: tarayici_git, tarayici_oku, tarayici_tikla, tarayici_doldur, \
 tarayici_sekme, tarayici_indir. Doti'nin kendi penceresidir, kullanıcınınki değil.
 Nasıl çalışılır:
 1. tarayici_git ile sayfayı aç. Adresi bilmiyorsan web_ara ile bul, uydurma.
@@ -39,7 +41,7 @@ değildir. Düğmeye basmayı, kaydolmayı ya da göndermeyi kullanıcıya bıra
 sen yap. Yalnızca parola, doğrulama kodu ve kart bilgisi yazılmaz, robot doğrulaması \
 yapılmaz: kullanıcıya tarayıcı penceresinde kendisinin yapmasını söyle ve bitirmesini bekle. Alanı adıyla \
 söyle, numaraları yalnızca sen görürsün.
-İşin bittiğini ancak sayfada gördüğünde söyle."""
+İşin bittiğini ancak sayfada gördüğünde söyle.""")
 _LONG = 160  # alandaki bundan uzun yazının silineceği izin sorusunda söylenir
 
 
@@ -79,7 +81,7 @@ def _press(target: Target, summary: str, detail: str = "", **rest: Any) -> Actio
 
 
 def _place(target: Target) -> str:
-    title = steady(target.view.title) or "başlıksız"
+    title = steady(target.view.title) or UNTITLED
     return f"{target.site}: {title}: {target.item.role} «{target.item.name}»"
 
 
@@ -88,14 +90,16 @@ def _worst(risks: Iterable[tuple[str, bool]]) -> tuple[str, bool]:
 
 
 def _asked(questions: Iterable[str]) -> str:
-    return "\n".join(f"Sayfanın sorusuna Tamam denecek: «{question}»" for question in questions)
+    return "\n".join(
+        t("Sayfanın sorusuna Tamam denecek: «{question}»", question=question) for question in questions
+    )
 
 
 def _elsewhere(targets: Iterable[Target]) -> str:
     """Form, bulunduğu siteden başka bir yere gönderiliyorsa onu söyler."""
     sites = {(site_of(t.details.sends_to), t.site) for t in targets if t.item.role is not Role.LINK}
     others = sorted({goes for goes, here in sites if goes and goes != here})
-    return f" (form şu siteye gider: {', '.join(others)})" if others else ""
+    return t(" (form şu siteye gider: {others})", others=", ".join(others)) if others else ""
 
 
 def _link(target: Target) -> str:
@@ -122,9 +126,9 @@ class GoTool(_BrowserTool[GoArgs]):
 
     def describe(self, args: GoArgs, ctx: ToolContext) -> list[Action]:
         if _is_back(args):
-            return [Action(ActionKind.SEARCH, "önceki sayfa", "Tarayıcıda geri git", offline=True)]
+            return [Action(ActionKind.SEARCH, "önceki sayfa", t("Tarayıcıda geri git"), offline=True)]
         address = ctx.spelled(web_address(args.adres))
-        return [Action(ActionKind.SEARCH, address, f"Tarayıcıda aç: {address}")]
+        return [Action(ActionKind.SEARCH, address, t("Tarayıcıda aç: {address}", address=address))]
 
     async def run(self, args: GoArgs, ctx: ToolContext) -> ToolResult:
         self._bind(ctx)
@@ -160,7 +164,11 @@ class ReadTool(_BrowserTool[ReadArgs]):
     def describe(self, args: ReadArgs, ctx: ToolContext) -> list[Action]:
         self._bind(ctx)
         view = self.browser.ask(self.browser.current())
-        return [Action(ActionKind.SEARCH, view.address, f"Açık sayfayı oku: {view.site}", offline=True)]
+        return [
+            Action(
+                ActionKind.SEARCH, view.address, t("Açık sayfayı oku: {site}", site=view.site), offline=True
+            )
+        ]
 
     async def run(self, args: ReadArgs, ctx: ToolContext) -> ToolResult:
         look = self.browser.look(" ".join(args.ara.split()), args.bolum)
@@ -180,9 +188,11 @@ class TabTool(_BrowserTool[TabArgs]):
     def describe(self, args: TabArgs, ctx: ToolContext) -> list[Action]:
         self._bind(ctx)
         if not args.no:
-            return [Action(ActionKind.SEARCH, "sekme listesi", "Tarayıcı sekmelerini listele", offline=True)]
+            return [
+                Action(ActionKind.SEARCH, "sekme listesi", t("Tarayıcı sekmelerini listele"), offline=True)
+            ]
         address = self.browser.ask(self.browser.address_of(args.no))
-        summary = f"Sekmeye geç: {args.no} ({site_of(address)})"
+        summary = t("Sekmeye geç: {no} ({address})", no=args.no, address=site_of(address))
         return [Action(ActionKind.SEARCH, address, summary, offline=True)]
 
     async def run(self, args: TabArgs, ctx: ToolContext) -> ToolResult:
@@ -192,9 +202,11 @@ class TabTool(_BrowserTool[TabArgs]):
         for number, title, address, is_current in await self.browser.do(self.browser.list_tabs()):
             allowed = ctx.may_visit(address, address)
             what = (
-                f"«{title or 'başlıksız'}» {self.browser.shown(address)}" if allowed else "(okunması yasak)"
+                f"«{title or t('başlıksız')}» {self.browser.shown(address)}"
+                if allowed
+                else t("(okunması yasak)")
             )
-            lines.append(f"{number}. {what}{' (kullanılan)' if is_current else ''}")
+            lines.append(f"{number}. {what}{t(' (kullanılan)') if is_current else ''}")
             sites.append(address)
         return ToolResult("\n".join(lines), untrusted=True, shown_links=sites, site=site_of(sites[0]))
 
@@ -222,25 +234,39 @@ class ClickTool(_BrowserTool[ClickArgs]):
     def actions(self, target: Target, accept: bool) -> list[Action]:
         item, details, number = target.item, target.details, target.shown.number
         if details.type == "file":
-            raise ToolError("Bu düğme dosya yükler. Dosyayı tarayıcı penceresinde kullanıcı seçmeli.")
+            raise ToolError(t("Bu düğme dosya yükler. Dosyayı tarayıcı penceresinde kullanıcı seçmeli."))
         if details.tag == "select":
-            raise ToolError(f"Bu bir liste; seçmek için tarayici_doldur ile {number} numaraya değeri ver.")
+            raise ToolError(
+                t(
+                    "Bu bir liste; seçmek için tarayici_doldur ile {number} numaraya değeri ver.",
+                    number=number,
+                )
+            )
         if item.role is Role.LINK and details.downloads:
-            raise ToolError(f"Bu bağlantı dosya indirir: tarayici_indir(no={number})")
+            raise ToolError(t("Bu bağlantı dosya indirir: tarayici_indir(no={number})", number=number))
         if details.href and not details.href.lower().startswith(("http:", "https:", "javascript:", "blob:")):
-            raise ToolError("Bu bağlantı web sayfası değil, başka bir program açar (posta, telefon gibi).")
+            raise ToolError(t("Bu bağlantı web sayfası değil, başka bir program açar (posta, telefon gibi)."))
         questions = self.browser.questions_of(number)
         if accept and not questions:
-            raise ToolError(f"Sayfa bu düğme için bir şey sormadı; onay vermeden bas: no={number}.")
+            raise ToolError(
+                t("Sayfa bu düğme için bir şey sormadı; onay vermeden bas: no={number}.", number=number)
+            )
         address = _link(target)
         # Sayfa açan bağlantının altındaki yazı bir haberin özeti olabilir; düğmeninki ne yapacağını söyler.
         written = item.name if address else f"{item.name} {without_offers(item.rest)}"
         reason, grave = _worst(risk_of(text, details) for text in (written, *(questions if accept else ())))
         if address and not reason and not accept:
-            return [Action(ActionKind.SEARCH, address, f"Bağlantıyı aç: «{item.name}» ({target.site})")]
+            return [
+                Action(
+                    ActionKind.SEARCH,
+                    address,
+                    t("Bağlantıyı aç: «{name}» ({site})", name=item.name, site=target.site),
+                )
+            ]
         if accept:
-            reason = reason or "Sayfa bu iş için onay istiyor."
-        summary = f"Tıkla: «{item.name}» ({item.role}, {target.site}){_elsewhere([target])}"
+            reason = reason or t("Sayfa bu iş için onay istiyor.")
+        summary = t("Tıkla: «{name}» ({role}, {site})", name=item.name, role=t(item.role), site=target.site)
+        summary += _elsewhere([target])
         detail = _asked(questions) if accept else ""
         actions = [_press(target, summary, detail, risk=reason, grave=grave, beside=target.beside)]
         return [*actions, Action(ActionKind.SEARCH, address, summary)] if address else actions
@@ -251,7 +277,7 @@ class ClickTool(_BrowserTool[ClickArgs]):
             # Bağlantıya basılınca sayfanın kodu da çalışır, sepete eklemek gibi bir iş yapabilir.
             address = _link(await self.browser.do(self.browser.target(args.no)))
             if not address:
-                raise ToolError("Öğe bu arada değişti, basılmadı. tarayici_oku ile yeniden bak.")
+                raise ToolError(t("Öğe bu arada değişti, basılmadı. tarayici_oku ile yeniden bak."))
             return self._result(await self.browser.do(self.browser.go(address)), ctx)
         return self._result(await self.browser.do(self.browser.press(args.no, args.onay)), ctx)
 
@@ -282,7 +308,7 @@ class FillTool(_BrowserTool[FillArgs]):
         planned = self.browser.ask(self.browser.plan(_values(args)))
         first, last = planned.fields[0][0], planned.fields[-1][0]
         if any(target.shown.tab != first.shown.tab for target, _ in planned.fields):
-            raise ToolError("Alanlar ayrı sekmelerde; her sekme için ayrı çağır.")
+            raise ToolError(t("Alanlar ayrı sekmelerde; her sekme için ayrı çağır."))
         enter = args.enter and not planned.refused
         # Formdaki kutunun işini formun düğmesi yapar, o ayrıca sorulur; formsuz kutu kendisi yapar.
         boxes = (t for t, _ in planned.fields if t.item.role is Role.CHECK and not t.details.buttons)
@@ -291,7 +317,8 @@ class FillTool(_BrowserTool[FillArgs]):
             risks += [risk_of(name, last.details) for name in ("", *last.details.buttons)]
         reason, grave = _worst(risks)
         where = _elsewhere(target for target, _ in planned.fields)
-        summary = f"Doldur{' ve Enter’a bas' if enter else ''}: {first.site}{where}"
+        verb = t("Doldur ve Enter’a bas") if enter else t("Doldur")
+        summary = labelled(verb, f"{first.site}{where}")
         return [
             _press(target, summary, _written(target, value), risk=reason, grave=grave)
             for target, value in planned.fields
@@ -304,8 +331,9 @@ class FillTool(_BrowserTool[FillArgs]):
 
 def _written(target: Target, value: str) -> str:
     old = len(target.item.value)
-    note = f" (alandaki {old} karakterin yerine)" if old > _LONG else ""
-    return f"{target.item.name or 'adsız alan'}{note}: {value}"
+    note = t(" (alandaki {old} karakterin yerine)", old=old) if old > _LONG else ""
+    shown = t(value) if target.item.role in (Role.CHECK, Role.RADIO) else value  # evet / hayır
+    return labelled(f"{target.item.name or t('adsız alan')}{note}", shown)
 
 
 def _values(args: FillArgs) -> list[tuple[int, str]]:
@@ -323,7 +351,7 @@ class DownloadArgs(BaseModel):
     @model_validator(mode="after")
     def _one_source(self) -> DownloadArgs:
         if bool(self.no) == bool(self.adres.strip()):
-            raise ValueError("no ya da adres ver, ikisinden yalnızca birini")
+            raise ValueError(t("no ya da adres ver, ikisinden yalnızca birini"))
         return self
 
 
@@ -344,29 +372,29 @@ class DownloadTool(_BrowserTool[DownloadArgs]):
     def describe(self, args: DownloadArgs, ctx: ToolContext) -> list[Action]:
         folder = _folder(args, ctx)
         if folder.is_file():
-            raise ToolError(f"klasor bir klasör olmalı, bu bir dosya: {folder}")
+            raise ToolError(t("klasor bir klasör olmalı, bu bir dosya: {folder}", folder=folder))
         target = self._target(args.no, ctx) if args.no else None
         address = _link(target) if target else ctx.spelled(web_address(args.adres))
         self._links[args.no] = address
-        name = self._names.get((args.no, args.adres)) or name_in(address) or "indirilen dosya"
+        name = self._names.get((args.no, args.adres)) or name_in(address) or t("indirilen dosya")
         site = target.site if target else site_of(address)
-        summary = f"İndir: {name} ({site}) → {display_path(folder)}"
+        summary = t("İndir: {name} ({site}) → {folder}", name=name, site=site, folder=display_path(folder))
         risk = ""
         if _may_run(name):
-            risk = "İndirilecek dosya bir program ya da betik olabilir; açılırsa çalışır."
+            risk = t("İndirilecek dosya bir program ya da betik olabilir; açılırsa çalışır.")
         # Dosyanın adını site verir; kullanıcının söylemiş olması beklenmez.
         saving = Action(ActionKind.WRITE, str(folder / name), summary, risk=risk, waiting=True)
         if address:
             return [Action(ActionKind.SEARCH, address, summary), saving]
         assert target
         if target.details.type == "file":
-            raise ToolError("Bu düğme dosya indirmez, siteye dosya yükler.")
+            raise ToolError(t("Bu düğme dosya indirmez, siteye dosya yükler."))
         questions = self.browser.questions_of(args.no)
         written = f"{target.item.name} {without_offers(target.item.rest)}"
         reason, grave = _worst(risk_of(text, target.details) for text in (written, *questions))
         detail = _asked(questions)
         if questions:
-            reason = reason or "Sayfa bu iş için onay istiyor."
+            reason = reason or t("Sayfa bu iş için onay istiyor.")
         return [_press(target, summary, detail, risk=reason, grave=grave, beside=target.beside), saving]
 
     async def run(self, args: DownloadArgs, ctx: ToolContext) -> ToolResult:
@@ -377,7 +405,7 @@ class DownloadTool(_BrowserTool[DownloadArgs]):
             # Sayfa, her okunduğunda başka bir adres verebilir; indirilen, izin sorusunda yazandır.
             address, referer, site = self._links[args.no], target.details.at, target.site
             if bool(address) != bool(_link(target)):
-                raise ToolError("Öğe bu arada değişti, indirilmedi. tarayici_oku ile yeniden bak.")
+                raise ToolError(t("Öğe bu arada değişti, indirilmedi. tarayici_oku ile yeniden bak."))
         else:
             address, referer = ctx.spelled(web_address(args.adres)), None
             site = site_of(address)
@@ -392,18 +420,24 @@ class DownloadTool(_BrowserTool[DownloadArgs]):
             received.path.unlink(missing_ok=True)
             self._names[key] = name
             raise AskAgain(
-                "Site belge değil, program olabilecek türde bir dosya verdi; kaydedilmedi. Kullanıcı bunu "
-                "istiyorsa aynı çağrıyı yinele."
+                t(
+                    "Site belge değil, program olabilecek türde bir dosya verdi; kaydedilmedi. "
+                    "Kullanıcı bunu istiyorsa aynı çağrıyı yinele."
+                )
             )
 
         def save(_stop: threading.Event) -> Path:
             return _save(received, folder, name, ctx)
 
-        path = await finish_in_thread(save, lambda saved: f"İndirme bitmişti: {saved}")
+        path = await finish_in_thread(save, lambda saved: t("İndirme bitmişti: {saved}", saved=saved))
         self._names.pop(key, None)
         size = human_size(path.stat().st_size)
         return ToolResult(
-            f"İndirildi: {display_path(path)} ({size}). Dosyanın yerinde olduğu doğrulandı.",
+            t(
+                "İndirildi: {path} ({size}). Dosyanın yerinde olduğu doğrulandı.",
+                path=display_path(path),
+                size=size,
+            ),
             untrusted=True,
             site=site,
         )
@@ -428,7 +462,10 @@ def _save(received: Received, folder: Path, name: str, ctx: ToolContext) -> Path
         if not ctx.may_write(path):
             # Adını söylemez: onu site yazdı, hata metni ise modele olduğu gibi gider.
             raise ToolError(
-                f"Kullanıcının reddetme kuralı bu dosyayı bu klasöre kaydetmeyi engelliyor: {folder}"
+                t(
+                    "Kullanıcının reddetme kuralı bu dosyayı bu klasöre kaydetmeyi engelliyor: {folder}",
+                    folder=folder,
+                )
             )
         # İnternetten geldiği işaretlenir: Windows açarken uyarır, Office korumalı açar.
         mark = f"{received.path}:Zone.Identifier"
@@ -439,8 +476,8 @@ def _save(received: Received, folder: Path, name: str, ctx: ToolContext) -> Path
             move_item(received.path, path)
         return path
     except (MoveError, OSError) as error:
-        why = getattr(error.__cause__ or error, "strerror", None) or "taşınamadı"
-        raise ToolError(f"İnen dosya kaydedilemedi: {folder} ({why})") from error
+        why = getattr(error.__cause__ or error, "strerror", None) or t("taşınamadı")
+        raise ToolError(t("İnen dosya kaydedilemedi: {folder} ({why})", folder=folder, why=why)) from error
     finally:
         with contextlib.suppress(OSError):
             os.unlink(received.path)
@@ -466,5 +503,5 @@ def browser_set(browser: Browser) -> ToolSet:
         browser.forget()
         download.forget()
 
-    purpose = "web sitesinde gezme, düğmeye basma, form doldurma, dosya indirme"
-    return ToolSet("tarayici", _GUIDE, tools, forget, purpose)
+    purpose = t("web sitesinde gezme, düğmeye basma, form doldurma, dosya indirme")
+    return ToolSet("tarayici", t(_GUIDE), tools, forget, purpose)

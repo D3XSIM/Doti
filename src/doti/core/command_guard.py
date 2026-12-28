@@ -16,6 +16,8 @@ from dataclasses import dataclass, field, replace
 from itertools import pairwise
 from pathlib import Path
 
+from doti.core import words
+from doti.core.language import later
 from doti.core.program import CONSOLE, WINDOW, installed
 from doti.core.readonly import only_reads
 
@@ -24,28 +26,34 @@ _ALWAYS_BLOCKED: list[tuple[re.Pattern[str], str]] = [
     for p, why in [
         (  # ruff format C:\proje bir klasördür; format D: ve format.com -ArgumentList "D: /Q" sürücü
             r"(?<![\w-])format(\.com)?([\s\"',]+(/[^\s\"',]+|-\w+))*[\s\"',]+[a-z]:(?!\\[^\s\"']|/\w\w|\w)",
-            "disk biçimlendirme",
+            later("disk biçimlendirme"),
         ),
-        (r"\b(Format-Volume|Clear-Disk|Initialize-Disk|Remove-Partition|Reset-PhysicalDisk)\b", "disk silme"),
-        (r"(?<![\w-])diskpart\b", "disk bölümleme"),
-        (r"(?<![\w-])(bcdedit|bootrec)\b", "önyükleme ayarını değiştirme"),
+        (
+            r"\b(Format-Volume|Clear-Disk|Initialize-Disk|Remove-Partition|Reset-PhysicalDisk)\b",
+            later("disk silme"),
+        ),
+        (r"(?<![\w-])diskpart\b", later("disk bölümleme")),
+        (r"(?<![\w-])(bcdedit|bootrec)\b", later("önyükleme ayarını değiştirme")),
         (
             r"\b(vssadmin|wbadmin)(\.exe)?\s+delete\b"
             r"|\bwmic(\.exe)?\s(?>[^;|\n]*?\bshadowcopy\b)(?:(?!\bwmic\b)[^;|\n])*\bdelete\b",
-            "yedekleri silme",
+            later("yedekleri silme"),
         ),
-        (r"(?<![\w-])cipher(\.exe)?\s+/w", "silinen verinin üzerine yazma"),
-        (r"\\\\[.?]\\PhysicalDrive", "diske doğrudan erişim"),
-        (r"(?<![\w-])cmdkey\b|\bCredRead|\bCredEnumerate|\bkeyring\s+get\b", "kayıtlı parolaları okuma"),
+        (r"(?<![\w-])cipher(\.exe)?\s+/w", later("silinen verinin üzerine yazma")),
+        (r"\\\\[.?]\\PhysicalDrive", later("diske doğrudan erişim")),
+        (
+            r"(?<![\w-])cmdkey\b|\bCredRead|\bCredEnumerate|\bkeyring\s+get\b",
+            later("kayıtlı parolaları okuma"),
+        ),
         (
             # Kısa biçimi yalnızca PowerShell'de: docker, pip ve winget'in de -e seçeneği var.
             r"(\b(powershell|pwsh)\b[^;|\n]*?[\s\"']-e(c|n(c\w*)?)?|-EncodedCommand)[\s\"':,]+[A-Za-z0-9+/]{16}",
-            "içeriği gizlenmiş (kodlanmış) komut",
+            later("içeriği gizlenmiş (kodlanmış) komut"),
         ),
-        (r"\bFromBase64String\b", "içeriği gizlenmiş (kodlanmış) komut"),
+        (r"\bFromBase64String\b", later("içeriği gizlenmiş (kodlanmış) komut")),
         (
             r"\b(Stop-Process|spps|taskkill|uninstall|kill\s+[-(])[^;|&\n]*[\s\"']doti(-pencere)?(\.exe)?(?![\w-])",
-            "Doti'yi kapatma ya da kaldırma",
+            later("Doti'yi kapatma ya da kaldırma"),
         ),
     ]
 ]
@@ -129,10 +137,10 @@ _PICKED = re.compile(
     re.IGNORECASE,
 )
 _VALUE_SWITCH = re.compile(r"-(filter|include|exclude|erroraction|ea|stream|depth)$", re.IGNORECASE)
-_USER_FOLDER = "kullanıcı klasörünü toplu silme"
-_USER_FILES = "kullanıcı klasöründe jokerle toplu silme"
-_UNKNOWN = "hedefi belli olmayan silme"
-_UNKNOWN_TARGET = f"{_UNKNOWN} (yolu değişken kullanmadan, açıkça yaz)"
+_USER_FOLDER = later("kullanıcı klasörünü toplu silme")
+_USER_FILES = later("kullanıcı klasöründe jokerle toplu silme")
+_UNKNOWN = later("hedefi belli olmayan silme")
+_UNKNOWN_TARGET = later("hedefi belli olmayan silme (yolu değişken kullanmadan, açıkça yaz)")
 _TOKEN = re.compile(r"\"(?:[^\"`]|`.)*\"|'(?:[^']|'')*'|(?:(?<!\S)[\d*])?>>?|[^\s\"',()>]+")
 _REDIRECT = re.compile(r"[\d*]?>>?")
 _WORD = re.compile(r"(?:\"[^\"]*\"|'[^']*'|[^\s\"'])+")
@@ -231,21 +239,22 @@ class Block:
         return self if self.reason in (_UNKNOWN, _USER_FILES) else Block(self.reason)
 
 
-_TOO_MUCH = Block("tek tek izlenemeyecek kadar çok klasör ya da metin", hard=False)
+_TOO_MUCH = Block(later("tek tek izlenemeyecek kadar çok klasör ya da metin"), hard=False)
 
 
 def _worst(blocks: Iterable[Block]) -> Block | None:
     return max(blocks, key=lambda b: b.hard, default=None)
 
 
-_EMPTIES_BIN = Block("Geri Dönüşüm Kutusu'nu boşaltma", hard=False)
+_EMPTIES_BIN = Block(later("Geri Dönüşüm Kutusu'nu boşaltma"), hard=False)
 # "Clear-RecycleBin çöpü boşaltır" bir cümledir, komut olarak çalışmaz.
 _ABOUT_BIN = re.compile(r"clear-recyclebin\s+[^\W\d_]{2}", re.IGNORECASE)
 _BIN = re.compile(r"\$Recycle\.Bin|\bNamespace\(\s*(10|0x0*A)\s*\)", re.IGNORECASE)
 _EMPTIES = re.compile(r",\s*SHEmptyRecycleBin|(::|\.)SHEmptyRecycleBin\w*\s*\(", re.IGNORECASE)
 # Yedek alan robocopy onu /XD ile dışarıda bırakır.
 _ERASES = re.compile(
-    rf"{_DELETES.pattern.replace('|robocopy', '')}|InvokeVerb\([\"']&?(delete|sil)", re.IGNORECASE
+    rf"{_DELETES.pattern.replace('|robocopy', '')}|InvokeVerb\([\"']&?(delete|sil|{words.SHELL_DELETES})",
+    re.IGNORECASE,
 )
 # Adıyla bulunan komutu çalıştırır: & (gcm X), & $komut, gcm X | iex
 _RUNS_FOUND = re.compile(r"(?<!&)&\s*[($]|(?<![\w-])(iex|invoke-expression)(?![\w-])", re.IGNORECASE)
@@ -270,7 +279,7 @@ _ONLY_SHOWS = _LIST_VERBS | _FILTERS | {
     "format-list", "fl", "tree", "get-item", "gi", "test-path",
 }  # fmt: skip
 
-_OWN_CODE = "Doti'nin kendi programını değiştirme"
+_OWN_CODE = later("Doti'nin kendi programını değiştirme")
 
 
 class ProtectedPaths:
@@ -293,15 +302,15 @@ class ProtectedPaths:
     def why_not_delete(self, path: Path | str) -> str | None:
         p = _norm(path)
         if len(os.path.splitdrive(p)[1].strip("\\")) == 0:
-            return "sürücünün tamamını silme"
+            return later("sürücünün tamamını silme")
         for root in self.system:
             if _is_within(p, root) or _is_within(root, p):
-                return "Windows veya program dosyalarını silme"
+                return later("Windows veya program dosyalarını silme")
         if any(_is_within(root, p) for root in (*self.home, *self.user_folders)):
             return _USER_FOLDER
         for own in filter(None, (self.own_data, self.own_code)):
             if _is_within(p, own) or _is_within(own, p):
-                return "Doti'nin kendi dosyalarını silme"
+                return later("Doti'nin kendi dosyalarını silme")
         return None
 
     def why_not_delete_matching(self, pattern: str) -> str | None:
@@ -328,11 +337,11 @@ class ProtectedPaths:
     def why_not_write(self, path: Path | str) -> str | None:
         p = _norm(path)
         if self.touches_own_data(p):
-            return "Doti'nin kendi ayarlarını değiştirme"
+            return later("Doti'nin kendi ayarlarını değiştirme")
         if self.touches_own_code(p):
             return _OWN_CODE
         if _is_within(p, self.system[0]):
-            return "Windows klasörünü değiştirme"
+            return later("Windows klasörünü değiştirme")
         return None
 
     def touches_own_data(self, path: Path | str) -> bool:
@@ -932,7 +941,7 @@ class _DeleteCheck:
         first, rest = listed.source[:1], listed.source[1:]
         listed = replace(listed, source=first + [word for word in rest if not _NAME_FILTER.fullmatch(word)])
         lost = any(not block.unknown for block in self._piped(listed))
-        return Block("birçok dosyanın üzerine topluca yazma", hard=False) if lost else None
+        return Block(later("birçok dosyanın üzerine topluca yazma"), hard=False) if lost else None
 
     def _moved_away(self, verbs: list[str], text: str) -> list[str]:
         """Taşınan ya da adı değişen yollar: ``Move-Item A, B Hedef`` içinde A ve B."""
@@ -970,7 +979,7 @@ class _DeleteCheck:
             if not variable or (variable[0] == source and variable[1].casefold() not in self.items):
                 whole.append(source)
         lost = any(not b.unknown and b.reason != _USER_FILES for b in self._check_listed(whole))
-        return Block("kullanıcı ya da sistem klasörünü taşıma", hard=False) if lost else None
+        return Block(later("kullanıcı ya da sistem klasörünü taşıma"), hard=False) if lost else None
 
     def _mirror(self, targets: list[str]) -> Block | None:
         blocks = []
@@ -1075,7 +1084,7 @@ def _lists_elsewhere(command: str, cwd: Path, paths: ProtectedPaths) -> bool:
 def check_command(command: str, cwd: Path, paths: ProtectedPaths, _depth: int = 0) -> Block | None:
     """Komut her modda yasaksa ya da her modda sorulması gerekiyorsa nedeni."""
     if _depth == 0 and _HIDDEN.search(command):
-        return Block("görünmeyen denetim karakteri taşıyan komut")
+        return Block(later("görünmeyen denetim karakteri taşıyan komut"))
     plain = _plain(command).replace("^", "") if _depth == 0 else _straight(command)
     plain = _QUOTED.sub(lambda m: _NEWLINE.sub("\n", m[0]) if m[1] else m[0], plain)
     unescaped = _open_shorthand(re.sub(r"`(?=[a-zA-Z])", "", plain))
@@ -1083,15 +1092,15 @@ def check_command(command: str, cwd: Path, paths: ProtectedPaths, _depth: int = 
         if pattern.search(unescaped):
             return Block(why)
     if _kills_doti(unescaped):
-        return Block("Doti'yi kapatma ya da kaldırma")
+        return Block(later("Doti'yi kapatma ya da kaldırma"))
     if _depth == 0 and _runs_doti(unescaped):
-        return Block("Doti'nin kendini yönetmesi")
+        return Block(later("Doti'nin kendini yönetmesi"))
     if (
         paths.own_data in _norm_text(unescaped)
         or re.search(r"doti[\\/]+v3", unescaped, re.I)
         or paths.touches_own_data(cwd)
     ):
-        return Block("Doti'nin kendi verisine dokunma")
+        return Block(later("Doti'nin kendi verisine dokunma"))
     check = _DeleteCheck(cwd, paths, nested=_depth > 0)
     found = check.run(unescaped)
     if found and found.hard:
@@ -1104,7 +1113,7 @@ def check_command(command: str, cwd: Path, paths: ProtectedPaths, _depth: int = 
             or (_CHANGES.search(unescaped) and not _lists_elsewhere(unescaped, cwd, paths))
         )
     ):
-        return Block("Doti'nin kendi verisine dokunma")
+        return Block(later("Doti'nin kendi verisine dokunma"))
     # Kaynaktan çalışırken değil: Doti'yi geliştiren, kendi deposunda komut çalıştırabilsin.
     if installed() and any(map(paths.touches_own_code, (cwd, *mentioned))) and not only_reads(command):
         return Block(_OWN_CODE)
@@ -1151,7 +1160,7 @@ def _literals(text: str) -> list[str]:
 
 
 def _norm_text(text: str) -> str:
-    return os.path.normcase(re.sub(r"[\\/]+", r"\\", text))
+    return os.path.normcase(re.sub(r"[\\/]+", "\\\\", text))
 
 
 def _visited(command: str, cwd: Path, depth: int = 0) -> list[Path]:

@@ -15,6 +15,7 @@ from typing import IO
 
 from pydantic import BaseModel, Field
 
+from doti.core.language import decimal, later, t
 from doti.core.paths import resolve_path
 from doti.core.readonly import only_reads
 from doti.tools._job import Job, finish_in_thread
@@ -42,7 +43,9 @@ _CUT_END = re.compile(rb"[\xc0-\xff][\x80-\xbf]{0,2}\Z")
 _CUT_START = re.compile(rb"\A[\x80-\xbf]{1,3}")
 # "tasklist | select -First 5" yeterince satır alınca programı öldürür, onun da çıkış kodu -1 olur.
 _CUT_SHORT = re.compile(r"\|\s*select(?:-object)?\s[^|;]*-[fi]", re.IGNORECASE)
-_CUT_NOTE = "PowerShell istenen satırları alınca programı yarıda durdurdu; program işini bitirmemiş olabilir."
+_CUT_NOTE = later(
+    "PowerShell istenen satırları alınca programı yarıda durdurdu; program işini bitirmemiş olabilir."
+)
 
 # Komut base64 içinde gider: Türkçe karakter ve tırnak bozulmaz, sözdizimi hatası da UTF-8 yazılır.
 # -EncodedCommand kullanılmıyor, çünkü hataları okunmaz XML (CLIXML) olarak basıyor.
@@ -82,7 +85,7 @@ class CommandTool(Tool[CommandArgs]):
         if ctx.may_read(folder):  # yoksa hata metni, yasak klasörün var olup olmadığını söylerdi
             _require_dir(folder)
         _payload(args.komut)
-        summary = f"Komut çalıştır (klasör: {folder})"
+        summary = t("Komut çalıştır (klasör: {folder})", folder=folder)
         return [Action(ActionKind.COMMAND, args.komut, summary, args.komut, cwd=folder)]
 
     async def run(self, args: CommandArgs, ctx: ToolContext) -> ToolResult:
@@ -95,11 +98,11 @@ class CommandTool(Tool[CommandArgs]):
                 lambda stop: _execute(command, folder, args.zaman_asimi, stop), _status
             )
         except OSError as exc:
-            raise ToolError(f"Komut başlatılamadı: {exc.strerror or exc}") from exc
+            raise ToolError(t("Komut başlatılamadı: {reason}", reason=exc.strerror or exc)) from exc
         if outcome.exit_code == -1 and _CUT_SHORT.search(args.komut):
             only_looked = only_reads(args.komut)
             outcome = replace(
-                outcome, exit_code=0 if only_looked else -1, note="" if only_looked else _CUT_NOTE
+                outcome, exit_code=0 if only_looked else -1, note="" if only_looked else t(_CUT_NOTE)
             )
         return ToolResult(
             _report(outcome, folder), is_error=outcome.exit_code != 0, quoted=bool(outcome.output)
@@ -108,15 +111,17 @@ class CommandTool(Tool[CommandArgs]):
 
 def _require_dir(folder: Path) -> None:
     if not folder.is_dir():
-        raise ToolError(f"Çalışma klasörü yok: {folder}")
+        raise ToolError(t("Çalışma klasörü yok: {folder}", folder=folder))
 
 
 def _payload(command: str) -> str:
     if not command.strip():
-        raise ToolError("komut boş olamaz.")
+        raise ToolError(t("komut boş olamaz."))
     data = command.encode("utf-8", "replace")
     if len(data) > MAX_COMMAND_BYTES:
-        raise ToolError("Komut çok uzun. Daha kısa adımlara böl; dosya içeriği yazmak için dosya_yaz kullan.")
+        raise ToolError(
+            t("Komut çok uzun. Daha kısa adımlara böl; dosya içeriği yazmak için dosya_yaz kullan.")
+        )
     return base64.b64encode(data).decode("ascii")
 
 
@@ -168,11 +173,11 @@ def _wait(process: subprocess.Popen[bytes], output: IO[bytes], deadline: float, 
         except subprocess.TimeoutExpired:
             pass
         if stop.is_set():
-            return "İptal edildi"
+            return t("İptal edildi")
         if time.monotonic() > deadline:
-            return "Zaman aşımı"
+            return t("Zaman aşımı")
         if os.fstat(output.fileno()).st_size > MAX_OUTPUT_FILE_BYTES:
-            return "Çıktı çok büyüdü"
+            return t("Çıktı çok büyüdü")
 
 
 def _read_output(path: str) -> str:
@@ -190,8 +195,11 @@ def _read_output(path: str) -> str:
     skipped = size - HEAD_BYTES - TAIL_BYTES
     if skipped <= 0:
         return _clean(head)
-    return (
-        f"{_clean(head[:HEAD_BYTES])}\n[… ortadan {skipped} bayt çıkarıldı …]\n{_clean(tail[-TAIL_BYTES:])}"
+    return t(
+        "{head}\n[… ortadan {skipped} bayt çıkarıldı …]\n{tail}",
+        head=_clean(head[:HEAD_BYTES]),
+        skipped=skipped,
+        tail=_clean(tail[-TAIL_BYTES:]),
     )
 
 
@@ -215,11 +223,28 @@ def _clean(data: bytes) -> str:
 
 
 def _status(outcome: _Outcome) -> str:
-    duration = f"{outcome.seconds:.1f} sn".replace(".", ",")
+    duration = t("{seconds} sn", seconds=decimal(f"{outcome.seconds:.1f}"))
     if outcome.stopped:
-        return f"{outcome.stopped}: komut ve başlattığı bütün süreçler {duration} sonra durduruldu."
-    return " ".join(filter(None, [f"Çıkış kodu: {outcome.exit_code} ({duration})", outcome.note]))
+        return t(
+            "{stopped}: komut ve başlattığı bütün süreçler {duration} sonra durduruldu.",
+            stopped=outcome.stopped,
+            duration=duration,
+        )
+    return " ".join(
+        filter(
+            None,
+            [
+                t("Çıkış kodu: {exit_code} ({duration})", exit_code=outcome.exit_code, duration=duration),
+                outcome.note,
+            ],
+        )
+    )
 
 
 def _report(outcome: _Outcome, folder: Path) -> str:
-    return f"{_status(outcome)}\nKlasör: {folder}\nÇıktı:\n{outcome.output or '(çıktı yok)'}"
+    return t(
+        "{outcome}\nKlasör: {folder}\nÇıktı:\n{output}",
+        outcome=_status(outcome),
+        folder=folder,
+        output=outcome.output or t("(çıktı yok)"),
+    )

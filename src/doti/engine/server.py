@@ -21,6 +21,7 @@ import httpx
 import psutil
 
 from doti.core.config import logs_dir
+from doti.core.language import t
 from doti.engine.catalog import EngineError
 
 MIN_CONTEXT = 8192
@@ -34,7 +35,7 @@ _MAX_CRASHES = 3
 _CRASH_WINDOW = 600.0  # saniye
 _VISION_PAUSE = 600.0  # yüklenemeyen görüntü dosyasını denemek sunucuyu iki kez yeniden başlatır
 _PORT_ATTEMPTS = 3
-_DLL_NOT_FOUND = 0xC0000135
+DLL_NOT_FOUND = 0xC0000135
 
 _OUT_OF_MEMORY = re.compile(
     r"out of (?:device |host )?memory|OutOf(?:Device|Host)Memory|bad_alloc|bad allocation"
@@ -138,7 +139,9 @@ class SupervisedProcess:
         *,
         env: Mapping[str, str] | None = None,
         cwd: Path | None = None,
+        input: int = subprocess.DEVNULL,
         output: IO[bytes] | int = subprocess.DEVNULL,
+        errors: IO[bytes] | int = subprocess.STDOUT,
     ) -> None:
         self._job = KillOnCloseJob()
         try:
@@ -148,9 +151,9 @@ class SupervisedProcess:
                 command,
                 env=env,
                 cwd=cwd,
-                stdin=subprocess.DEVNULL,
+                stdin=input,
                 stdout=output,
-                stderr=subprocess.STDOUT,
+                stderr=errors,
                 creationflags=subprocess.CREATE_NO_WINDOW | _CREATE_SUSPENDED,
             )
         except BaseException:
@@ -171,6 +174,10 @@ class SupervisedProcess:
     @property
     def exit_code(self) -> int | None:
         return self._process.poll()
+
+    def exchange(self, data: bytes) -> bytes:
+        """Girdiyi verir, süreç bitince çıktısını döndürür. ``input`` ve ``output`` ``PIPE`` olmalıdır."""
+        return self._process.communicate(data)[0]
 
     def kill(self) -> None:
         self._job.close()  # çocuğun açtığı süreçler de ölür
@@ -263,7 +270,7 @@ class LlamaServer:
                 self._register_crash()  # görüntüyü bırakıp yeni denemeyi erteleyebilir
             if time.monotonic() < self._vision_retry_at:
                 return False
-            self._notify("Görüntü dosyası yükleniyor…")
+            self._notify(t("Görüntü dosyası yükleniyor…"))
             await self._kill_in_thread()
             self._vision = True
             try:
@@ -294,12 +301,18 @@ class LlamaServer:
             # Çökerten bir görüntüyse, konuşmada durdukça motoru her açılışta yeniden çökertir.
             self._vision = False
             self._vision_retry_at = now + _VISION_PAUSE
-            self._notify("Yerel motor yine çöktü, görüntüsüz açılıyor; model şimdilik görüntü göremiyor.")
+            self._notify(t("Yerel motor yine çöktü, görüntüsüz açılıyor; model şimdilik görüntü göremiyor."))
         if len(self._crashes) == _MAX_CRASHES and now - self._crashes[0] < _CRASH_WINDOW:
             self._crashes.clear()  # kullanıcı yeniden denerse baştan şansı olsun
             raise EngineError(
-                f"Yerel motor kısa sürede {_MAX_CRASHES} kez çöktü, yeniden başlatılmadı. "
-                f"Günlük: {self._log_path}\n{self._log_tail()}"
+                t(
+                    "Yerel motor kısa sürede {max_crashes} kez çöktü, yeniden başlatılmadı. "
+                    "Günlük: {path}\n"
+                    "{log}",
+                    max_crashes=_MAX_CRASHES,
+                    path=self._log_path,
+                    log=self._log_tail(),
+                )
             )
 
     async def _start_with_fallback(self) -> None:
@@ -309,14 +322,18 @@ class LlamaServer:
             if self._vision:  # bağlamı küçültmektense görüntüsüz kalmak yeğdir
                 self._vision = False
                 self._vision_retry_at = time.monotonic() + _VISION_PAUSE
-                self._notify("Görüntü dosyası yüklenemedi; model şimdilik görüntü göremiyor.")
+                self._notify(t("Görüntü dosyası yüklenemedi; model şimdilik görüntü göremiyor."))
                 await self._start_with_fallback()
                 return
             smaller = max(self._context_length // 2, MIN_CONTEXT)
             if not failure.out_of_memory or smaller >= self._context_length:
                 raise
             self._notify(
-                f"Bellek yetmedi; bağlam {self._context_length} yerine {smaller} token ile yeniden deneniyor."
+                t(
+                    "Bellek yetmedi; bağlam {context_length} yerine {smaller} token ile yeniden deneniyor.",
+                    context_length=self._context_length,
+                    smaller=smaller,
+                )
             )
             wanted, self._context_length = self._context_length, smaller
             try:
@@ -328,7 +345,9 @@ class LlamaServer:
     async def _start(self) -> None:
         for path in (self._executable, self._model_path, self._mmproj_path if self._vision else None):
             if path is not None and not path.exists():
-                raise EngineError(f"Yerel motorun dosyası eksik: {path}. Kurulumu yeniden çalıştır.")
+                raise EngineError(
+                    t("Yerel motorun dosyası eksik: {path}. Kurulumu yeniden çalıştır.", path=path)
+                )
         for attempt in range(1, _PORT_ATTEMPTS + 1):
             try:
                 self._spawn()
@@ -344,7 +363,7 @@ class LlamaServer:
 
     def _spawn(self) -> None:
         if self._stopping:
-            raise EngineError("Yerel motor durduruldu.")
+            raise EngineError(t("Yerel motor durduruldu."))
         self._port = _free_port()
         log = self._open_log()
         with log:
@@ -353,7 +372,9 @@ class LlamaServer:
                     self._build_command(), env=self._build_env(), cwd=self._executable.parent, output=log
                 )
             except OSError as error:
-                raise EngineError(f"Yerel motor başlatılamadı: {error.strerror or error}") from error
+                raise EngineError(
+                    t("Yerel motor başlatılamadı: {reason}", reason=error.strerror or error)
+                ) from error
 
     def _build_command(self) -> list[str]:
         command = [
@@ -399,27 +420,31 @@ class LlamaServer:
                     return
                 await asyncio.sleep(0.2)
         raise _StartFailure(
-            f"Yerel motor {self._start_timeout:.0f} saniyede hazır olmadı. "
-            f"Günlük: {self._log_path}\n{self._log_tail()}"
+            t(
+                "Yerel motor {start_timeout:.0f} saniyede hazır olmadı. Günlük: {path}\n{log}",
+                start_timeout=self._start_timeout,
+                path=self._log_path,
+                log=self._log_tail(),
+            )
         )
 
     def _early_exit(self) -> EngineError:
         if self._stopping or self._process is None:
-            return EngineError("Yerel motor durduruldu.")
+            return EngineError(t("Yerel motor durduruldu."))
         code = (self._process.exit_code or 0) & 0xFFFFFFFF
         log = self._read_log()
         out_of_memory = _OUT_OF_MEMORY.search(log) is not None
         if out_of_memory:
-            hint = (
+            hint = t(
                 "Bellek yetmedi. Ekran kartını kullanan programları (oyun, tarayıcı) kapat, "
                 "bağlam boyutunu küçült ya da daha küçük bir model seç."
             )
-        elif code == _DLL_NOT_FOUND:
-            hint = "Gerekli bir DLL yok. Microsoft Visual C++ 2015-2022 (x64) paketini kurup yeniden dene."
+        elif code == DLL_NOT_FOUND:
+            hint = t("Gerekli bir DLL yok. Microsoft Visual C++ 2015-2022 (x64) paketini kurup yeniden dene.")
         else:
-            hint = f"Yerel motor açılırken kapandı (kod 0x{code:X})."
+            hint = t("Yerel motor açılırken kapandı (kod 0x{code:X}).", code=code)
         return _StartFailure(
-            f"{hint}\nGünlük: {self._log_path}\n{self._log_tail()}",
+            t("{hint}\nGünlük: {path}\n{log}", hint=hint, path=self._log_path, log=self._log_tail()),
             out_of_memory=out_of_memory,
             port_taken=_PORT_TAKEN.search(log) is not None,
         )

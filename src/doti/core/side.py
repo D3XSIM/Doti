@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import date
 
 from doti.core.agent import Agent
 from doti.core.events import Notice, ToolFinished, ToolStarted, TurnFinished
-from doti.core.prompt import SIDE_PROMPT
+from doti.core.language import t
+from doti.core.prompt import side_prompt
 from doti.tools.base import ToolError, ToolRegistry
 
 _TOOLS = ("dosya_oku", "klasor_listele", "dosya_ara", "web_ara", "sayfa_oku")
@@ -16,7 +16,7 @@ _MAX_STEPS = 25
 
 class _SideAgent(Agent):
     def _system_text(self) -> str:
-        return SIDE_PROMPT.format(today=date.today().isoformat(), cwd=self.context.cwd)
+        return side_prompt(self.context.cwd)
 
     def _hear(self, text: str) -> None:
         """İşi kullanıcı değil model yazdı: izin motoruna kullanıcı sözü diye gitmez."""
@@ -56,5 +56,7 @@ async def run_side(parent: Agent, task: str) -> str:
     last = side.history[-1] if side.history else None
     answer = last.text.strip() if last and last.role == "assistant" else ""
     if reason in ("hata", "bütçe") or not answer:
-        raise ToolError(f"Alt görev sonuç veremedi. {problem}".strip() + " İşi kendin yap.")
+        raise ToolError(
+            t("Alt görev sonuç veremedi. {problem}", problem=problem).strip() + t(" İşi kendin yap.")
+        )
     return answer

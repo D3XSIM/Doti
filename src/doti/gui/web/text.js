@@ -1,6 +1,7 @@
 // Modelin yazdığı metin: kod, başlık, liste, tablo, kalın yazı ve bağlantılar.
 // Uzun ya da bozuk metin sayfayı dondurmasın: her satıra bir kez bakılır, düzenli ifadelerin boyu sınırlıdır.
 
+import { t } from "./language.js";
 import { button, icon, make, send } from "./page.js";
 
 const MAX_LINK = 4000;
@@ -73,14 +74,14 @@ export function fenceAfter(line, fence) {
 }
 
 function codeBlock(text, language) {
-  const copy = button("Kopyala", async () => {
-    copy.textContent = (await copied(text)) ? "Kopyalandı" : "Kopyalanamadı";
-    setTimeout(() => (copy.textContent = "Kopyala"), 1600);
+  const copy = button(t("Kopyala"), async () => {
+    copy.textContent = (await copied(text)) ? t("Kopyalandı") : t("Kopyalanamadı");
+    setTimeout(() => (copy.textContent = t("Kopyala")), 1600);
   });
   return make(
     "div",
     { className: "code" },
-    make("div", { className: "code-head" }, make("span", {}, language || "kod"), copy),
+    make("div", { className: "code-head" }, make("span", {}, language || t("kod")), copy),
     make("pre", { tabIndex: 0 }, make("code", {}, text)),
   );
 }

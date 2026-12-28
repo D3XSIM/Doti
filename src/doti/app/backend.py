@@ -8,6 +8,7 @@ from doti.app.errors import AppError
 from doti.app.front import Front
 from doti.core.config import Settings
 from doti.core.events import Notice
+from doti.core.language import t
 from doti.engine import setup
 from doti.engine.catalog import LOCAL_MODELS
 from doti.engine.server import LlamaServer
@@ -46,11 +47,11 @@ class Backend:
     async def list_models(self, provider_id: str) -> list[str]:
         """Seçilebilecek modeller. Hiçbir şey indirilmez; buluta anahtardan başka bir şey gitmez."""
         if provider_id == "yerel":
-            return list(LOCAL_MODELS)
+            return [model.id for model in setup.installed_models()]
         if provider_id == "uyumlu":
-            saved = Settings.load()
+            saved = Settings.read()
             if not saved.compat_base_url:
-                raise BackendError("Önce sunucunun adresini ve modelini kaydet.")
+                raise BackendError(t("Önce sunucunun adresini ve modelini kaydet."))
             probe: Provider = ChatCompletionsProvider.for_url(
                 saved.compat_base_url, saved.models.get("uyumlu", ""), keys.get_key("uyumlu") or ""
             )
@@ -70,24 +71,31 @@ class Backend:
 
     async def _open_local(self, model: str, interactive: bool) -> Provider:
         if model and model not in LOCAL_MODELS:
-            raise BackendError(f"{model} adında yerel model yok. Olanlar: {', '.join(LOCAL_MODELS)}")
+            raise BackendError(
+                t(
+                    "{model} adında yerel model yok. Olanlar: {names}",
+                    model=model,
+                    names=", ".join(LOCAL_MODELS),
+                )
+            )
         if self._server is None or self._local_model != model:
             wanted = self.settings.model_copy(update={"local_model": model})
             server = await self._install(wanted, interactive)
+            if not self.settings.local_model:
+                # Yükleme yarıda kalırsa sonraki açılış, inmiş olan dururken başkasını indirmeyi önerirdi.
+                self.settings.local_model = server.model_id
+                self.settings.save()
             if self._server:
                 await self._server.stop()  # ikisi birden ekran kartına sığmaz
-            self.front.show(Notice("Model yükleniyor…"))
+            self.front.show(Notice(t("Model yükleniyor…")))
             try:
                 await server.ensure_running()
             except BaseException:
                 # Eski sunucu bizde kalır: sohbet onunla sürer, ilk istekte yeniden başlar.
                 await server.stop()
                 raise
-            is_first = not self.settings.local_model
             self._server = server
-            self._local_model = self.settings.local_model = server.model_id
-            if is_first:  # yoksa sonraki açılışta, kurulu olan dururken başka model önerilebilir
-                self.settings.save()
+            self._local_model = server.model_id
         return ChatCompletionsProvider.for_engine(self._server)
 
     async def _install(self, settings: Settings, interactive: bool) -> LlamaServer:
@@ -97,7 +105,7 @@ class Backend:
         if plan.downloads and plan.reason:
             self.front.show(Notice(plan.reason))
         if plan.downloads and not (interactive and await self.front.offer_download(plan)):
-            raise BackendError("Yerel model kurulu değil.", "Kurmak için `doti kur` çalıştır.")
+            raise BackendError(t("Yerel model kurulu değil."), t("Kurmak için `doti kur` çalıştır."))
         if not plan.is_ready:
             with self.front.progress() as report:
                 await setup.install(plan, report)
@@ -115,7 +123,8 @@ class Backend:
         key = self._key(provider_id)
         service = CLOUD_SERVICES[provider_id]
         await self._warn_once(provider_id, service.name, interactive)
-        model = model or self.settings.models.get(provider_id, "")
+        # Model paneli diskteki seçimi gösterir; terminalde değişmiş olabilir.
+        model = model or (self.settings.models | Settings.read().models).get(provider_id, "")
         if not model:
             probe = create_cloud_provider(provider_id, "", key)
             try:
@@ -123,29 +132,36 @@ class Backend:
             finally:
                 await probe.close()
             if not model:
-                raise BackendError(f"{service.name} hesabında kullanılabilir sohbet modeli bulunamadı.")
+                raise BackendError(
+                    t("{name} hesabında kullanılabilir sohbet modeli bulunamadı.", name=service.name)
+                )
         return create_cloud_provider(provider_id, model, key)
 
     def _key(self, provider_id: str) -> str:
         service = CLOUD_SERVICES.get(provider_id)
         if service is None:
-            raise BackendError(f"{provider_id} adında sağlayıcı yok.")
+            raise BackendError(t("{provider_id} adında sağlayıcı yok.", provider_id=provider_id))
         key = keys.get_key(provider_id)
         if not key:
             raise BackendError(
-                f"{service.name} için API anahtarı yok. Anahtar buradan alınır: {service.key_url}",
-                f"\nEklemek için: `doti anahtar ekle {provider_id}`",
+                t(
+                    "{name} için API anahtarı yok. Anahtar buradan alınır: {key_url}",
+                    name=service.name,
+                    key_url=service.key_url,
+                ),
+                t("\nEklemek için: `doti anahtar ekle {provider_id}`", provider_id=provider_id),
             )
         return key
 
     async def _open_compatible(self, model: str) -> Provider:
         # Adres başka bir pencerede değişmiş olabilir; ortak depodaki yeni anahtar eski adrese gitmesin.
-        saved = Settings.load()
+        saved = Settings.read()
         url = saved.compat_base_url
         model = model or saved.models.get("uyumlu", "")
         if not url or not model:
             raise BackendError(
-                "Önce sunucunun adresini ve modelini kaydet.", "`doti adres http://127.0.0.1:1234/v1 MODEL`"
+                t("Önce sunucunun adresini ve modelini kaydet."),
+                t("`doti adres http://127.0.0.1:1234/v1 MODEL`"),
             )
         provider = ChatCompletionsProvider.for_url(url, model, keys.get_key("uyumlu") or "")
         if provider.is_cloud:
@@ -155,13 +171,16 @@ class Backend:
     async def _warn_once(self, provider_id: str, name: str, interactive: bool) -> None:
         if provider_id in self.settings.cloud_accepted:
             return
-        about = (
-            f"{name} bir bulut servisi. Yazdıkların, ajanın okuduğu dosyalar ve komut çıktıları bu "
-            "servise gönderilir; kullanım API hesabından ücretlendirilir."
+        about = t(
+            "{name} bir bulut servisi. Yazdıkların, ajanın okuduğu dosyalar ve komut "
+            "çıktıları bu servise gönderilir; kullanım API hesabından ücretlendirilir.",
+            name=name,
         )
         if not interactive:
-            raise BackendError(f"{about}\nBulut kullanımı henüz onaylanmadı; onaylamak için sohbeti aç.")
-        if not await self.front.confirm("Bunu kabul ediyor musun?", about):
-            raise BackendError("Bulut kullanımı onaylanmadı.")
+            raise BackendError(
+                t("{about}\nBulut kullanımı henüz onaylanmadı; onaylamak için sohbeti aç.", about=about)
+            )
+        if not await self.front.confirm(t("Bunu kabul ediyor musun?"), about):
+            raise BackendError(t("Bulut kullanımı onaylanmadı."))
         self.settings.cloud_accepted.append(provider_id)
         self.settings.save()

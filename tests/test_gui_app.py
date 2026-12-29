@@ -74,6 +74,7 @@ def drive():
         page.locator("dialog button").first.wait_for()
         result["language"] = page.locator("html").get_attribute("lang") == language.of_windows()
         os.environ["DOTI_DIL"] = "tr"  # aşağıdaki metinler Türkçedir, GitHub'ın Windows'u değil
+        language.of_windows.cache_clear()
         page.evaluate("localStorage.setItem('dil', 'tr')")
         page.reload()  # cevap bekleyen soru yenilenen sayfada da çıkar
         page.locator("dialog button", has_text="Hayır").click()

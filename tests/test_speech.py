@@ -19,7 +19,7 @@ from doti.voice.speech import Transcription
 FAKE = """
 import sys
 sound = sys.stdin.buffer.read()
-print("günlüğe: yüklendi" * 2000, file=sys.stderr)  # borunun alacağından çok
+sys.stderr.buffer.write("günlüğe: yüklendi".encode() * 2000)  # borunun alacağından çok
 sys.stdout.buffer.write(f" Işığı  aç,\\n {len(sound)} bayt.\\n".encode())
 """
 

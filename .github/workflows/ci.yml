@@ -10,9 +10,17 @@ permissions:
 jobs:
   test:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Üçü birlikte bütün testlerdir; aynı anda koşarlar.
+        tests:
+          - test_gui_
+          - test_browser_ and not test_gui_
+          - not test_gui_ and not test_browser_
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked
       - run: uv run ruff check .
-      - run: uv run pytest -q
+      - run: uv run pytest -q -k "${{ matrix.tests }}"

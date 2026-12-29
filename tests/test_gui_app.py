@@ -26,8 +26,10 @@ from pathlib import Path
 folder = Path(__file__).resolve().parent / "iş ğ"  # geçici klasörün adı kısa (RUNNER~1) olabilir
 folder.mkdir()
 os.environ["DOTI_HOME"] = str(folder.with_name("ev"))
+del os.environ["DOTI_DIL"]  # kullanıcıda yoktur: Python da sayfa da Windows'un dilinde açılır
 
 from playwright.sync_api import sync_playwright
+from doti.core import language
 from doti.desktop import guard, windows
 from doti.gui import app, shell
 
@@ -69,10 +71,12 @@ def drive():
         page.set_default_timeout(15_000)
         errors = []
         page.on("console", lambda message: message.type == "error" and errors.append(message.text))
-        no = page.locator("dialog button", has_text="Hayır")
-        no.wait_for()
+        page.locator("dialog button").first.wait_for()
+        result["language"] = page.locator("html").get_attribute("lang") == language.of_windows()
+        os.environ["DOTI_DIL"] = "tr"  # aşağıdaki metinler Türkçedir, GitHub'ın Windows'u değil
+        page.evaluate("localStorage.setItem('dil', 'tr')")
         page.reload()  # cevap bekleyen soru yenilenen sayfada da çıkar
-        no.click()
+        page.locator("dialog button", has_text="Hayır").click()
         page.locator(".note", has_text="Yerel model kurulu değil").wait_for()
         result["folder"] = page.locator("#folder").get_attribute("aria-label") == f"Klasör: {folder}"
         handle = made[0]._form.Handle.ToInt64()
@@ -103,6 +107,7 @@ print("SONUÇ", json.dumps(result))
 def test_whole_window() -> None:
     found = json.loads(run_hidden(_WHOLE, web=True).split("SONUÇ ", 1)[1])
     assert found == {
+        "language": True,
         "folder": True,
         "hidden": True,
         "woken": True,

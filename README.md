@@ -6,7 +6,7 @@
 
 **Bilgisayarında çalışan, sana ait yapay zekâ ajanı.**
 
-[İndir](https://github.com/D3XSIM/Doti/releases/latest) · [Kullanım](docs/kullanim.md) · [English](README.en.md)
+[Web sitesi](https://dotiagent.com/tr.html) · [İndir](https://github.com/D3XSIM/Doti/releases/latest) · [Kullanım](docs/kullanim.md) · [English](README.en.md)
 
 <img src="assets/pencere.png" width="860" alt="Doti penceresi: yapılan işler adım adım, altında cevap">
 

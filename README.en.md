@@ -6,7 +6,7 @@
 
 **An AI agent that runs on your own computer.**
 
-[Download](https://github.com/D3XSIM/Doti/releases/latest) · [Guide](docs/guide.md) · [Türkçe](README.md)
+[Website](https://dotiagent.com/) · [Download](https://github.com/D3XSIM/Doti/releases/latest) · [Guide](docs/guide.md) · [Türkçe](README.md)
 
 <img src="assets/window-en.png" width="860" alt="The Doti window: each step it took, then the answer">
 
